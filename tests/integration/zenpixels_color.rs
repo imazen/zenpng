@@ -90,8 +90,8 @@ fn legacy_gamma_and_chromaticities_preserve_code_values_and_wire_units() {
         let native = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
         assert_eq!(native.pixels.origin().kind, OriginKind::GamaChrm);
         let spec = native.pixels.format();
-        assert!(matches!(spec.color, ColorSpace::Rgb {
-            transfer: Transfer::Gamma(g), primaries: Primaries::Custom(_), ..
+        assert!(matches!(spec.color, ColorSpace::RgbCustom {
+            transfer: Transfer::Gamma(g), ..
         } if g == zenpixels::Gamma::from_encoding_gamma(gamma as f32 / 100_000.0).unwrap()));
         let decoded = PngDecoderConfig::new()
             .job()

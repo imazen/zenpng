@@ -1660,16 +1660,22 @@ impl PngEncoder {
                 _ => refuse("the pixels' ICC profile does not identify linear samples"),
             };
         }
-        let (primaries, transfer, range) = match spec.color {
+        let (primaries, custom_primaries, transfer, range) = match spec.color {
             ColorSpace::Gray {
                 transfer, range, ..
-            } => (Primaries::Bt709, transfer, range),
+            } => (Some(Primaries::Bt709), None, transfer, range),
             ColorSpace::Rgb {
                 primaries,
                 transfer,
                 range,
                 ..
-            } => (primaries, transfer, range),
+            } => (Some(primaries), None, transfer, range),
+            ColorSpace::RgbCustom {
+                ref primaries,
+                transfer,
+                range,
+                ..
+            } => (None, Some(**primaries), transfer, range),
             ColorSpace::Untagged { .. } => return Ok(StoredColor::Default),
             _ => return refuse("the pixels' color space cannot be stored in PNG"),
         };
@@ -1677,6 +1683,9 @@ impl PngEncoder {
             if transfer != Transfer::Linear || range != SignalRange::Full {
                 return refuse("the PNG f32 path requires full-range linear samples");
             }
+            let Some(primaries) = primaries else {
+                return refuse("the PNG f32 path requires named primaries");
+            };
             return srgb_encoded(primaries, gray);
         }
         if let Transfer::Gamma(gamma) = transfer
@@ -1688,25 +1697,26 @@ impl PngEncoder {
                         "the decoding gamma has no PNG gAMA code".into()
                     ))
                 })?;
-            let chromaticities = match primaries {
-                Primaries::Custom(p) => {
-                    let quantize = |value: f32| (f64::from(value) * 100_000.0 + 0.5) as i32;
-                    Some(crate::decode::PngChromaticities {
-                        white_x: quantize(p.white_point().x()),
-                        white_y: quantize(p.white_point().y()),
-                        red_x: quantize(p.red().x()),
-                        red_y: quantize(p.red().y()),
-                        green_x: quantize(p.green().x()),
-                        green_y: quantize(p.green().y()),
-                        blue_x: quantize(p.blue().x()),
-                        blue_y: quantize(p.blue().y()),
-                    })
-                }
-                Primaries::Bt709 | Primaries::Unknown => None,
-                _ => {
-                    return refuse(
-                        "the gamma/primaries combination needs an explicit PNG color carrier",
-                    );
+            let chromaticities = if let Some(p) = custom_primaries {
+                let quantize = |value: f32| (f64::from(value) * 100_000.0 + 0.5) as i32;
+                Some(crate::decode::PngChromaticities {
+                    white_x: quantize(p.white_point().x()),
+                    white_y: quantize(p.white_point().y()),
+                    red_x: quantize(p.red().x()),
+                    red_y: quantize(p.red().y()),
+                    green_x: quantize(p.green().x()),
+                    green_y: quantize(p.green().y()),
+                    blue_x: quantize(p.blue().x()),
+                    blue_y: quantize(p.blue().y()),
+                })
+            } else {
+                match primaries {
+                    Some(Primaries::Bt709 | Primaries::Unknown) => None,
+                    _ => {
+                        return refuse(
+                            "the gamma/primaries combination needs an explicit PNG color carrier",
+                        );
+                    }
                 }
             };
             return Ok(StoredColor::Legacy {
@@ -1726,7 +1736,7 @@ impl PngEncoder {
             return Ok(StoredColor::Cicp(cicp));
         }
         if matches!(transfer, Transfer::Srgb | Transfer::Unknown)
-            && matches!(primaries, Primaries::Bt709 | Primaries::Unknown)
+            && matches!(primaries, Some(Primaries::Bt709 | Primaries::Unknown))
         {
             return Ok(StoredColor::Default);
         }
@@ -2833,6 +2843,9 @@ fn apng_descriptor(desc: &PixelFormat) -> Option<bool> {
             ColorSpace::Rgb {
                 range: SignalRange::Narrow,
                 ..
+            } | ColorSpace::RgbCustom {
+                range: SignalRange::Narrow,
+                ..
             } | ColorSpace::Gray {
                 range: SignalRange::Narrow,
                 ..
@@ -3062,6 +3075,9 @@ impl PngAnimationFrameEncoder {
         ) || matches!(
             desc.color,
             ColorSpace::Rgb {
+                range: SignalRange::Narrow,
+                ..
+            } | ColorSpace::RgbCustom {
                 range: SignalRange::Narrow,
                 ..
             } | ColorSpace::Gray {
@@ -4322,7 +4338,7 @@ fn decoded_spec(
             xy(chrm.white_x, chrm.white_y),
         );
         if let Some(primaries) = primaries {
-            spec = spec.with_primaries(Primaries::Custom(primaries));
+            spec = spec.with_custom_primaries(primaries);
         }
     }
     spec
