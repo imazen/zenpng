@@ -15,7 +15,9 @@ fn exact_native_color_preference_never_converts_the_animation() {
     ] {
         let descriptor = PixelFormat::RGBA16_SRGB
             .with_primaries(primaries)
-            .with_transfer(transfer);
+            .unwrap()
+            .with_transfer(transfer)
+            .unwrap();
         let color = Cicp::new(
             primaries.to_cicp().unwrap(),
             transfer.to_cicp().unwrap(),
@@ -54,7 +56,7 @@ fn exact_native_color_preference_never_converts_the_animation() {
                 let frame = decoder.render_next_frame(None).unwrap().unwrap();
                 let pixels = frame.pixels();
                 assert_eq!(pixels.format(), &descriptor, "{transfer:?} {preference:?}");
-                assert_eq!(pixels.format().color.to_cicp_lossy(), Some(color));
+                assert_eq!(pixels.format().color().to_cicp_lossy(), Some(color));
                 for y in 0..13 {
                     assert_eq!(pixels.row(y), input.as_view().row(y));
                 }
@@ -96,7 +98,7 @@ fn unrecognized_cicp_does_not_claim_srgb() {
         .unwrap();
     let frame = decoder.render_next_frame(None).unwrap().unwrap();
     assert!(matches!(
-        frame.pixels().format().color,
+        frame.pixels().format().color(),
         ColorSpace::Rgb {
             transfer: Transfer::Unknown,
             primaries: Primaries::Unknown,

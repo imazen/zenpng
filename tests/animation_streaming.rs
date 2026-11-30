@@ -15,7 +15,7 @@ const RGB8: PixelFormat = PixelFormat::RGB8_SRGB;
 /// `n` frames of a moving block over a gradient; RGBA with varying alpha,
 /// or RGB.
 fn frames(n: usize, w: u32, h: u32, desc: PixelFormat) -> Vec<Vec<u8>> {
-    let bpp = desc.layout.bytes_per_pixel();
+    let bpp = desc.layout().bytes_per_pixel();
     (0..n)
         .map(|f| {
             (0..w * h)
@@ -63,7 +63,8 @@ fn encode(
     let mut seen = vec![a.pending_output().len()];
     a.take_output(&mut out);
     for (i, f) in frames.iter().enumerate() {
-        let s = PixelView::new(f, w, h, w as usize * desc.layout.bytes_per_pixel(), &desc).unwrap();
+        let s =
+            PixelView::new(f, w, h, w as usize * desc.layout().bytes_per_pixel(), &desc).unwrap();
         a.push_frame(s, 40 + i as u32 * 10, None).unwrap();
         seen.push(out.len() + a.pending_output().len());
         let mut chunk = Vec::new();

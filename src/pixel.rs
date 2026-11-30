@@ -9,14 +9,14 @@ use zenpixels::{
 use crate::error::PngError;
 
 pub(crate) const fn default_spec(layout: SampleLayout) -> PixelFormat {
-    let alpha = if layout.order.has_alpha_slot() {
+    let alpha = if layout.order().has_alpha_slot() {
         AlphaMode::Straight
-    } else if layout.order.has_padding_slot() {
+    } else if layout.order().has_padding_slot() {
         AlphaMode::Undefined
     } else {
         AlphaMode::None
     };
-    let mut color = match (layout.order.is_gray_family(), layout.sample) {
+    let mut color = match (layout.order().is_gray_family(), layout.sample()) {
         (true, SampleType::F32) => ColorSpace::GRAY_LINEAR,
         (true, _) => ColorSpace::GRAY_SRGB,
         (false, SampleType::F32) => ColorSpace::LINEAR_SRGB,
@@ -26,7 +26,7 @@ pub(crate) const fn default_spec(layout: SampleLayout) -> PixelFormat {
         ColorSpace::Rgb { alpha: mode, .. } | ColorSpace::Gray { alpha: mode, .. } => *mode = alpha,
         _ => unreachable!(),
     }
-    PixelFormat::new(layout, color)
+    PixelFormat::new_const(layout, color)
 }
 
 pub(crate) fn view_from_imgref<P: PixelType>(

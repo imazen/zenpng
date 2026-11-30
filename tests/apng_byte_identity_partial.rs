@@ -169,7 +169,7 @@ const ANIMS: &[Anim] = &[
 /// The frames of `a` in `desc` (RGB8, RGBA8 or BGRA8), rows padded by
 /// `a.pad` pixels of junk.
 fn frames(a: &Anim, desc: PixelFormat) -> (Vec<Vec<u8>>, usize) {
-    let bpp = desc.layout.bytes_per_pixel();
+    let bpp = desc.layout().bytes_per_pixel();
     let stride = (a.w + a.pad) as usize * bpp;
     let fs = (0..a.frames)
         .map(|f| {
@@ -178,7 +178,7 @@ fn frames(a: &Anim, desc: PixelFormat) -> (Vec<Vec<u8>>, usize) {
                 for x in 0..a.w {
                     let [r, g, b, al] = (a.px)(x, y, f);
                     let o = y as usize * stride + x as usize * bpp;
-                    let px: &[u8] = match desc.layout.order {
+                    let px: &[u8] = match desc.layout().order() {
                         zenpixels::ChannelOrder::Rgb => &[r, g, b],
                         zenpixels::ChannelOrder::Rgba => &[r, g, b, al],
                         zenpixels::ChannelOrder::Bgra => &[b, g, r, al],

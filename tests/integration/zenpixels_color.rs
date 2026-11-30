@@ -88,9 +88,9 @@ fn legacy_gamma_and_chromaticities_preserve_code_values_and_wire_units() {
         );
         assert_eq!(pixels_from_oracle(&file), row);
         let native = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
-        assert_eq!(native.pixels.origin().kind, OriginKind::GamaChrm);
+        assert_eq!(native.pixels.origin().kind(), OriginKind::GamaChrm);
         let spec = native.pixels.format();
-        assert!(matches!(spec.color, ColorSpace::RgbCustom {
+        assert!(matches!(spec.color(), &ColorSpace::RgbCustom {
             transfer: Transfer::Gamma(g), ..
         } if g == zenpixels::Gamma::from_encoding_gamma(gamma as f32 / 100_000.0).unwrap()));
         let decoded = PngDecoderConfig::new()
@@ -126,8 +126,8 @@ fn legacy_gamma_and_chromaticities_preserve_code_values_and_wire_units() {
     }
     let file = fixture(2, 8, &row, &[]);
     let native = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
-    assert_eq!(native.pixels.origin().kind, OriginKind::Assumed);
-    assert_eq!(native.pixels.format().color, ColorSpace::SRGB);
+    assert_eq!(native.pixels.origin().kind(), OriginKind::Assumed);
+    assert_eq!(native.pixels.format().color(), &ColorSpace::SRGB);
 }
 
 #[test]
@@ -141,18 +141,21 @@ fn color_chunk_precedence_retains_raw_companion() {
         assert_eq!(pixels_from_oracle(&file), row);
         zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap()
     };
-    assert_eq!(decode(&carriers).pixels.format().color, ColorSpace::SRGB);
+    assert_eq!(decode(&carriers).pixels.format().color(), &ColorSpace::SRGB);
     carriers.push((b"iCCP", &iccp));
     let icc = decode(&carriers);
     assert!(
-        matches!(&icc.pixels.format().color, ColorSpace::Icc { profile, .. } if profile.as_ref() == DISPLAY_P3_V4)
+        matches!(&icc.pixels.format().color(), &ColorSpace::Icc { profile, .. } if profile.as_ref() == DISPLAY_P3_V4)
     );
     carriers.remove(1);
     carriers.push((b"cICP", &[12, 13, 0, 1]));
     let dual = decode(&carriers);
-    assert_eq!(dual.pixels.format().color, ColorSpace::DISPLAY_P3);
-    assert_eq!(dual.pixels.origin().kind, OriginKind::IccAndCicp);
-    assert_eq!(dual.pixels.origin().icc.as_deref(), Some(DISPLAY_P3_V4));
+    assert_eq!(dual.pixels.format().color(), &ColorSpace::DISPLAY_P3);
+    assert_eq!(dual.pixels.origin().kind(), OriginKind::IccAndCicp);
+    assert_eq!(
+        dual.pixels.origin().icc().map(|profile| profile.as_ref()),
+        Some(DISPLAY_P3_V4)
+    );
 }
 
 #[test]
@@ -178,13 +181,13 @@ fn native_p3_pq_hlg_and_gray_keep_samples_without_icc_synthesis() {
         assert_eq!(pixels_from_oracle(&file), coded);
         let decoded = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
         let transfer = Transfer::from_cicp(cicp[1]).unwrap();
-        match decoded.pixels.format().color {
+        match decoded.pixels.format().color() {
             ColorSpace::Rgb {
                 transfer: actual, ..
             }
             | ColorSpace::Gray {
                 transfer: actual, ..
-            } => assert_eq!(actual, transfer),
+            } => assert_eq!(*actual, transfer),
             ref other => panic!("unexpected {other:?}"),
         }
         assert_eq!(decoded.info.content_light_level_raw, Some(cll));
@@ -228,7 +231,7 @@ fn grayscale_icc_keeps_gray_profile_and_samples() {
     let file = fixture(0, 16, &row, &[(b"iCCP", &iccp)]);
     let output = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
     assert!(
-        matches!(&output.pixels.format().color, ColorSpace::Icc { profile: active, color_channels: 1, .. } if active.as_ref() == profile.as_ref())
+        matches!(&output.pixels.format().color(), &ColorSpace::Icc { profile: active, color_channels: 1, .. } if active.as_ref() == profile.as_ref())
     );
     let encoded = PngEncoderConfig::new()
         .with_compression(Compression::None)
@@ -301,12 +304,13 @@ fn baking_hdr_orientation_preserves_color_and_raw_signaling() {
     let spec = PixelFormat::new(
         SampleLayout::RGB16,
         Cicp::BT2100_PQ_RGB.to_color_space(AlphaMode::None).unwrap(),
-    );
+    )
+    .unwrap();
     let pixels = decoded.pixels();
     assert_eq!(pixels.format(), &spec);
     let origin = pixels.origin().unwrap().clone();
-    assert_eq!(origin.kind, OriginKind::Cicp);
-    assert_eq!(origin.cicp, Some(Cicp::BT2100_PQ_RGB));
+    assert_eq!(origin.kind(), OriginKind::Cicp);
+    assert_eq!(origin.cicp(), Some(Cicp::BT2100_PQ_RGB));
     let hdr = pixels.hdr();
     assert!(hdr.content_light_level.is_some() && hdr.mastering.is_some());
     let facts = pixels.facts();
@@ -389,7 +393,9 @@ fn exact_cicp_retention_keeps_the_original_transfer_code() {
     let source = Cicp::new(9, 14, 0, true);
     let spec = PixelFormat::RGB8_SRGB
         .with_primaries(Primaries::Bt2020)
-        .with_transfer(Transfer::Bt709);
+        .unwrap()
+        .with_transfer(Transfer::Bt709)
+        .unwrap();
     let samples = [7, 19, 43];
     let encoded = PngEncoderConfig::new()
         .with_compression(Compression::None)
@@ -424,7 +430,9 @@ fn gray_pq_metadata_gets_a_gray_companion_profile() {
     use zenpixels::{PixelFormat, PixelView};
 
     let coded = [0x1234u16, 0x4321];
-    let spec = PixelFormat::GRAY16_SRGB.with_transfer(Transfer::Pq);
+    let spec = PixelFormat::GRAY16_SRGB
+        .with_transfer(Transfer::Pq)
+        .unwrap();
     let job = PngEncoderConfig::new()
         .with_compression(Compression::None)
         .with_downcast(DowncastFlags::none())
@@ -452,6 +460,6 @@ fn malformed_cicp_range_flag_does_not_become_active_color() {
     let file = fixture(2, 8, &row, &[(b"cICP", &[9, 16, 0, 2])]);
     let decoded = zenpng::decode(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
     assert_eq!(decoded.info.cicp, None);
-    assert_eq!(decoded.pixels.format().color, ColorSpace::SRGB);
+    assert_eq!(decoded.pixels.format().color(), &ColorSpace::SRGB);
     assert_eq!(decoded.pixels.as_view().row(0), row);
 }

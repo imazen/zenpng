@@ -29,9 +29,9 @@ fn with_cicp_and_cll_emit_chunks_through_trait_encode() {
     let (w, h) = (4u32, 2u32);
     // RGB16: 6 bytes/pixel, tightly packed. Content is irrelevant to chunks.
     let bytes = vec![0x11u8; (w * h * 6) as usize];
-    let spec = PixelFormat::RGB16_SRGB
-        .with_primaries(zenpixels::Primaries::DisplayP3)
-        .with_transfer(zenpixels::Transfer::Pq);
+    let spec = PixelFormat::RGB16_DISPLAY_P3
+        .with_transfer(zenpixels::Transfer::Pq)
+        .unwrap();
     let slice = PixelView::new(&bytes, w, h, (w * 6) as usize, &spec).expect("rgb16 slice");
 
     let out = PngEncoderConfig::new()
@@ -71,7 +71,9 @@ fn a_linear_cicp_on_f32_input_is_written_as_srgb() {
     let (w, h) = (3u32, 2u32);
     let floats: Vec<f32> = (0..w * h * 3).map(|i| (i as f32) / 20.0).collect();
     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_ne_bytes()).collect();
-    let desc = PixelFormat::RGBF32_LINEAR.with_primaries(zenpixels::Primaries::DisplayP3);
+    let desc = PixelFormat::RGBF32_LINEAR
+        .with_primaries(zenpixels::Primaries::DisplayP3)
+        .unwrap();
     let slice = || PixelView::new(&bytes, w, h, (w * 12) as usize, &desc).unwrap();
     let p3_linear = Cicp::new(12, 8, 0, true);
 
@@ -168,7 +170,8 @@ fn grey_pixels_with_an_rgb_icc_stay_rgb() {
                 &PixelFormat::new(
                     zenpixels::SampleLayout::RGB8,
                     zenpixels::ColorSpace::DISPLAY_P3,
-                ),
+                )
+                .unwrap(),
             )
             .unwrap(),
         )
@@ -206,10 +209,11 @@ fn translucent_hdr_keeps_alpha_through_negotiation() {
             zenpixels::Cicp::new(cicp[0], cicp[1], cicp[2], cicp[3] == 1)
                 .to_color_space(AlphaMode::Straight)
                 .unwrap(),
-        );
-        assert!(matches!(descriptor.color, zenpixels::ColorSpace::Rgb {
+        )
+        .unwrap();
+        assert!(matches!(descriptor.color(), zenpixels::ColorSpace::Rgb {
             primaries: actual_primaries, transfer: actual_transfer, ..
-        } if actual_primaries == primaries && actual_transfer == transfer));
+        } if *actual_primaries == primaries && *actual_transfer == transfer));
         let (w, h) = (5u32, 3u32);
         let samples: Vec<u16> = (0..w * h)
             .flat_map(|i| {
@@ -229,8 +233,8 @@ fn translucent_hdr_keeps_alpha_through_negotiation() {
             .with_alpha(zenpixels_convert::AlphaPolicy::DiscardUnchecked);
         let selected =
             zenpixels_convert::Negotiate::select(&descriptor, supported, &policy).unwrap();
-        assert_eq!(selected.format, descriptor, "{cicp:?}: negotiated away");
-        let slice = PixelView::new(bytes, w, h, stride, &selected.format).unwrap();
+        assert_eq!(selected.format(), &descriptor, "{cicp:?}: negotiated away");
+        let slice = PixelView::new(bytes, w, h, stride, &selected.format()).unwrap();
 
         let out = PngEncoderConfig::new()
             .with_compression(Compression::Fast)

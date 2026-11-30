@@ -19,7 +19,11 @@ struct Rows {
 
 impl Rows {
     fn ship(&mut self) {
-        let row = self.width as usize * self.desc.clone().map_or(0, |d| d.layout.bytes_per_pixel());
+        let row = self.width as usize
+            * self
+                .desc
+                .clone()
+                .map_or(0, |d| d.layout().bytes_per_pixel());
         for r in 0..self.strip_rows as usize {
             let s = &self.strip[r * row..(r + 1) * row];
             self.rows.extend_from_slice(s);
@@ -40,7 +44,7 @@ impl DecodeRowSink for Rows {
         descriptor: PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         self.ship();
-        let row = strip.width as usize * descriptor.layout.bytes_per_pixel();
+        let row = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.strip.clear();
         self.strip.resize(row * strip.height as usize, 0);
         self.strip_rows = strip.height;
@@ -110,7 +114,7 @@ fn push_decoder_matches_one_shot_descriptor_and_pixels() {
             continue;
         };
         let s = out.pixels();
-        let row = s.width() as usize * s.format().layout.bytes_per_pixel();
+        let row = s.width() as usize * s.format().layout().bytes_per_pixel();
         let want: Vec<u8> = (0..s.height())
             .flat_map(|y| s.row(y)[..row].to_vec())
             .collect();

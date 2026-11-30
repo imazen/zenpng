@@ -140,7 +140,8 @@ fn explicit_icc_is_not_overridden_by_descriptor_derived_cicp() {
     let desc = PixelFormat::new(
         zenpixels::SampleLayout::RGB8,
         zenpixels::ColorSpace::DISPLAY_P3,
-    );
+    )
+    .unwrap();
     let px = [7u8, 19, 43];
     let out = config(1)
         .job()
@@ -177,7 +178,9 @@ fn required_p3_icc_refuses_bt2020_samples_before_writing_header() {
             .encoder()
             .unwrap()
     };
-    let bt2020 = PixelFormat::RGB8_SRGB.with_primaries(zenpixels::Primaries::Bt2020);
+    let bt2020 = PixelFormat::RGB8_SRGB
+        .with_primaries(zenpixels::Primaries::Bt2020)
+        .unwrap();
     let px = [7u8, 19, 43];
     let pixels = PixelView::new(&px, 1, 1, 3, &bt2020).unwrap();
     let check_conflict = |err: whereat::At<zencodec::CodecError>| {
@@ -206,7 +209,8 @@ fn required_p3_icc_refuses_bt2020_samples_before_writing_header() {
     let p3 = PixelFormat::new(
         zenpixels::SampleLayout::RGB8,
         zenpixels::ColorSpace::DISPLAY_P3,
-    );
+    )
+    .unwrap();
     let mut correct = make();
     correct.begin(1, 1, p3).unwrap();
     assert!(correct.pending_output().starts_with(b"\x89PNG"));
@@ -218,12 +222,13 @@ fn gray_alpha_native_depth_and_strided_rows() {
         PixelFormat::GRAYA8_SRGB,
         PixelFormat::new(
             zenpixels::SampleLayout::GRAYA16,
-            zenpixels::PixelFormat::GRAYA8_SRGB.color,
-        ),
+            zenpixels::PixelFormat::GRAYA8_SRGB.color().clone(),
+        )
+        .unwrap(),
     ] {
         assert!(PngEncoderConfig::supported_pixel_formats().contains(&descriptor));
         let (w, h) = (1024u32, 600u32);
-        let bytes = descriptor.layout.bytes_per_pixel();
+        let bytes = descriptor.layout().bytes_per_pixel();
         let row_bytes = w as usize * bytes;
         let stride = row_bytes + 12;
         let mut padded = vec![0xee; stride * h as usize];

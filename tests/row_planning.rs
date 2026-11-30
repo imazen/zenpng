@@ -11,7 +11,7 @@ use zencodec::encode::{
 };
 use zencodec::output_patch::OutputAccess;
 use zencodec::{ResourceLimits, ThreadingPolicy};
-use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView, Primaries};
+use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 use zenpng::{Compression, PngEncodeJob, PngEncoder, PngEncoderConfig};
 
@@ -33,7 +33,7 @@ fn declaration(
 ) -> EncodeDeclaration {
     let declaration = EncodeDeclaration::new(width, height, descriptor).with_access(access);
     match context {
-        Some(context) => declaration.with_color(context.clone()),
+        Some(context) => declaration.with_color(context.clone()).unwrap(),
         None => declaration,
     }
 }
@@ -82,7 +82,7 @@ const EFFORTS: [u32; 9] = [0, 1, 2, 5, 7, 13, 16, 19, 22];
 /// Declarations whose interpretation, layout or depth differ, and a
 /// contradiction that must refuse in both planning and startup.
 fn declarations() -> Vec<(&'static str, PixelFormat, Option<ColorSpace>)> {
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     vec![
         ("rgb8", PixelFormat::RGB8_SRGB, None),
         ("rgba8", PixelFormat::RGBA8_SRGB, None),
@@ -231,9 +231,9 @@ fn planning_is_repeatable_and_leaves_the_job_unchanged() {
 #[test]
 fn declared_colour_reaches_the_header_and_rows_match_one_shot_colour() {
     let (data, stride) = strided_rgb(640, 900);
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     let context = icc_color();
-    let context_spec = PixelFormat::new(p3.layout, context.clone());
+    let context_spec = PixelFormat::new(p3.layout(), context.clone()).unwrap();
     let pixels = || PixelView::new(&data, 640, 900, stride, &context_spec).unwrap();
     for effort in [0, 1, 5, 19] {
         let job = PngEncoderConfig::new()
@@ -314,7 +314,7 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
     }
     let (w, h) = (640u32, 900u32);
     let (data, stride) = strided_rgb(w, h);
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     let icc = icc_color();
     let contradiction = ColorSpace::SRGB;
     let pixels = |color: &ColorSpace| {
@@ -323,7 +323,7 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
             w,
             h,
             stride,
-            zenpixels::FormatCow::from_owned(PixelFormat::new(p3.layout, color.clone())),
+            zenpixels::FormatCow::from_owned(PixelFormat::new(p3.layout(), color.clone()).unwrap()),
         )
         .unwrap()
     };
@@ -335,7 +335,9 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
         ("buffered", effort(19)),
     ];
     for (mode, config) in configs {
-        let declaration = EncodeDeclaration::new(w, h, p3.clone()).with_color(icc.clone());
+        let declaration = EncodeDeclaration::new(w, h, p3.clone())
+            .with_color(icc.clone())
+            .unwrap();
         let mut direct = config.clone().job().encoder().unwrap();
         direct.begin_declared(&declaration).unwrap();
         let mut expected = Vec::new();
@@ -397,7 +399,7 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
 #[test]
 fn erased_hooks_forward_the_plan_and_the_native_error() {
     use zencodec::encode::DynEncoderConfig;
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     let contradiction = ColorSpace::SRGB;
     let (mut planned, mut refused) = (0, 0);
     for effort in EFFORTS {
@@ -451,7 +453,7 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
 #[test]
 fn a_refused_declaration_leaves_the_encoder_unchanged() {
     let (data, stride) = strided_rgb(8, 8);
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_DISPLAY_P3;
     for effort in [0, 1, 7] {
         let mut enc = PngEncoderConfig::new()
             .with_compression(Compression::Effort(effort))

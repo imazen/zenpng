@@ -115,7 +115,7 @@ pub(super) fn start(
             let output = job.output_info(data)?;
             let output_bytes = u64::from(output.width)
                 .checked_mul(u64::from(output.height))
-                .and_then(|n| n.checked_mul(output.native_format.layout.bytes_per_pixel() as u64))
+                .and_then(|n| n.checked_mul(output.native_format.layout().bytes_per_pixel() as u64))
                 .ok_or(StorageError::SizeOverflow)?;
             limits
                 .check_output_size(output_bytes)

@@ -16,7 +16,7 @@ impl DecodeRowSink for CollectSink {
         strip: zencodec::decode::RowStrip,
         descriptor: PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
-        let stride = strip.width as usize * descriptor.layout.bytes_per_pixel();
+        let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
         Ok(PixelViewMut::new_with_format_cow(
             &mut self.0,
@@ -266,7 +266,7 @@ fn push_respects_bounded_loans_and_preserves_color_metadata() {
             assert_eq!(batch.y, self.next_y);
             assert!(size.height > 0 && size.height <= self.max_buffer_rows().get());
             assert_eq!(
-                metadata.origin.as_ref().unwrap().cicp,
+                metadata.origin.as_ref().unwrap().cicp(),
                 Some(Cicp::BT2100_PQ_RGB)
             );
             assert!(metadata.hdr.content_light_level.is_some());
@@ -344,8 +344,11 @@ fn push_respects_bounded_loans_and_preserves_color_metadata() {
                 .unwrap();
             let pixels = converted.output.into_buffer().unwrap();
             assert_eq!(output.native_format, *pixels.format());
-            assert_eq!(pixels.format().layout, PixelFormat::RGBA8_SRGB.layout);
-            assert_eq!(pixels.format().color.alpha(), zenpixels::AlphaMode::Opaque);
+            assert_eq!(pixels.format().layout(), PixelFormat::RGBA8_SRGB.layout());
+            assert_eq!(
+                pixels.format().color().alpha(),
+                zenpixels::AlphaMode::Opaque
+            );
             assert!(output.has_alpha);
             let rgba: Vec<_> = expected
                 .as_chunks::<3>()

@@ -79,7 +79,8 @@ fn encode_with(
             total_channels: 4,
             alpha: zenpixels::AlphaMode::Straight,
         },
-    );
+    )
+    .unwrap();
     let pixels = || PixelView::new(&data, W, H, W as usize * 4, &spec).unwrap();
     let mut job = PngEncoderConfig::new()
         .with_downcast(DowncastFlags::none())

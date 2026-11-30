@@ -199,7 +199,9 @@ fn limit_or_alpha_rejection_leaves_the_encoder_usable() {
         vec![0; 48],
         4,
         3,
-        PixelFormat::RGBA8_SRGB.with_alpha(zenpixels::AlphaMode::Premultiplied),
+        PixelFormat::RGBA8_SRGB
+            .with_alpha(zenpixels::AlphaMode::Premultiplied)
+            .unwrap(),
     )
     .unwrap();
     assert!(enc.push_frame(premultiplied.as_view(), 10, None).is_err());
@@ -221,7 +223,9 @@ fn sixteen_bit_animation_preserves_all_sample_bits_and_color_signaling() {
     ] {
         let descriptor = PixelFormat::RGBA16_SRGB
             .with_transfer(transfer)
-            .with_primaries(Primaries::Bt2020);
+            .unwrap()
+            .with_primaries(Primaries::Bt2020)
+            .unwrap();
         let mut frames = Vec::new();
         for index in 0..3 {
             let values: Vec<u16> = (0..17 * 13 * 4)
@@ -303,14 +307,15 @@ fn animation_inherits_frame_icc_and_enforces_decode_job_limits() {
     let icc = zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
     let source = pixels();
     let spec = PixelFormat::new(
-        source.format().layout,
+        source.format().layout(),
         ColorSpace::Icc {
             profile: Arc::from(icc),
             color_channels: 3,
-            alpha: source.format().color.alpha(),
+            alpha: source.format().color().alpha(),
             intent: zenpixels::RenderingIntent::default(),
         },
-    );
+    )
+    .unwrap();
     let source = source.relabel_format(spec).unwrap();
     let mut encoder = PngEncoderConfig::new()
         .job()
@@ -342,7 +347,7 @@ fn animation_inherits_frame_icc_and_enforces_decode_job_limits() {
         .animation_frame_decoder(Cow::Borrowed(output.data()), &[])
         .unwrap();
     let frame = decoder.render_next_frame(None).unwrap().unwrap();
-    let active = &frame.pixels().format().color;
+    let active = &frame.pixels().format().color();
     match active {
         ColorSpace::Icc { profile, .. } => assert_eq!(profile.as_ref(), icc),
         _ => assert_eq!(active.to_cicp_lossy(), Some(zenpixels::Cicp::DISPLAY_P3)),

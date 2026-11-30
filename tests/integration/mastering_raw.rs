@@ -143,7 +143,8 @@ fn raw_mastering_still_animation_and_row_routes() {
                             zenpixels::Cicp::BT2100_PQ_RGB
                                 .to_color_space(zenpixels::AlphaMode::Straight)
                                 .unwrap(),
-                        ),
+                        )
+                        .unwrap(),
                     )
                     .unwrap(),
                 )
@@ -202,7 +203,8 @@ fn checked_matrix_nine_retention_refuses_before_output() {
         zenpixels::Cicp::BT2100_PQ_RGB
             .to_color_space(zenpixels::AlphaMode::None)
             .unwrap(),
-    );
+    )
+    .unwrap();
     let write = |cicp, output: &mut Vec<u8>| -> Result<(), zencodec::encode::BoxedError> {
         let mut job = cfg.clone().job().with_canvas_size(1, 1);
         job.try_set_metadata_policy(

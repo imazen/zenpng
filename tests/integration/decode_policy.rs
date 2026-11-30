@@ -161,7 +161,7 @@ fn job(policy: DecodePolicy) -> PngDecodeJob {
         .unwrap_or_else(|e| panic!("{policy:?} refused: {e:?}"))
 }
 fn packed(pixels: &PixelView<'_>) -> Vec<u8> {
-    let row = pixels.width() as usize * pixels.format().layout.bytes_per_pixel();
+    let row = pixels.width() as usize * pixels.format().layout().bytes_per_pixel();
     (0..pixels.height())
         .flat_map(|y| pixels.row(y)[..row].to_vec())
         .collect()
@@ -378,7 +378,8 @@ fn metadata_gates_hold_on_every_still_route_without_changing_pixels() {
             alpha: zenpixels::AlphaMode::None,
             intent: zenpixels::RenderingIntent::default(),
         },
-    );
+    )
+    .unwrap();
     assert_eq!(reference.descriptor, rgb_icc);
     assert_eq!(reference.pixels.len(), (W * H * 3) as usize);
     for policy in metadata_policies() {
@@ -410,7 +411,7 @@ fn metadata_gates_hold_for_apng_frames_and_their_colour_context() {
         let mut out = Vec::new();
         while let Some(frame) = decoder.render_next_frame(None).unwrap() {
             let pixels = frame.pixels();
-            let icc = match &pixels.format().color {
+            let icc = match &pixels.format().color() {
                 zenpixels::ColorSpace::Icc { profile, .. } => Some(profile.to_vec()),
                 _ => None,
             };

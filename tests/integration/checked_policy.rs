@@ -43,7 +43,8 @@ fn checked_verbatim_preserves_authority_for_still_rows_and_animation() {
     let desc = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-    );
+    )
+    .unwrap();
     let pixels = || PixelView::new(&data, 3, 2, 16, &desc).unwrap();
     let policy = EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim);
     for effort in [0, 1, 7] {
@@ -95,7 +96,8 @@ fn refused_checked_policy_does_not_replace_the_accepted_policy() {
     let spec = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-    );
+    )
+    .unwrap();
     let output = job
         .encoder()
         .unwrap()

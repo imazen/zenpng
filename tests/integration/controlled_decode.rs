@@ -651,8 +651,9 @@ fn gray_alpha_sixteen_reports_the_same_default_transfer_as_other_png_layouts() {
     ] {
         let descriptor = PixelFormat::new(
             zenpixels::SampleLayout::GRAYA16,
-            zenpixels::PixelFormat::GRAYA8_SRGB.color,
-        );
+            zenpixels::PixelFormat::GRAYA8_SRGB.color().clone(),
+        )
+        .unwrap();
         let config = PngDecoderConfig::new();
         assert_eq!(
             config

@@ -40,8 +40,8 @@ pub fn to_imageio(
     alpha_info: u32,
 ) -> Result<(Vec<u8>, Vec<bool>), String> {
     let desc = px.format();
-    let src_ch = desc.layout.order.channels();
-    let src_bpc = match desc.layout.sample {
+    let src_ch = desc.layout().order().channels();
+    let src_bpc = match desc.layout().sample() {
         SampleType::U8 => 8,
         SampleType::U16 => 16,
         t => return Err(format!("zenpng channel type {t:?}")),
@@ -56,7 +56,7 @@ pub fn to_imageio(
     let max = vec![0xFFu8; cb];
     let mut out = Vec::with_capacity(n * dst_ch * cb);
     let mut mask = Vec::with_capacity(n * dst_ch * cb);
-    let (src_gray, src_alpha) = match desc.layout.order {
+    let (src_gray, src_alpha) = match desc.layout().order() {
         ChannelOrder::Gray => (true, false),
         ChannelOrder::GrayAlpha => (true, true),
         ChannelOrder::Rgb => (false, false),

@@ -52,7 +52,8 @@ fn encode(
     let spec = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         context.unwrap_or(ColorSpace::SRGB_ALPHA),
-    );
+    )
+    .map_err(|e| CodecError::of(whereat::at!(zenpng::PngError::InvalidBuffer(e.to_string()))))?;
     let pixels = || {
         PixelView::new(&data, W, H, W as usize * 4, &spec).map_err(|e| {
             CodecError::of(whereat::at!(zenpng::PngError::InvalidBuffer(e.to_string())))

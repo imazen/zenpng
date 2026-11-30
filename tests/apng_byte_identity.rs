@@ -37,14 +37,14 @@ fn pixel(x: u32, y: u32, f: u32) -> [u8; 4] {
 }
 
 fn frame_bytes(desc: PixelFormat, f: u32, alpha: impl Fn(u32, u32) -> u16) -> Vec<u8> {
-    let bpp = desc.layout.bytes_per_pixel();
-    let sixteen = matches!(desc.layout.sample, zenpixels::SampleType::U16);
+    let bpp = desc.layout().bytes_per_pixel();
+    let sixteen = matches!(desc.layout().sample(), zenpixels::SampleType::U16);
     let mut out = Vec::with_capacity(W as usize * H as usize * bpp);
     for y in 0..H {
         for x in 0..W {
             let [r, g, b, _] = pixel(x, y, f);
             let a = alpha(x, y);
-            let samples: Vec<u16> = match desc.layout.order {
+            let samples: Vec<u16> = match desc.layout().order() {
                 zenpixels::ChannelOrder::Gray => vec![u16::from(r)],
                 zenpixels::ChannelOrder::GrayAlpha => vec![u16::from(r), a],
                 zenpixels::ChannelOrder::Rgb => vec![u16::from(r), u16::from(g), u16::from(b)],
@@ -92,7 +92,7 @@ fn encode(
     if let Some(n) = declare {
         a.begin(W, H, desc.clone(), n).unwrap();
     }
-    let stride = W as usize * desc.layout.bytes_per_pixel();
+    let stride = W as usize * desc.layout().bytes_per_pixel();
     let mut out = Vec::new();
     for (i, f) in fs.iter().enumerate() {
         a.push_frame(

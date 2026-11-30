@@ -27,7 +27,9 @@ fn encode_hdr(job: zenpng::PngEncodeJob) -> Vec<u8> {
     let data = [7, 19, 43, 255];
     let descriptor = PixelFormat::RGBA8_SRGB
         .with_primaries(zenpixels::Primaries::Bt2020)
-        .with_transfer(zenpixels::Transfer::Pq);
+        .unwrap()
+        .with_transfer(zenpixels::Transfer::Pq)
+        .unwrap();
     job.encoder()
         .unwrap()
         .encode(PixelView::new(&data, 1, 1, 4, &descriptor).unwrap())
@@ -48,7 +50,8 @@ impl zencodec_io::row_encode::Source for PullSource {
             PixelFormat::new(
                 zenpixels::SampleLayout::RGBA8,
                 zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-            ),
+            )
+            .unwrap(),
         )
     }
     fn read_rows(
@@ -204,7 +207,8 @@ fn checked_carriers_survive_still_rows_pull_apng_and_erasure() {
     let p3_rgba8 = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-    );
+    )
+    .unwrap();
     let pixels = || PixelView::new(&data, 1, 1, 4, &p3_rgba8).unwrap();
     let job = || {
         config()
@@ -221,7 +225,8 @@ fn checked_carriers_survive_still_rows_pull_apng_and_erasure() {
         PixelFormat::new(
             zenpixels::SampleLayout::RGBA8,
             zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-        ),
+        )
+        .unwrap(),
     )
     .unwrap();
     rows.push_rows(pixels()).unwrap();
@@ -434,7 +439,8 @@ fn explicit_color_policy_cannot_substitute_retained_icc() {
     let spec = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-    );
+    )
+    .unwrap();
     let pixels = PixelView::from_bytes(&data, 1, 1, &spec).unwrap();
     let output = job.clone().encoder().unwrap().encode(pixels).unwrap();
     assert_readback(output.data(), &meta, &data);
@@ -461,7 +467,8 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
     let p3_rgba8 = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-    );
+    )
+    .unwrap();
     let make_pixels = || PixelView::new(&data, 1, 1, 4, &p3_rgba8).unwrap();
     let mut rejected = job().animation_frame_encoder().unwrap();
     rejected
@@ -471,7 +478,8 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
             PixelFormat::new(
                 zenpixels::SampleLayout::RGBA8,
                 zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-            ),
+            )
+            .unwrap(),
             Some(1),
         )
         .unwrap();
@@ -479,8 +487,11 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
         zenpixels::SampleLayout::RGBA8,
         zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
     )
+    .unwrap()
     .with_primaries(zenpixels::Primaries::Bt2020)
-    .with_transfer(zenpixels::Transfer::Pq);
+    .unwrap()
+    .with_transfer(zenpixels::Transfer::Pq)
+    .unwrap();
     assert!(
         rejected
             .push_frame(PixelView::from_bytes(&data, 1, 1, &pq).unwrap(), 20, None)
@@ -495,7 +506,8 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
             PixelFormat::new(
                 zenpixels::SampleLayout::RGBA8,
                 zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-            ),
+            )
+            .unwrap(),
             Some(1),
         )
         .unwrap();

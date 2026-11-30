@@ -90,7 +90,7 @@ fn rgbf32_linear() -> Raster {
 }
 
 fn p3(base: PixelFormat) -> PixelFormat {
-    base.with_primaries(Primaries::DisplayP3)
+    base.with_primaries(Primaries::DisplayP3).unwrap()
 }
 
 struct Read {
@@ -165,15 +165,18 @@ const P3: (u8, u8, u8, bool) = (12, 13, 0, true);
 #[test]
 fn checked_request_binds_the_current_pixel_colour() {
     let raster = rgb8();
-    let icc = raster.slice(PixelFormat::new(
-        zenpixels::SampleLayout::RGB8,
-        ColorSpace::Icc {
-            profile: Arc::from(DISPLAY_P3_V4),
-            color_channels: 3,
-            alpha: zenpixels::AlphaMode::None,
-            intent: zenpixels::RenderingIntent::default(),
-        },
-    ));
+    let icc = raster.slice(
+        PixelFormat::new(
+            zenpixels::SampleLayout::RGB8,
+            ColorSpace::Icc {
+                profile: Arc::from(DISPLAY_P3_V4),
+                color_channels: 3,
+                alpha: zenpixels::AlphaMode::None,
+                intent: zenpixels::RenderingIntent::default(),
+            },
+        )
+        .unwrap(),
+    );
     let read = oracle(&checked(icc).unwrap());
     assert_eq!(read.icc.as_deref(), Some(DISPLAY_P3_V4), "context ICC");
     assert!(
@@ -183,10 +186,8 @@ fn checked_request_binds_the_current_pixel_colour() {
     );
     assert_samples(&read, 0, "context ICC");
 
-    let cicp = raster.slice(PixelFormat::new(
-        zenpixels::SampleLayout::RGB8,
-        ColorSpace::DISPLAY_P3,
-    ));
+    let cicp = raster
+        .slice(PixelFormat::new(zenpixels::SampleLayout::RGB8, ColorSpace::DISPLAY_P3).unwrap());
     let read = oracle(&checked(cicp).unwrap());
     assert_eq!(read.cicp, Some(P3), "context CICP");
     assert_samples(&read, 0, "context CICP");
@@ -245,11 +246,12 @@ fn linear_input_writes_the_colour_of_the_stored_samples() {
         (
             "CICP projection",
             PixelFormat::new(
-                desc.layout,
+                desc.layout(),
                 Cicp::new(12, 8, 0, true)
                     .to_color_space(zenpixels::AlphaMode::None)
                     .unwrap(),
-            ),
+            )
+            .unwrap(),
         ),
     ] {
         let pixels = raster.slice(spec);
@@ -297,12 +299,15 @@ fn default_srgb_bytes_are_identical_across_routes() {
     let raster = rgb8();
     let plain = checked(raster.slice(PixelFormat::RGB8_SRGB)).unwrap();
     let explicit = checked(
-        raster.slice(PixelFormat::new(
-            zenpixels::SampleLayout::RGB8,
-            Cicp::SRGB
-                .to_color_space(zenpixels::AlphaMode::None)
-                .unwrap(),
-        )),
+        raster.slice(
+            PixelFormat::new(
+                zenpixels::SampleLayout::RGB8,
+                Cicp::SRGB
+                    .to_color_space(zenpixels::AlphaMode::None)
+                    .unwrap(),
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     assert_eq!(plain, explicit);

@@ -728,7 +728,7 @@ fn composite_frame(
     let y = fctl.y_offset as usize;
     let width = fctl.width as usize;
     let descriptor = pixels.format();
-    let source_16 = match descriptor.layout.sample {
+    let source_16 = match descriptor.layout().sample() {
         SampleType::U8 => false,
         SampleType::U16 => true,
         _ => {
@@ -738,7 +738,7 @@ fn composite_frame(
             )));
         }
     };
-    let channels = match descriptor.layout.order {
+    let channels = match descriptor.layout().order() {
         ChannelOrder::Gray => 1,
         ChannelOrder::GrayAlpha => 2,
         ChannelOrder::Rgb => 3,

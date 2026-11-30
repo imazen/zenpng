@@ -65,7 +65,7 @@ const fn rgb_spec(
     transfer: Transfer,
     alpha: AlphaMode,
 ) -> PixelFormat {
-    PixelFormat::new(
+    PixelFormat::new_const(
         layout,
         ColorSpace::Rgb {
             primaries,
@@ -113,8 +113,6 @@ const RGBA16_P3_HLG: PixelFormat = rgb_spec(
     Transfer::Hlg(HlgMode::Scene),
     AlphaMode::Straight,
 );
-const RGB8_P3: PixelFormat = PixelFormat::new(SampleLayout::RGB8, ColorSpace::DISPLAY_P3);
-const RGBA8_P3: PixelFormat = PixelFormat::new(SampleLayout::RGBA8, ColorSpace::DISPLAY_P3_ALPHA);
 
 static ENCODE_DESCRIPTORS: &[PixelFormat] = &[
     PixelFormat::GRAYA8_SRGB,
@@ -139,8 +137,8 @@ static ENCODE_DESCRIPTORS: &[PixelFormat] = &[
     RGBA16_BT2100_HLG,
     RGBA16_P3_PQ,
     RGBA16_P3_HLG,
-    RGB8_P3,
-    RGBA8_P3,
+    PixelFormat::RGB8_DISPLAY_P3,
+    PixelFormat::RGBA8_DISPLAY_P3,
 ];
 
 static DECODE_DESCRIPTORS: &[PixelFormat] = &[
@@ -162,8 +160,8 @@ static DECODE_DESCRIPTORS: &[PixelFormat] = &[
     RGBA16_BT2100_HLG,
     RGBA16_P3_PQ,
     RGBA16_P3_HLG,
-    RGB8_P3,
-    RGBA8_P3,
+    PixelFormat::RGB8_DISPLAY_P3,
+    PixelFormat::RGBA8_DISPLAY_P3,
 ];
 
 // ── PngEncoderConfig ─────────────────────────────────────────────────
@@ -743,7 +741,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::ResourceEstimate;
         let effort = self.config.compression.effort();
-        let bpp = image.pixel_format().layout.bytes_per_pixel() as u8;
+        let bpp = image.pixel_format().layout().bytes_per_pixel() as u8;
         match crate::heuristics::estimate_encode(image.width(), image.height(), bpp, effort) {
             Some(e) => ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
                 .with_peak_memory_bytes_max(e.peak_memory_bytes_max)
@@ -1619,7 +1617,7 @@ impl PngEncoder {
     /// cICP saying "linear" described the input, not the file: move its
     /// transfer to sRGB, keeping the primaries.
     fn describe_stored_f32(&mut self, desc: &PixelFormat) {
-        if desc.layout.sample != zenpixels::SampleType::F32 {
+        if desc.layout().sample() != zenpixels::SampleType::F32 {
             return;
         }
         let to_srgb = |c: &mut zencodec::Cicp| {
@@ -1636,13 +1634,13 @@ impl PngEncoder {
     }
 
     fn stored_color(spec: &PixelFormat) -> Result<StoredColor, At<PngError>> {
-        let gray = spec.layout.order.is_gray_family();
-        let float = spec.layout.sample == SampleType::F32;
+        let gray = spec.layout().order().is_gray_family();
+        let float = spec.layout().sample() == SampleType::F32;
         let refuse = |reason: &str| Err(at!(PngError::InvalidInput(reason.into())));
-        if !spec.layout.packing.is_full() || spec.color.alpha() == AlphaMode::Premultiplied {
+        if !spec.layout().packing().is_full() || spec.color().alpha() == AlphaMode::Premultiplied {
             return refuse("PNG requires full-width samples and unassociated alpha");
         }
-        if let ColorSpace::Icc { profile, .. } = &spec.color {
+        if let ColorSpace::Icc { profile, .. } = &spec.color() {
             let expected = if gray {
                 zenpixels::IccColorSpace::Gray
             } else {
@@ -1659,7 +1657,7 @@ impl PngEncoder {
                 _ => refuse("the pixels' ICC profile does not identify linear samples"),
             };
         }
-        let (primaries, custom_primaries, transfer, range) = match spec.color {
+        let (primaries, custom_primaries, transfer, range) = match *spec.color() {
             ColorSpace::Gray {
                 transfer, range, ..
             } => (Some(Primaries::Bt709), None, transfer, range),
@@ -1723,7 +1721,7 @@ impl PngEncoder {
                 chromaticities,
             });
         }
-        if let Some(cicp) = spec.color.to_cicp_lossy().or_else(|| {
+        if let Some(cicp) = spec.color().to_cicp_lossy().or_else(|| {
             if gray {
                 transfer
                     .to_cicp()
@@ -1761,7 +1759,11 @@ impl PngEncoder {
         if written != (None, None) {
             if matches!(stored, StoredColor::Legacy { .. })
                 || stored != StoredColor::Default
-                    && !same_meaning(written, stored.parts(), spec.layout.order.is_gray_family())
+                    && !same_meaning(
+                        written,
+                        stored.parts(),
+                        spec.layout().order().is_gray_family(),
+                    )
             {
                 return Err(at!(PngError::InvalidInput(
                     "the job's colour description contradicts the pixels' current colour".into()
@@ -1788,7 +1790,7 @@ impl PngEncoder {
             stored,
             &mut self.metadata,
             &mut self.config.config,
-            spec.layout.order.is_gray_family(),
+            spec.layout().order().is_gray_family(),
         );
         Ok(())
     }
@@ -1808,7 +1810,7 @@ impl PngEncoder {
 
         self.describe_stored_f32(pixels.format());
         self.bind_color(pixels.format())?;
-        self.check_retained_color(Some(pixels.format().layout.channels() as u8))?;
+        self.check_retained_color(Some(pixels.format().layout().channels() as u8))?;
 
         let w = pixels.width();
         let h = pixels.height();
@@ -1817,13 +1819,13 @@ impl PngEncoder {
         let effective_meta = apply_encode_policy(
             self.metadata.as_ref(),
             self.policy.as_ref(),
-            Some(pixels.format().layout.channels() as u8),
+            Some(pixels.format().layout().channels() as u8),
             self.config.config.cicp,
         )?;
         #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
         let meta_ref = effective_meta.as_ref();
 
-        match pixels.format().layout {
+        match pixels.format().layout() {
             SampleLayout::RGB8 => {
                 let bytes = contiguous_bytes(&pixels)?;
                 self.do_encode(&bytes, w, h, crate::encode::ColorType::Rgb)
@@ -2211,8 +2213,8 @@ impl PngEncoder {
         self.canvas_height = height;
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
-        self.check_retained_color(Some(descriptor.layout.channels() as u8))?;
-        let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout)
+        self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
+        let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout())
             .ok_or_else(|| at!(PngError::from(zencodec::UnsupportedOperation::PixelFormat)))?;
         let bpp = usize::from(color_type.channels())
             * match bit_depth {
@@ -2332,8 +2334,8 @@ impl PngEncoder {
     ) -> Result<(), At<PngError>> {
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
-        self.check_retained_color(Some(descriptor.layout.channels() as u8))?;
-        let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout)
+        self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
+        let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout())
             .ok_or_else(|| at!(PngError::from(zencodec::UnsupportedOperation::PixelFormat)))?;
 
         // Infer width from first push if not set via with_canvas_size
@@ -2442,7 +2444,7 @@ impl PngEncoder {
             ))));
         }
 
-        let format = rows.format().layout;
+        let format = rows.format().layout();
         let mode = self.streaming.as_mut().unwrap();
 
         match mode {
@@ -2832,13 +2834,13 @@ struct ApngStreaming {
 /// does), and whether its alpha channel can carry transparency.
 fn apng_descriptor(desc: &PixelFormat) -> Option<bool> {
     use zenpixels::{AlphaMode, ChannelOrder, SampleType, SignalRange};
-    if !matches!(desc.layout.sample, SampleType::U8 | SampleType::U16)
+    if !matches!(desc.layout().sample(), SampleType::U8 | SampleType::U16)
         || matches!(
-            desc.color.alpha(),
+            desc.color().alpha(),
             AlphaMode::Premultiplied | AlphaMode::Undefined
         )
         || matches!(
-            desc.color,
+            desc.color(),
             ColorSpace::Rgb {
                 range: SignalRange::Narrow,
                 ..
@@ -2853,10 +2855,10 @@ fn apng_descriptor(desc: &PixelFormat) -> Option<bool> {
     {
         return None;
     }
-    match desc.layout.order {
+    match desc.layout().order() {
         ChannelOrder::Gray | ChannelOrder::Rgb => Some(false),
         ChannelOrder::GrayAlpha | ChannelOrder::Rgba | ChannelOrder::Bgra => {
-            Some(desc.color.alpha() != AlphaMode::Opaque)
+            Some(desc.color().alpha() != AlphaMode::Opaque)
         }
         _ => None,
     }
@@ -2913,7 +2915,7 @@ impl PngAnimationFrameEncoder {
     fn capture_first_frame(&mut self, pixels: &PixelView<'_>) -> Result<(), At<PngError>> {
         let spec = pixels.format();
         let stored = PngEncoder::stored_color(spec)?;
-        if matches!(stored, StoredColor::Icc(_)) && spec.layout.order.is_gray_family() {
+        if matches!(stored, StoredColor::Icc(_)) && spec.layout().order().is_gray_family() {
             return Err(at!(PngError::InvalidInput(
                 "the APNG encoder needs RGB frames to embed an ICC profile".into()
             )));
@@ -2933,11 +2935,15 @@ impl PngAnimationFrameEncoder {
                     stored,
                     &mut self.metadata,
                     &mut self.config,
-                    spec.layout.order.is_gray_family(),
+                    spec.layout().order().is_gray_family(),
                 );
             }
         } else if stored != StoredColor::Default
-            && !same_meaning(written, stored.parts(), spec.layout.order.is_gray_family())
+            && !same_meaning(
+                written,
+                stored.parts(),
+                spec.layout().order().is_gray_family(),
+            )
         {
             return Err(at!(PngError::InvalidInput(
                 "the job's colour description contradicts the frames' current colour".into()
@@ -3069,10 +3075,10 @@ impl PngAnimationFrameEncoder {
         let desc = pixels.format();
         // The same admission rules `apng_descriptor` applies.
         if matches!(
-            desc.color.alpha(),
+            desc.color().alpha(),
             AlphaMode::Premultiplied | AlphaMode::Undefined
         ) || matches!(
-            desc.color,
+            desc.color(),
             ColorSpace::Rgb {
                 range: SignalRange::Narrow,
                 ..
@@ -3088,7 +3094,7 @@ impl PngAnimationFrameEncoder {
                 zencodec::UnsupportedOperation::PixelFormat
             )));
         }
-        let channels = match desc.layout.order {
+        let channels = match desc.layout().order() {
             ChannelOrder::Gray => 1,
             ChannelOrder::GrayAlpha => 2,
             ChannelOrder::Rgb => 3,
@@ -3106,7 +3112,7 @@ impl PngAnimationFrameEncoder {
                     "APNG frame exceeds address space".into()
                 ))
             })?;
-        match desc.layout.sample {
+        match desc.layout().sample() {
             SampleType::U16 => Self::pack_rgba16(pixels, channels, npixels, stop),
             SampleType::U8 => Self::pack_u8(pixels, channels, npixels, want, stop),
             _ => Err(at!(PngError::from(
@@ -3126,8 +3132,8 @@ impl PngAnimationFrameEncoder {
     ) -> Result<(Vec<u8>, bool), At<PngError>> {
         use zenpixels::{AlphaMode, ChannelOrder};
         let desc = pixels.format();
-        let layout = desc.layout.order;
-        let opaque_alpha = desc.color.alpha() == AlphaMode::Opaque;
+        let layout = desc.layout().order();
+        let opaque_alpha = desc.color().alpha() == AlphaMode::Opaque;
         let w = pixels.width() as usize;
         let h = pixels.height();
         let h_us = h as usize;
@@ -3269,7 +3275,7 @@ impl PngAnimationFrameEncoder {
             stop.check().map_err(|e| at!(PngError::from(e)))?;
             for p in pixels.row(y).chunks_exact(channels * 2) {
                 let sample = |c: usize| u16::from_ne_bytes([p[c * 2], p[c * 2 + 1]]);
-                let mut rgba = match desc.layout.order {
+                let mut rgba = match desc.layout().order() {
                     ChannelOrder::Gray => [sample(0), sample(0), sample(0), 65535],
                     ChannelOrder::GrayAlpha => [sample(0), sample(0), sample(0), sample(1)],
                     ChannelOrder::Rgb => [sample(0), sample(1), sample(2), 65535],
@@ -3277,7 +3283,7 @@ impl PngAnimationFrameEncoder {
                     ChannelOrder::Bgra => [sample(2), sample(1), sample(0), sample(3)],
                     _ => unreachable!("layout checked in pack_frame_to"),
                 };
-                if desc.color.alpha() == AlphaMode::Opaque {
+                if desc.color().alpha() == AlphaMode::Opaque {
                     rgba[3] = 65535;
                 }
                 all_opaque &= rgba[3] == 65535;
@@ -3365,9 +3371,9 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         let (width, height) = (pixels.width(), pixels.height());
         let descriptor = pixels.format();
         if let Some(first) = &self.frame_descriptor
-            && (first.layout.sample != descriptor.layout.sample
-                || first.color.clone().with_alpha(AlphaMode::None)
-                    != descriptor.color.clone().with_alpha(AlphaMode::None))
+            && (first.layout().sample() != descriptor.layout().sample()
+                || first.color().clone().with_alpha(AlphaMode::None)
+                    != descriptor.color().clone().with_alpha(AlphaMode::None))
         {
             return Err(Self::reject(zencodec::UnsupportedOperation::PixelFormat));
         }
@@ -3389,11 +3395,13 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         let new_cumulative = u64::from(width)
             .checked_mul(u64::from(height))
             .and_then(|n| {
-                n.checked_mul(if descriptor.layout.sample == zenpixels::SampleType::U16 {
-                    8
-                } else {
-                    4
-                })
+                n.checked_mul(
+                    if descriptor.layout().sample() == zenpixels::SampleType::U16 {
+                        8
+                    } else {
+                        4
+                    },
+                )
             })
             .and_then(|n| n.checked_add(self.cumulative_pixel_bytes))
             .ok_or_else(|| {
@@ -3418,7 +3426,7 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         let Some(transparent) = apng_descriptor(descriptor) else {
             return Err(Self::reject(zencodec::UnsupportedOperation::PixelFormat));
         };
-        let layout = if descriptor.layout.sample == zenpixels::SampleType::U16 {
+        let layout = if descriptor.layout().sample() == zenpixels::SampleType::U16 {
             FrameLayout::Rgba16
         } else if transparent {
             FrameLayout::Rgba8
@@ -3496,7 +3504,7 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
                     .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
             }
         }
-        let bit_depth = if descriptor.layout.sample == zenpixels::SampleType::U16 {
+        let bit_depth = if descriptor.layout().sample() == zenpixels::SampleType::U16 {
             16
         } else {
             8
@@ -3622,12 +3630,13 @@ impl PngAnimationFrameEncoder {
         if let Some(required) = &metadata_requirement {
             check_required_metadata(required, metadata.as_ref(), &apng_config.encode)?;
         }
-        let bit_depth =
-            if frame_descriptor.is_some_and(|d| d.layout.sample == zenpixels::SampleType::U16) {
-                16
-            } else {
-                8
-            };
+        let bit_depth = if frame_descriptor
+            .is_some_and(|d| d.layout().sample() == zenpixels::SampleType::U16)
+        {
+            16
+        } else {
+            8
+        };
         // The written layout: RGB when every frame is opaque and the
         // reduction is allowed, RGBA otherwise; always RGBA16 at 16 bits.
         // Frames stored otherwise are normalized here, once each.
@@ -3873,7 +3882,7 @@ impl zencodec::decode::DecoderConfig for PngDecoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
-        let bpp = image.pixel_format().layout.bytes_per_pixel() as u8;
+        let bpp = image.pixel_format().layout().bytes_per_pixel() as u8;
         match crate::heuristics::estimate_decode(image.width(), image.height(), bpp) {
             Some(e) => ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
                 // A format negotiation that needs `pixels.convert_to(target)` (codec.rs)
@@ -4003,7 +4012,8 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
             native_output_descriptor(info.color_type, info.bit_depth, has_trns),
             &info,
             self.policy.as_ref(),
-        );
+        )
+        .map_err(CodecError::of)?;
         Ok(
             OutputInfo::full_decode(info.width, info.height, native_format)
                 .with_alpha(info.has_alpha),
@@ -4212,7 +4222,7 @@ impl PngDecoder<'_> {
         let mut pixels = negotiate_and_convert(pixels, &self.preferred);
         // sBIT is a source claim. Measure the delivered integer samples independently.
         if matches!(
-            pixels.format().layout.sample,
+            pixels.format().layout().sample(),
             SampleType::U8 | SampleType::U16
         ) {
             let exact = zenpixels::sample::ExactDepth::measure(&pixels.as_view())
@@ -4262,11 +4272,13 @@ fn decoded_spec(
     mut spec: PixelFormat,
     info: &crate::decode::PngInfo,
     icc: Option<&alloc::sync::Arc<[u8]>>,
-) -> PixelFormat {
+) -> Result<PixelFormat, At<PngError>> {
     use zenpixels::{CustomPrimaries, Gamma, IccColorSpace, RenderingIntent};
-    let gray = spec.layout.order.is_gray_family();
+    let layout = spec.layout();
+    let gray = layout.order().is_gray_family();
+    let invalid_format = |e: At<zenpixels::ColorError>| at!(PngError::InvalidBuffer(e.to_string()));
     let source_gray = matches!(info.color_type, 0 | 4);
-    let alpha = spec.color.alpha();
+    let alpha = spec.color().alpha();
     if let Some(cicp) = info.cicp.filter(|c| c.matrix_coefficients == 0) {
         let transfer =
             Transfer::from_cicp(cicp.transfer_characteristics).unwrap_or(Transfer::Unknown);
@@ -4275,7 +4287,7 @@ fn decoded_spec(
         } else {
             SignalRange::Narrow
         };
-        spec.color = if gray {
+        let color = if gray {
             ColorSpace::Gray {
                 transfer,
                 range,
@@ -4291,7 +4303,7 @@ fn decoded_spec(
                 white: None,
             }
         };
-        return spec;
+        return PixelFormat::new(layout, color).map_err(invalid_format);
     }
     if let Some(profile) = icc {
         let expected = if gray {
@@ -4300,13 +4312,9 @@ fn decoded_spec(
             IccColorSpace::Rgb
         };
         if zenpixels::icc::profile_color_space(profile) == Some(expected) {
-            spec.color = ColorSpace::Icc {
-                profile: profile.clone(),
-                color_channels: if gray { 1 } else { 3 },
-                alpha,
-                intent: RenderingIntent::default(),
-            };
-            return spec;
+            let color = ColorSpace::from_icc(profile.clone(), alpha, RenderingIntent::default())
+                .map_err(invalid_format)?;
+            return PixelFormat::new(layout, color).map_err(invalid_format);
         }
         // Gray8/tRNS and APNG can expose a widened RGB canvas. A GRAY
         // profile still belongs to source metadata. Project its identified
@@ -4316,17 +4324,19 @@ fn decoded_spec(
             && zenpixels::icc::profile_color_space(profile) == Some(IccColorSpace::Gray)
             && let Some(id) = zenpixels::icc::IccIdentification::from_icc(profile)
         {
-            return spec.with_transfer(id.transfer());
+            return spec.with_transfer(id.transfer()).map_err(invalid_format);
         }
     }
     if info.srgb_intent.is_some() {
-        return spec;
+        return Ok(spec);
     }
     if let Some(gamma) = info
         .source_gamma
         .and_then(|g| Gamma::from_encoding_gamma(g as f32 / 100_000.0))
     {
-        spec = spec.with_transfer(Transfer::Gamma(gamma));
+        spec = spec
+            .with_transfer(Transfer::Gamma(gamma))
+            .map_err(invalid_format)?;
     }
     if let Some(chrm) = info.chromaticities {
         let xy = |x, y| (x as f32 / 100_000.0, y as f32 / 100_000.0);
@@ -4337,17 +4347,19 @@ fn decoded_spec(
             xy(chrm.white_x, chrm.white_y),
         );
         if let Some(primaries) = primaries {
-            spec = spec.with_custom_primaries(primaries);
+            spec = spec
+                .with_custom_primaries(primaries)
+                .map_err(invalid_format)?;
         }
     }
-    spec
+    Ok(spec)
 }
 
 fn decoded_spec_for_policy(
     spec: PixelFormat,
     info: &crate::decode::PngInfo,
     policy: Option<&zencodec::decode::DecodePolicy>,
-) -> PixelFormat {
+) -> Result<PixelFormat, At<PngError>> {
     let icc = info
         .icc_profile
         .as_ref()
@@ -4364,20 +4376,12 @@ fn decoded_row_metadata(
     info: &crate::decode::PngInfo,
     icc: Option<alloc::sync::Arc<[u8]>>,
 ) -> zencodec::decode::RowMetadata {
-    use zenpixels::{ColorOrigin, HdrMetadata, OriginKind};
+    use zenpixels::{ColorOrigin, HdrMetadata};
 
     let mut metadata = zencodec::decode::RowMetadata::default();
-    metadata.origin = match (icc, info.cicp) {
-        (Some(icc), Some(cicp)) => Some(ColorOrigin::from_icc_and_cicp(icc, cicp)),
-        (None, Some(cicp)) => Some(ColorOrigin::from_cicp(cicp)),
-        (Some(icc), None) => Some(ColorOrigin::from_icc(icc)),
-        (None, None) if info.source_gamma.is_some() || info.chromaticities.is_some() => {
-            let mut origin = ColorOrigin::assumed();
-            origin.kind = OriginKind::GamaChrm;
-            Some(origin)
-        }
-        (None, None) => None,
-    };
+    metadata.origin = ColorOrigin::from_icc_cicp(icc, info.cicp).or_else(|| {
+        (info.source_gamma.is_some() || info.chromaticities.is_some()).then(ColorOrigin::gama_chrm)
+    });
     metadata.hdr = HdrMetadata::new(info.content_light_level, info.mastering_display);
     metadata
 }
@@ -4387,7 +4391,7 @@ pub(crate) fn tag_decoded_pixels(
     info: &crate::decode::PngInfo,
     icc: Option<alloc::sync::Arc<[u8]>>,
 ) -> Result<PixelBuf, At<PngError>> {
-    let spec = decoded_spec(pixels.format().clone(), info, icc.as_ref());
+    let spec = decoded_spec(pixels.format().clone(), info, icc.as_ref())?;
     let mut metadata = decoded_row_metadata(info, icc);
     metadata.facts = pixels.facts();
     pixels
@@ -4490,7 +4494,7 @@ fn push_decoder_native_noninterlaced<'a>(
         native_output_descriptor(ihdr.color_type, ihdr.bit_depth, has_trns),
         &info,
         icc.as_ref(),
-    );
+    )?;
     let metadata = decoded_row_metadata(&info, icc);
     sink.begin(w, h, descriptor.clone()).map_err(wrap_sink)?;
     let max_rows = sink.max_buffer_rows().get();
@@ -4514,12 +4518,12 @@ fn push_decoder_native_noninterlaced<'a>(
 
     let expander = crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
     let out_row_bytes = expander.out_row_bytes();
-    if out_row_bytes != w as usize * descriptor.layout.bytes_per_pixel() {
+    if out_row_bytes != w as usize * descriptor.layout().bytes_per_pixel() {
         return Err(at!(PngError::Internal(
             zencodec::InternalKind::Bug,
             alloc::format!(
                 "expander row {out_row_bytes} B != descriptor row {} B",
-                w as usize * descriptor.layout.bytes_per_pixel()
+                w as usize * descriptor.layout().bytes_per_pixel()
             )
         )));
     }
@@ -4604,7 +4608,7 @@ fn push_decoder_native_noninterlaced<'a>(
     reader.finish_metadata();
     sink.finish().map_err(wrap_sink)?;
 
-    let has_alpha = descriptor.layout.order.has_alpha_slot();
+    let has_alpha = descriptor.layout().order().has_alpha_slot();
     Ok(OutputInfo::full_decode(w, h, descriptor).with_alpha(has_alpha))
 }
 
@@ -4749,11 +4753,11 @@ impl<'a> PngStreamingDecoder<'a> {
             native_output_descriptor(ihdr.color_type, ihdr.bit_depth, has_trns),
             &probe_info,
             policy,
-        );
+        )?;
 
         let expander = crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
         let out_row_bytes =
-            (w as usize * descriptor.layout.bytes_per_pixel()).max(expander.out_row_bytes());
+            (w as usize * descriptor.layout().bytes_per_pixel()).max(expander.out_row_bytes());
         let batch_rows = (STREAM_BATCH_BYTES / out_row_bytes.max(1)).clamp(1, h.max(1) as usize);
 
         let rows = match (serial, owned) {
@@ -4781,7 +4785,7 @@ impl<'a> PngStreamingDecoder<'a> {
             row_buf: crate::decoder::postprocess::OutBuf::alloc(
                 png_config.alloc_pref,
                 batch_rows * out_row_bytes,
-                descriptor.layout.sample == SampleType::U16,
+                descriptor.layout().sample() == SampleType::U16,
             )?,
             descriptor,
             row_metadata,
@@ -5108,7 +5112,8 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
 
             let icc = self.info.source_color.icc_profile.clone();
             let canvas = self.compositor.canvas();
-            let spec = decoded_spec(canvas.format().clone(), &self.native_info, icc.as_ref());
+            let spec = decoded_spec(canvas.format().clone(), &self.native_info, icc.as_ref())
+                .map_err(CodecError::of)?;
             self.canvas = if self.preferred.is_empty() || self.preferred.contains(&spec) {
                 None
             } else {
@@ -5145,21 +5150,26 @@ use rgb::{Gray, Rgb, Rgba};
 use zenpixels::GrayAlpha16;
 use zenpixels::{ChannelOrder, PixelBuf, SampleType};
 fn negotiate_and_convert(pixels: PixelBuf, preferred: &[PixelFormat]) -> PixelBuf {
-    let Some(mut target) = decode_conversion_target(pixels.format(), preferred) else {
+    let Some(target) = decode_conversion_target(pixels.format(), preferred) else {
         return pixels;
     };
     let source = pixels.format();
-    let alpha = if target.layout.order.has_alpha_slot() && !source.layout.order.has_alpha_slot() {
-        AlphaMode::Opaque
-    } else {
-        target.color.alpha()
-    };
-    target.color = if source.layout.order.is_gray_family() == target.layout.order.is_gray_family()
-        && target.layout.sample != SampleType::F32
+    let alpha =
+        if target.layout().order().has_alpha_slot() && !source.layout().order().has_alpha_slot() {
+            AlphaMode::Opaque
+        } else {
+            target.color().alpha()
+        };
+    let color = if source.layout().order().is_gray_family()
+        == target.layout().order().is_gray_family()
+        && target.layout().sample() != SampleType::F32
     {
-        source.color.clone().with_alpha(alpha)
+        source.color().clone().with_alpha(alpha)
     } else {
-        target.color.with_alpha(alpha)
+        target.color().clone().with_alpha(alpha)
+    };
+    let Ok(target) = PixelFormat::new(target.layout(), color) else {
+        return pixels;
     };
     convert_to(&pixels, target).unwrap_or(pixels)
 }
@@ -5172,7 +5182,7 @@ fn decode_conversion_target(
         return None;
     }
     zencodec::decode::negotiate_pixel_format(preferred, DECODE_DESCRIPTORS)
-        .filter(|target| target.layout != source.layout)
+        .filter(|target| target.layout() != source.layout())
 }
 
 fn convert_to(
@@ -5205,12 +5215,12 @@ fn to_bgra8(pixels: PixelBuf) -> imgref::ImgVec<rgb::alt::BGRA<u8>> {
 }
 
 fn to_imgvec<P: zenpixels::PixelType>(pixels: PixelBuf, spec: PixelFormat) -> imgref::ImgVec<P> {
-    let pixels = if pixels.format().layout == spec.layout {
+    let pixels = if pixels.format().layout() == spec.layout() {
         pixels
     } else {
         // These typed convenience methods return numeric samples without a
         // color descriptor. Work on the existing codes in the native layout.
-        let input = crate::pixel::default_spec(pixels.format().layout);
+        let input = crate::pixel::default_spec(pixels.format().layout());
         let pixels = pixels.relabel_format(input).expect("same native layout");
         convert_to(&pixels, spec).expect("native PNG layout conversion")
     };
@@ -5680,7 +5690,7 @@ fn append_png_rows(
 ) -> Result<(), At<PngError>> {
     use linear_srgb::default::{linear_to_srgb_u8_rgba_slice, linear_to_srgb_u8_slice};
     use zenpixels::SampleLayout;
-    let format = rows.format().layout;
+    let format = rows.format().layout();
     let h = rows.height();
     for y in 0..h {
         let src = rows.row(y);
@@ -6247,7 +6257,7 @@ fn to_rgb16(pixels: PixelBuf) -> imgref::ImgVec<Rgb<u16>> {
     let desc = pixels.format();
     let w = pixels.width() as usize;
     let h = pixels.height() as usize;
-    match (desc.layout.sample, desc.layout.order) {
+    match (desc.layout().sample(), desc.layout().order()) {
         (SampleType::U16, ChannelOrder::Rgb) => {
             let img = pixels.as_view().as_imgref::<Rgb<u16>>().unwrap();
             let buf: Vec<Rgb<u16>> = img.pixels().collect();
@@ -6309,7 +6319,7 @@ fn to_rgba16(pixels: PixelBuf) -> imgref::ImgVec<Rgba<u16>> {
     let desc = pixels.format();
     let w = pixels.width() as usize;
     let h = pixels.height() as usize;
-    match (desc.layout.sample, desc.layout.order) {
+    match (desc.layout().sample(), desc.layout().order()) {
         (SampleType::U16, ChannelOrder::Rgba) => {
             let img = pixels.as_view().as_imgref::<Rgba<u16>>().unwrap();
             let buf: Vec<Rgba<u16>> = img.pixels().collect();
@@ -6380,7 +6390,7 @@ fn to_gray16(pixels: PixelBuf) -> imgref::ImgVec<Gray<u16>> {
     let desc = pixels.format();
     let w = pixels.width() as usize;
     let h = pixels.height() as usize;
-    match (desc.layout.sample, desc.layout.order) {
+    match (desc.layout().sample(), desc.layout().order()) {
         (SampleType::U16, ChannelOrder::Gray) => {
             let img = pixels.as_view().as_imgref::<Gray<u16>>().unwrap();
             let buf: Vec<Gray<u16>> = img.pixels().collect();
@@ -6974,7 +6984,7 @@ mod tests {
         for (desc, name) in [
             (PixelFormat::RGB16_BT2100_PQ, "BT.2100 PQ"),
             (RGB16_P3_PQ, "Display-P3 PQ"),
-            (RGB8_P3, "Display-P3 sRGB 8-bit"),
+            (PixelFormat::RGB8_DISPLAY_P3, "Display-P3 sRGB 8-bit"),
             (RGBA16_BT2100_PQ, "BT.2100 PQ with alpha"),
             (RGBA16_BT2100_HLG, "BT.2100 HLG with alpha"),
             (RGBA16_P3_PQ, "Display-P3 PQ with alpha"),
@@ -6987,7 +6997,7 @@ mod tests {
             );
 
             let (w, h) = (4u32, 2u32);
-            let bpp = desc.layout.bytes_per_pixel();
+            let bpp = desc.layout().bytes_per_pixel();
             // A non-flat ramp on purpose: a constant buffer survives a transfer
             // conversion and would hide the very bug under test.
             let bytes: Vec<u8> = (0..(w as usize * h as usize * bpp))
@@ -7014,7 +7024,7 @@ mod tests {
                 .decode()
                 .unwrap();
             let got = out.into_buffer();
-            assert_eq!(got.format().color, desc.color, "{name}: color changed");
+            assert_eq!(got.format().color(), desc.color(), "{name}: color changed");
             assert_eq!(
                 got.as_view().as_strided_bytes(),
                 &bytes[..],
@@ -11072,8 +11082,8 @@ mod tests {
         let out = decoder.decode().unwrap();
         assert!(!out.info().has_alpha, "container reports no alpha source");
         let desc = out.into_buffer().format().clone();
-        assert_eq!(desc.color.alpha(), AlphaMode::Opaque);
-        assert_eq!(desc.layout, PixelFormat::BGRA8_SRGB.layout);
+        assert_eq!(desc.color().alpha(), AlphaMode::Opaque);
+        assert_eq!(desc.layout(), PixelFormat::BGRA8_SRGB.layout());
     }
 
     /// A cICP BT.2100-PQ source re-tags the decode descriptor: PQ transfer +
@@ -11127,14 +11137,14 @@ mod tests {
         let dec = PngDecoderConfig::new();
         let oi = dec.clone().job().output_info(&encoded).unwrap();
         assert!(matches!(
-            oi.native_format.color,
+            oi.native_format.color(),
             ColorSpace::Rgb {
                 transfer: Transfer::Pq,
                 primaries: Primaries::Bt2020,
                 ..
             }
         ));
-        assert_eq!(oi.native_format.layout.sample, SampleType::U16);
+        assert_eq!(oi.native_format.layout().sample(), SampleType::U16);
 
         // Full decode (native format): buffer descriptor carries PQ + BT.2020.
         let out = dec
@@ -11146,14 +11156,14 @@ mod tests {
             .unwrap();
         let desc = out.into_buffer().format().clone();
         assert!(matches!(
-            desc.color,
+            desc.color(),
             ColorSpace::Rgb {
                 transfer: Transfer::Pq,
                 primaries: Primaries::Bt2020,
                 ..
             }
         ));
-        assert_eq!(desc.layout.sample, SampleType::U16);
+        assert_eq!(desc.layout().sample(), SampleType::U16);
 
         // Negotiated layout conversion (RGB16 -> RGBA16) keeps the cICP
         // signaling: depth/layout changes don't alter the code-value encoding.
@@ -11168,7 +11178,7 @@ mod tests {
             .unwrap();
         let desc = out.into_buffer().format().clone();
         assert!(matches!(
-            desc.color,
+            desc.color(),
             ColorSpace::Rgb {
                 transfer: Transfer::Pq,
                 primaries: Primaries::Bt2020,
@@ -11199,7 +11209,7 @@ mod tests {
         let dec = PngDecoderConfig::new();
         let oi = dec.job().output_info(encoded.data()).unwrap();
         assert!(matches!(
-            oi.native_format.color,
+            oi.native_format.color(),
             ColorSpace::Rgb {
                 transfer: Transfer::Srgb,
                 primaries: Primaries::Bt709,
@@ -11240,7 +11250,7 @@ mod tests {
         let out = decoder.decode().unwrap();
         assert!(out.info().has_alpha);
         assert_eq!(
-            out.into_buffer().format().color.alpha(),
+            out.into_buffer().format().color().alpha(),
             AlphaMode::Straight,
         );
     }
@@ -11311,7 +11321,7 @@ mod strip_stream_tests {
         desc: PixelFormat,
         chunk: u32,
     ) -> Vec<u8> {
-        let stride = w as usize * desc.layout.bytes_per_pixel();
+        let stride = w as usize * desc.layout().bytes_per_pixel();
         let policy = if threads > 1 {
             ThreadingPolicy::Parallel
         } else {
@@ -11347,7 +11357,7 @@ mod strip_stream_tests {
     ) {
         use crate::decode::PngDecodeConfig;
         use enough::Unstoppable;
-        let stride = w as usize * desc.layout.bytes_per_pixel();
+        let stride = w as usize * desc.layout().bytes_per_pixel();
         let whole = PixelView::new(data, w, h, stride, &desc).unwrap();
         for effort in [1, 2, 5, 7, 9, 13, 15] {
             // Streaming chooses filters per strip (it can't see the strips
@@ -11430,7 +11440,9 @@ mod strip_stream_tests {
         let px = pixels(w as usize, h as usize, 3, 9);
         let desc = PixelFormat::RGB8_SRGB
             .with_primaries(zenpixels::Primaries::Bt2020)
-            .with_transfer(zenpixels::Transfer::Pq);
+            .unwrap()
+            .with_transfer(zenpixels::Transfer::Pq)
+            .unwrap();
         let stride = w as usize * 3;
         for effort in [0, 1] {
             let mut cfg = PngEncoderConfig::new()
