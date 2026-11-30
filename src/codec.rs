@@ -1424,9 +1424,8 @@ fn identify(
     (icc, cicp): (Option<&[u8]>, Option<zenpixels::Cicp>),
 ) -> Option<(Primaries, Transfer)> {
     match (icc, cicp) {
-        (Some(icc), _) => {
-            zenpixels::icc::IccIdentification::from_icc(icc).map(|id| (id.primaries, id.transfer))
-        }
+        (Some(icc), _) => zenpixels::icc::IccIdentification::from_icc(icc)
+            .map(|id| (id.primaries(), id.transfer())),
         (None, Some(cicp)) => Some((
             Primaries::from_cicp(cicp.color_primaries)?,
             Transfer::from_cicp(cicp.transfer_characteristics)?,
@@ -1656,7 +1655,7 @@ impl PngEncoder {
                 return Ok(StoredColor::Icc(profile.clone()));
             }
             return match zenpixels::icc::IccIdentification::from_icc(profile) {
-                Some(id) if id.transfer == Transfer::Linear => srgb_encoded(id.primaries, gray),
+                Some(id) if id.transfer() == Transfer::Linear => srgb_encoded(id.primaries(), gray),
                 _ => refuse("the pixels' ICC profile does not identify linear samples"),
             };
         }
@@ -4317,7 +4316,7 @@ fn decoded_spec(
             && zenpixels::icc::profile_color_space(profile) == Some(IccColorSpace::Gray)
             && let Some(id) = zenpixels::icc::IccIdentification::from_icc(profile)
         {
-            return spec.with_transfer(id.transfer);
+            return spec.with_transfer(id.transfer());
         }
     }
     if info.srgb_intent.is_some() {
@@ -4379,10 +4378,7 @@ fn decoded_row_metadata(
         }
         (None, None) => None,
     };
-    metadata.hdr = HdrMetadata {
-        content_light_level: info.content_light_level,
-        mastering: info.mastering_display,
-    };
+    metadata.hdr = HdrMetadata::new(info.content_light_level, info.mastering_display);
     metadata
 }
 
