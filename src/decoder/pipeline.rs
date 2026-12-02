@@ -259,15 +259,30 @@ pub(crate) fn unfilter_into(
     zeros: &[u8],
     bpp: usize,
 ) -> Result<()> {
-    let (done, rest) = out.split_at_mut(y * row_bytes);
+    unfilter_into_strided(out, y, row_bytes, row_bytes, filtered, zeros, bpp)
+}
+
+/// Strided variant of [`unfilter_into`]: row `y` begins at byte offset
+/// `y * dst_stride` and holds `row_bytes` active bytes (`dst_stride >= row_bytes`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn unfilter_into_strided(
+    out: &mut [u8],
+    y: usize,
+    row_bytes: usize,
+    dst_stride: usize,
+    filtered: &[u8],
+    zeros: &[u8],
+    bpp: usize,
+) -> Result<()> {
+    let (done, rest) = out.split_at_mut(y * dst_stride);
     let row = &mut rest[..row_bytes];
-    row.copy_from_slice(&filtered[1..]);
     let prev = if y == 0 {
         zeros
     } else {
-        &done[(y - 1) * row_bytes..]
+        let prev_off = (y - 1) * dst_stride;
+        &done[prev_off..prev_off + row_bytes]
     };
-    super::row::unfilter_row(filtered[0], row, prev, bpp)
+    super::row::unfilter_row_from(filtered[0], &filtered[1..1 + row_bytes], row, prev, bpp)
 }
 
 /// [`run`]'s producer on an owned reader, for pull-style consumers (the

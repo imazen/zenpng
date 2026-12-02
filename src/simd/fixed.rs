@@ -56,6 +56,22 @@ pub(super) fn sub<const N: usize>(row: &mut [u8]) {
 }
 
 #[inline(always)]
+pub(super) fn sub_from<const N: usize>(src: &[u8], dst: &mut [u8]) {
+    let mut left = [0u8; N];
+    for (o, s) in dst
+        .as_chunks_mut::<N>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<N>().0)
+    {
+        for k in 0..N {
+            left[k] = s[k].wrapping_add(left[k]);
+        }
+        *o = left;
+    }
+}
+
+#[inline(always)]
 pub(super) fn avg<const N: usize>(row: &mut [u8], prev: &[u8]) {
     let mut left = [0u8; N];
     for (px, up) in row
@@ -68,6 +84,23 @@ pub(super) fn avg<const N: usize>(row: &mut [u8], prev: &[u8]) {
             px[k] = px[k].wrapping_add(((left[k] as u16 + up[k] as u16) >> 1) as u8);
         }
         left = *px;
+    }
+}
+
+#[inline(always)]
+pub(super) fn avg_from<const N: usize>(src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let mut left = [0u8; N];
+    for ((o, s), up) in dst
+        .as_chunks_mut::<N>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<N>().0)
+        .zip(prev.as_chunks::<N>().0)
+    {
+        for k in 0..N {
+            left[k] = s[k].wrapping_add(((left[k] as u16 + up[k] as u16) >> 1) as u8);
+        }
+        *o = left;
     }
 }
 
@@ -100,6 +133,25 @@ pub(super) fn paeth<const N: usize>(row: &mut [u8], prev: &[u8]) {
             px[k] = px[k].wrapping_add(paeth_pred(left[k], up[k], up_left[k]));
         }
         left = *px;
+        up_left = *up;
+    }
+}
+
+#[inline(always)]
+pub(super) fn paeth_from<const N: usize>(src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let mut left = [0u8; N];
+    let mut up_left = [0u8; N];
+    for ((o, s), up) in dst
+        .as_chunks_mut::<N>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<N>().0)
+        .zip(prev.as_chunks::<N>().0)
+    {
+        for k in 0..N {
+            left[k] = s[k].wrapping_add(paeth_pred(left[k], up[k], up_left[k]));
+        }
+        *o = left;
         up_left = *up;
     }
 }

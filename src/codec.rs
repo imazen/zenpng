@@ -3748,6 +3748,28 @@ impl PngDecoderConfig {
 }
 
 impl PngDecoderConfig {
+    /// Select sequential or automatic parallel decoding.
+    ///
+    /// A [`ResourceLimits::with_threading`](zencodec::ResourceLimits::with_threading)
+    /// override on a [`PngDecodeJob`] takes precedence when set.
+    #[must_use]
+    pub fn with_threading(mut self, policy: zencodec::ThreadingPolicy) -> Self {
+        self.limits = self.limits.with_threading(policy);
+        self
+    }
+
+    fn direct_decode_config(&self) -> PngDecodeConfig {
+        PngDecodeConfig {
+            max_pixels: self.limits.max_pixels,
+            max_memory_bytes: self.limits.max_memory_bytes,
+            skip_decompression_checksum: true,
+            skip_critical_chunk_crc: true,
+            max_threads: decode_threads(self.limits.threading()),
+            collect_unknown_chunks: false,
+            alloc_pref: self.limits.prefer_fallible_allocations,
+        }
+    }
+
     /// Create a decode job by consuming this config.
     ///
     /// This is an inherent convenience that avoids importing `DecoderConfig`.
@@ -3783,13 +3805,50 @@ impl PngDecoderConfig {
         self.probe(data)
     }
 
-    /// Convenience: decode into an RGB8 target buffer.
+    fn try_decode_into_direct(
+        &self,
+        data: &[u8],
+        dst: &mut PixelSliceMut<'_>,
+        target: crate::decoder::direct::DirectTarget,
+    ) -> Result<Option<ImageInfo>, At<PngError>> {
+        let cfg = self.direct_decode_config();
+        let dst_w = dst.width() as usize;
+        let dst_h = dst.rows() as usize;
+        let dst_stride = dst.stride();
+        let dst_bytes = dst.as_strided_bytes_mut();
+        match crate::decoder::direct::decode_into_target_strided(
+            data,
+            dst_bytes,
+            dst_w,
+            dst_h,
+            dst_stride,
+            target,
+            &self.limits,
+            &cfg,
+            &enough::Unstoppable,
+        )? {
+            Some(png_info) => {
+                let probe = crate::detect::PngProbe::from_info(&png_info);
+                let info = convert_info(&png_info).with_source_encoding_details(probe);
+                Ok(Some(info))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Convenience: decode directly into an RGB8 target buffer without
+    /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     pub fn decode_into_rgb8(
         &self,
         data: &[u8],
         dst: imgref::ImgRefMut<'_, Rgb<u8>>,
     ) -> Result<ImageInfo, At<PngError>> {
         let mut dst: PixelSliceMut<'_> = PixelSliceMut::from(dst).erase();
+        if let Some(info) =
+            self.try_decode_into_direct(data, &mut dst, crate::decoder::direct::DirectTarget::Rgb8)?
+        {
+            return Ok(info);
+        }
         let output = self.decode(data)?;
         let info = output.info().clone();
         let pixels = output.into_buffer();
@@ -3798,13 +3857,21 @@ impl PngDecoderConfig {
         Ok(info)
     }
 
-    /// Convenience: decode into an RGB16 target buffer.
+    /// Convenience: decode directly into an RGB16 target buffer without
+    /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     pub fn decode_into_rgb16(
         &self,
         data: &[u8],
         dst: imgref::ImgRefMut<'_, Rgb<u16>>,
     ) -> Result<ImageInfo, At<PngError>> {
         let mut dst: PixelSliceMut<'_> = PixelSliceMut::from(dst).erase();
+        if let Some(info) = self.try_decode_into_direct(
+            data,
+            &mut dst,
+            crate::decoder::direct::DirectTarget::Rgb16,
+        )? {
+            return Ok(info);
+        }
         let output = self.decode(data)?;
         let info = output.info().clone();
         let pixels = output.into_buffer();
@@ -3812,13 +3879,21 @@ impl PngDecoderConfig {
         Ok(info)
     }
 
-    /// Convenience: decode into an RGB F32 target buffer.
+    /// Convenience: decode directly into an RGB F32 target buffer without
+    /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     pub fn decode_into_rgb_f32(
         &self,
         data: &[u8],
         dst: imgref::ImgRefMut<'_, Rgb<f32>>,
     ) -> Result<ImageInfo, At<PngError>> {
         let mut dst: PixelSliceMut<'_> = PixelSliceMut::from(dst).erase();
+        if let Some(info) = self.try_decode_into_direct(
+            data,
+            &mut dst,
+            crate::decoder::direct::DirectTarget::RgbF32,
+        )? {
+            return Ok(info);
+        }
         let output = self.decode(data)?;
         let info = output.info().clone();
         let pixels = output.into_buffer();
@@ -3826,13 +3901,21 @@ impl PngDecoderConfig {
         Ok(info)
     }
 
-    /// Convenience: decode into an RGBA F32 target buffer.
+    /// Convenience: decode directly into an RGBA F32 target buffer without
+    /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     pub fn decode_into_rgba_f32(
         &self,
         data: &[u8],
         dst: imgref::ImgRefMut<'_, Rgba<f32>>,
     ) -> Result<ImageInfo, At<PngError>> {
         let mut dst: PixelSliceMut<'_> = PixelSliceMut::from(dst).erase();
+        if let Some(info) = self.try_decode_into_direct(
+            data,
+            &mut dst,
+            crate::decoder::direct::DirectTarget::RgbaF32,
+        )? {
+            return Ok(info);
+        }
         let output = self.decode(data)?;
         let info = output.info().clone();
         let pixels = output.into_buffer();
@@ -3840,13 +3923,21 @@ impl PngDecoderConfig {
         Ok(info)
     }
 
-    /// Convenience: decode into a Gray F32 target buffer.
+    /// Convenience: decode directly into a Gray F32 target buffer without
+    /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     pub fn decode_into_gray_f32(
         &self,
         data: &[u8],
         dst: imgref::ImgRefMut<'_, Gray<f32>>,
     ) -> Result<ImageInfo, At<PngError>> {
         let mut dst: PixelSliceMut<'_> = PixelSliceMut::from(dst).erase();
+        if let Some(info) = self.try_decode_into_direct(
+            data,
+            &mut dst,
+            crate::decoder::direct::DirectTarget::GrayF32,
+        )? {
+            return Ok(info);
+        }
         let output = self.decode(data)?;
         let info = output.info().clone();
         let pixels = output.into_buffer();
@@ -4285,51 +4376,7 @@ impl PngDecoder<'_> {
 
 // ── Native push_decoder ─────────────────────────────────────────────
 
-/// Determine the native output `PixelDescriptor` for a given PNG color
-/// type, bit depth, and tRNS presence. Must match `build_pixel_data`.
-fn native_output_descriptor(color_type: u8, bit_depth: u8, has_trns: bool) -> PixelDescriptor {
-    match (color_type, bit_depth, has_trns) {
-        (0, 16, false) => PixelDescriptor::GRAY16_SRGB,
-        (0, 16, true) => PixelDescriptor::GRAYA16_SRGB,
-        (0, _, false) => PixelDescriptor::GRAY8_SRGB,
-        (0, _, true) => PixelDescriptor::RGBA8_SRGB,
-        (2, 16, false) => PixelDescriptor::RGB16_SRGB,
-        (2, 16, true) => PixelDescriptor::RGBA16_SRGB,
-        (2, 8, false) => PixelDescriptor::RGB8_SRGB,
-        (2, 8, true) => PixelDescriptor::RGBA8_SRGB,
-        (3, _, true) => PixelDescriptor::RGBA8_SRGB,
-        (3, _, false) => PixelDescriptor::RGB8_SRGB,
-        (4, 16, _) => PixelDescriptor::GRAYA16_SRGB,
-        (4, 8, _) => PixelDescriptor::RGBA8_SRGB,
-        (6, 16, _) => PixelDescriptor::RGBA16_SRGB,
-        (6, 8, _) => PixelDescriptor::RGBA8_SRGB,
-        _ => PixelDescriptor::RGBA8_SRGB, // fallback
-    }
-}
-
-/// Re-tag a native output descriptor with the transfer function and color
-/// primaries signaled by the cICP chunk, when present and recognized.
-///
-/// PNG pixels are emitted exactly as stored — cICP changes how the code
-/// values are *interpreted*, not the bytes — so an HDR (PQ/HLG) PNG keeps its
-/// native code values while the descriptor stops claiming sRGB. Downstream
-/// conversion (zenpixels-convert) then applies the right EOTF instead of the
-/// sRGB curve. Unrecognized code points remain Unknown; they do not imply
-/// sRGB. The raw CICP stays available on the pixel context and source metadata.
-fn enrich_descriptor_from_cicp(
-    mut desc: PixelDescriptor,
-    cicp: Option<zencodec::Cicp>,
-) -> PixelDescriptor {
-    let Some(c) = cicp else { return desc };
-    desc = desc.with_transfer(
-        zenpixels::TransferFunction::from_cicp(c.transfer_characteristics)
-            .unwrap_or(zenpixels::TransferFunction::Unknown),
-    );
-    desc.with_primaries(
-        zenpixels::ColorPrimaries::from_cicp(c.color_primaries)
-            .unwrap_or(zenpixels::ColorPrimaries::Unknown),
-    )
-}
+use crate::decoder::direct::{enrich_descriptor_from_cicp, native_output_descriptor};
 
 /// Native row-streaming push decoder. Decodes PNG rows one at a time
 /// directly into the sink buffer, avoiding the 2x peak memory of the
@@ -4377,8 +4424,6 @@ fn push_decoder_native_noninterlaced<'a>(
     // by the caller), so the preference list is unused here.
     _preferred: &[PixelDescriptor],
 ) -> Result<OutputInfo, At<PngError>> {
-    use crate::decoder::row::RowDecoder;
-
     let wrap_sink = |e: zencodec::decode::SinkError| -> At<PngError> {
         at!(PngError::Io(alloc::format!("sink error: {e}")))
     };
@@ -4402,18 +4447,18 @@ fn push_decoder_native_noninterlaced<'a>(
     };
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
-    let mut reader = RowDecoder::new(data, &png_config)?;
-    let ihdr = *reader.ihdr();
-    let has_trns = reader.ancillary().trns.is_some();
-    let cicp = reader
-        .ancillary()
+    let parsed = crate::decoder::row::parse_header(&data, &png_config)?;
+    let ihdr = parsed.ihdr;
+    let has_trns = parsed.ancillary.trns.is_some();
+    let cicp = parsed
+        .ancillary
         .cicp
         .map(|c| zencodec::Cicp::new(c[0], c[1], c[2], c[3] != 0));
 
     let w = ihdr.width;
     let h = ihdr.height;
 
-    // Check max_width / max_height before allocating pixel buffers
+    // Check max_width / max_height before requesting sink pixel buffers
     limits
         .check_dimensions(w, h)
         .map_err(|e| at!(PngError::LimitExceeded(e)))?;
@@ -4423,128 +4468,36 @@ fn push_decoder_native_noninterlaced<'a>(
         cicp,
     );
 
+    let out_row_bytes =
+        w as usize * crate::decoder::postprocess::output_bytes_per_pixel(&ihdr, &parsed.ancillary);
+    if out_row_bytes != w as usize * descriptor.bytes_per_pixel() {
+        return Err(at!(PngError::Internal(
+            zencodec::InternalKind::Bug,
+            alloc::format!(
+                "expander row {out_row_bytes} B != descriptor row {} B",
+                w as usize * descriptor.bytes_per_pixel()
+            )
+        )));
+    }
+
     sink.begin(w, h, descriptor).map_err(wrap_sink)?;
 
-    // Passthrough fast path: RGB8 or RGBA8 without tRNS — raw unfiltered
-    // data IS the output pixels. Decode directly into the sink buffer.
-    let is_passthrough =
-        !has_trns && ihdr.bit_depth == 8 && (ihdr.color_type == 6 || ihdr.color_type == 2);
-    let raw_row_bytes = ihdr.raw_row_bytes()?;
+    let mut dst = sink
+        .provide_next_buffer(0, h, w, descriptor)
+        .map_err(wrap_sink)?;
+    let dst_stride = dst.stride();
+    let dst_bytes = dst.as_strided_bytes_mut();
+    let _ancillary = crate::decoder::direct::decode_native_into_strided(
+        data,
+        parsed,
+        dst_bytes,
+        dst_stride,
+        true,
+        &png_config,
+        cancel,
+    )?;
+    drop(dst);
 
-    // Large images with threads allowed: inflate on a second thread while
-    // this one unfilters and expands into the sink, as `decode()` does.
-    let pipelined = crate::decoder::pipeline::worth_it(&ihdr, png_config.max_threads);
-    if pipelined {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let expander =
-                crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
-            let out_row_bytes = expander.out_row_bytes();
-            if out_row_bytes != w as usize * descriptor.bytes_per_pixel() {
-                return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Bug,
-                    alloc::format!(
-                        "expander row {out_row_bytes} B != descriptor row {} B",
-                        w as usize * descriptor.bytes_per_pixel()
-                    )
-                )));
-            }
-            let mut dst = sink
-                .provide_next_buffer(0, h, w, descriptor)
-                .map_err(wrap_sink)?;
-            let bpp = reader.bpp();
-            let mut prev = alloc::vec![0u8; raw_row_bytes];
-            let mut cur = alloc::vec![0u8; raw_row_bytes];
-            reader = crate::decoder::pipeline::run(reader, h as usize, cancel, |y, f| {
-                cur.copy_from_slice(&f[1..]);
-                crate::decoder::row::unfilter_row(f[0], &mut cur, &prev, bpp)?;
-                expander.expand(&cur, &mut dst.row_mut(y as u32)[..out_row_bytes]);
-                core::mem::swap(&mut cur, &mut prev);
-                Ok(())
-            })?;
-            drop(dst);
-        }
-        #[cfg(target_arch = "wasm32")]
-        unreachable!("pipeline::worth_it is false on wasm32");
-    } else if is_passthrough {
-        // Request the full sink buffer up front so we can use split_at_mut
-        // for zero-copy prev-row references during unfiltering.
-        let mut dst = sink
-            .provide_next_buffer(0, h, w, descriptor)
-            .map_err(wrap_sink)?;
-
-        // Row 0: prev is zeros
-        if h > 0 {
-            let zeros = alloc::vec![0u8; raw_row_bytes];
-            let row_slice = dst.row_mut(0);
-            match reader.next_raw_row_direct(&mut row_slice[..raw_row_bytes], &zeros) {
-                Some(Ok(())) => {}
-                Some(Err(e)) => return Err(e),
-                None => {
-                    return Err(at!(PngError::Truncated("image data ends at row 0".into())));
-                }
-            }
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
-
-        // Rows 1..h: prev is the previous row in the sink buffer.
-        // We cannot borrow two rows from PixelSliceMut simultaneously via
-        // row_mut, so copy the previous row into a temp buffer for unfilter.
-        let mut prev_buf = alloc::vec![0u8; raw_row_bytes];
-        for y in 1..h {
-            // Save previous row for unfilter reference
-            prev_buf.copy_from_slice(&dst.row_mut(y - 1)[..raw_row_bytes]);
-            let row_slice = dst.row_mut(y);
-            match reader.next_raw_row_direct(&mut row_slice[..raw_row_bytes], &prev_buf) {
-                Some(Ok(())) => {}
-                Some(Err(e)) => return Err(e),
-                None => {
-                    return Err(at!(PngError::Truncated(alloc::format!(
-                        "image data ends at row {y}"
-                    ))));
-                }
-            }
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
-        drop(dst);
-    } else {
-        // General path: expand each raw row straight into the sink row.
-        let expander = crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
-        let out_row_bytes = expander.out_row_bytes();
-        if out_row_bytes != w as usize * descriptor.bytes_per_pixel() {
-            return Err(at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
-                alloc::format!(
-                    "expander row {out_row_bytes} B != descriptor row {} B",
-                    w as usize * descriptor.bytes_per_pixel()
-                )
-            )));
-        }
-
-        let mut dst = sink
-            .provide_next_buffer(0, h, w, descriptor)
-            .map_err(wrap_sink)?;
-
-        for y in 0..h {
-            let raw = match reader.next_raw_row() {
-                Some(r) => r?,
-                None => {
-                    return Err(at!(PngError::Truncated(alloc::format!(
-                        "image data ends at row {y}"
-                    ))));
-                }
-            };
-            expander.expand(raw, &mut dst.row_mut(y)[..out_row_bytes]);
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
-        drop(dst);
-    }
-
-    // The pipeline drained the stream already (as `decode()`).
-    if !pipelined {
-        reader.finish_stream()?;
-    }
-    reader.finish_metadata();
     sink.finish().map_err(wrap_sink)?;
 
     let has_alpha = descriptor.has_alpha();
@@ -4663,11 +4616,17 @@ impl<'a> PngStreamingDecoder<'a> {
         let piped = false;
         let (serial, owned) = if piped {
             let owned: crate::decoder::row::RowDecoder<'static> =
-                crate::decoder::row::RowDecoder::new(Cow::Owned(data.into_owned()), &png_config)?;
+                crate::decoder::row::RowDecoder::new_ignore_warnings(
+                    Cow::Owned(data.into_owned()),
+                    &png_config,
+                )?;
             (None, Some(owned))
         } else {
             (
-                Some(crate::decoder::row::RowDecoder::new(data, &png_config)?),
+                Some(crate::decoder::row::RowDecoder::new_ignore_warnings(
+                    data,
+                    &png_config,
+                )?),
                 None,
             )
         };
@@ -4701,7 +4660,11 @@ impl<'a> PngStreamingDecoder<'a> {
             (Some(reader), _) => StreamRows::Serial(Box::new(reader)),
             #[cfg(not(target_arch = "wasm32"))]
             (_, Some(reader)) => {
-                let raw = ihdr.raw_row_bytes()?;
+                let raw = if expander.is_copy() {
+                    0
+                } else {
+                    ihdr.raw_row_bytes()?
+                };
                 let bpp = reader.bpp();
                 StreamRows::Piped {
                     piped: crate::decoder::pipeline::Piped::spawn(reader, h as usize),
@@ -4808,6 +4771,33 @@ impl PngStreamingDecoder<'_> {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
+            StreamRows::Piped { piped, bpp, .. } if copy => {
+                let raw = self.prev_buf.len();
+                for r in 0..n {
+                    let f = piped.next_row()?;
+                    let (done, rest) = self.row_buf.split_at_mut(r * pitch);
+                    let prev = if r == 0 {
+                        &self.prev_buf[..]
+                    } else {
+                        &done[(r - 1) * pitch..(r - 1) * pitch + raw]
+                    };
+                    crate::decoder::row::unfilter_row_from(
+                        f[0],
+                        &f[1..1 + raw],
+                        &mut rest[..raw],
+                        prev,
+                        *bpp,
+                    )?;
+                }
+                self.prev_buf
+                    .copy_from_slice(&self.row_buf[(n - 1) * pitch..(n - 1) * pitch + raw]);
+                if last_batch {
+                    // The producer drained the zlib stream (strict mode
+                    // verifies the Adler-32 there).
+                    piped.finish()?;
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             StreamRows::Piped {
                 piped,
                 prev,
@@ -4816,8 +4806,7 @@ impl PngStreamingDecoder<'_> {
             } => {
                 for r in 0..n {
                     let f = piped.next_row()?;
-                    cur.copy_from_slice(&f[1..]);
-                    crate::decoder::row::unfilter_row(f[0], cur, prev, *bpp)?;
+                    crate::decoder::row::unfilter_row_from(f[0], &f[1..], cur, prev, *bpp)?;
                     self.expander
                         .expand(cur, &mut self.row_buf[r * pitch..(r + 1) * pitch]);
                     core::mem::swap(cur, prev);

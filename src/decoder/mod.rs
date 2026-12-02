@@ -1,6 +1,7 @@
 //! PNG decode pipeline: chunk parsing, row decoding, color conversion, info assembly.
 
 pub(crate) mod apng;
+pub(crate) mod direct;
 pub(crate) mod idot;
 pub(crate) mod interlace;
 pub(crate) mod pipeline;
@@ -217,6 +218,139 @@ pub(crate) fn probe_png_with(
     Ok(build_png_info(&ihdr, &mut ancillary))
 }
 
+// ── One-shot single-IDAT inflate helpers ────────────────────────────
+
+/// Adapter forwarding `&dyn enough::Stop` into APIs taking `impl enough::Stop`.
+pub(crate) struct StopRef<'a>(pub(crate) &'a dyn Stop);
+
+impl enough::Stop for StopRef<'_> {
+    #[inline]
+    fn check(&self) -> Result<(), enough::StopReason> {
+        self.0.check()
+    }
+
+    #[inline]
+    fn may_stop(&self) -> bool {
+        self.0.may_stop()
+    }
+}
+
+/// If the PNG's IDAT run consists of a single IDAT chunk starting at
+/// `first_idat_pos`, return its payload slice directly (zero-copy).
+///
+/// The first IDAT chunk's header and (when `!skip_critical_chunk_crc`) CRC
+/// were already validated by `parse_header`.
+pub(crate) fn single_idat_slice(file_data: &[u8], first_idat_pos: usize) -> Option<&[u8]> {
+    let hdr = file_data.get(first_idat_pos..first_idat_pos.checked_add(8)?)?;
+    if &hdr[4..8] != b"IDAT" {
+        return None;
+    }
+    let len = u32::from_be_bytes(hdr[..4].try_into().unwrap()) as usize;
+    let data_start = first_idat_pos + 8;
+    let data_end = data_start.checked_add(len)?;
+    let next_pos = data_end.checked_add(4)?;
+    if next_pos > file_data.len() {
+        return None;
+    }
+    // Check if another IDAT chunk immediately follows.
+    if let Some(next_hdr) = file_data.get(next_pos..next_pos.checked_add(8)?)
+        && &next_hdr[4..8] == b"IDAT"
+    {
+        return None;
+    }
+    Some(&file_data[data_start..data_end])
+}
+
+/// Outcome of a single-IDAT one-shot inflate attempt.
+pub(crate) enum OneshotOutcome {
+    /// All `expected_filtered` bytes were inflated cleanly into `out`.
+    Done { checksum_matched: Option<bool> },
+    /// Fall back to streaming `RowDecoder` (trailing data, error, or mismatch
+    /// so every strict/lenient error and warning matches streaming identically).
+    Fallback,
+}
+
+#[inline]
+pub(crate) fn checksum_policy_for(
+    skip_decompression_checksum: bool,
+    ignore_warnings: bool,
+) -> zenflate::ChecksumPolicy {
+    if !skip_decompression_checksum {
+        zenflate::ChecksumPolicy::Verify
+    } else if ignore_warnings {
+        zenflate::ChecksumPolicy::Ignore
+    } else {
+        zenflate::ChecksumPolicy::Report
+    }
+}
+
+/// Try single-IDAT one-shot inflate directly into `out[..expected_filtered]`.
+///
+/// Eliminates `StreamDecompressor`'s 320 KiB buffer allocation, 32 KiB staging
+/// `fill_input` memmoves on every DEFLATE block header, and lookback
+/// compaction. Falls back cleanly to `StreamDecompressor` on any non-cancel
+/// error or short/overflow output so corrupt/truncated/trailing-data streams
+/// behave identically to streaming.
+pub(crate) fn try_oneshot_inflate(
+    idat: &[u8],
+    out: &mut [u8],
+    expected_filtered: usize,
+    policy: zenflate::ChecksumPolicy,
+    cancel: &dyn Stop,
+) -> crate::error::Result<OneshotOutcome> {
+    if out.len() < expected_filtered {
+        return Ok(OneshotOutcome::Fallback);
+    }
+    let mut decompressor = zenflate::Decompressor::new().with_checksum(policy);
+    match decompressor.zlib_decompress(idat, &mut out[..expected_filtered], StopRef(cancel)) {
+        Ok(outcome) if outcome.output_written == expected_filtered => Ok(OneshotOutcome::Done {
+            checksum_matched: decompressor.checksum_matched(),
+        }),
+        Ok(_) => Ok(OneshotOutcome::Fallback),
+        Err(zenflate::DecompressionError::Stopped(reason)) => Err(at!(PngError::from(reason))),
+        Err(_) => Ok(OneshotOutcome::Fallback),
+    }
+}
+
+/// Unfilter `height` filtered rows staged at the tail of `out`
+/// (`out[tail_start..tail_start + height * stride]`) and expand each row
+/// straight into `out[y * out_row_bytes..(y + 1) * out_row_bytes]`.
+///
+/// Sound whenever `out_row_bytes >= stride` and `tail_start + height * stride <= out.len()`
+/// (with `height * out_row_bytes <= tail_start + height * stride`), so writing row `y`
+/// never catches up to reading row `y + 1`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn unfilter_tail_and_expand(
+    out: &mut [u8],
+    tail_start: usize,
+    height: usize,
+    stride: usize,
+    raw_row_bytes: usize,
+    out_row_bytes: usize,
+    bpp: usize,
+    expander: &RowExpander,
+    alloc_pref: zencodec::AllocPreference,
+    cancel: &dyn Stop,
+) -> crate::error::Result<()> {
+    debug_assert!(out_row_bytes >= stride);
+    debug_assert!(tail_start + height * stride <= out.len());
+    if height == 0 {
+        return Ok(());
+    }
+    let mut prev = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+    let mut cur = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+    for y in 0..height {
+        let f_off = tail_start + y * stride;
+        let fb = out[f_off];
+        row::unfilter_row_from(fb, &out[f_off + 1..f_off + stride], &mut cur, &prev, bpp)?;
+        let dst_off = y * out_row_bytes;
+        expander.expand(&cur, &mut out[dst_off..dst_off + out_row_bytes]);
+        core::mem::swap(&mut cur, &mut prev);
+        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    }
+    Ok(())
+}
+
 // ── Full decode ─────────────────────────────────────────────────────
 
 /// Decode PNG to pixels using our own decoder.
@@ -233,12 +367,13 @@ pub(crate) fn decode_png(
         }
     }
 
-    let mut reader = RowDecoder::new(Cow::Borrowed(data), limits)?;
-    let ihdr = *reader.ihdr();
-    let has_trns = reader.ancillary().trns.is_some();
+    let mut parsed = row::parse_header(data, limits)?;
+    let ihdr = parsed.ihdr;
+    let has_trns = parsed.ancillary.trns.is_some();
 
     let w = ihdr.width as usize;
     let h = ihdr.height as usize;
+    let alloc_pref = limits.alloc_pref;
 
     // Fast path: RGBA8 or RGB8 without tRNS — raw unfiltered data IS the output.
     // Rows unfilter straight into the output buffer; no post-processing or cast copy.
@@ -252,22 +387,16 @@ pub(crate) fn decode_png(
                 "image too large for this platform".into()
             ))
         })?;
-        let stride = ihdr.stride()?; // raw_row_bytes + 1 (filter byte)
-        let bpp = ihdr.filter_bpp();
+        let stride = parsed.stride; // raw_row_bytes + 1 (filter byte)
+        let bpp = parsed.bpp;
+        let first_idat_pos = parsed.first_idat_pos;
 
-        // Try stored-block fast path: if the zlib stream is entirely stored
-        // blocks (Compression::None), we can bypass the decompressor and just
-        // strip headers + copy + unfilter.
-        let first_idat_pos = reader.first_idat_pos();
-        let skip_crc = limits.skip_critical_chunk_crc;
-        let alloc_pref = limits.alloc_pref;
-
-        let skip_adler = limits.skip_decompression_checksum;
+        // Try stored-block fast path before allocating a StreamDecompressor.
         if let Some(all_pixels) = try_decode_stored(
             data,
             first_idat_pos,
-            skip_crc,
-            skip_adler,
+            limits.skip_critical_chunk_crc,
+            limits.skip_decompression_checksum,
             h,
             stride,
             raw_row_bytes,
@@ -276,16 +405,15 @@ pub(crate) fn decode_png(
             cancel,
         ) {
             let all_pixels = all_pixels?;
-            reader.finish_metadata();
-            let mut warnings = reader.collect_decode_warnings();
-            let ancillary = reader.ancillary_mut();
-            let info = build_png_info(&ihdr, ancillary);
+            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+            let mut warnings = parsed.chunk_warnings;
+            let info = build_png_info(&ihdr, &mut parsed.ancillary);
             warnings.extend(crate::decode::detect_color_warnings(
-                ancillary.srgb_intent,
-                ancillary.gamma,
-                ancillary.chrm.as_ref(),
-                ancillary.cicp.as_ref(),
-                ancillary.icc_profile.as_deref(),
+                parsed.ancillary.srgb_intent,
+                parsed.ancillary.gamma,
+                parsed.ancillary.chrm.as_ref(),
+                parsed.ancillary.cicp.as_ref(),
+                parsed.ancillary.icc_profile.as_deref(),
             ));
             let pixels: PixelBuffer = if ihdr.color_type == 6 {
                 PixelBuffer::from_imgvec(ImgVec::new(vec_u8_to_rgba8(all_pixels), w, h)).into()
@@ -299,26 +427,60 @@ pub(crate) fn decode_png(
             });
         }
 
-        // Standard streaming path. The full-image buffer is sized from the
-        // (untrusted) IHDR → default fallible; the one-row scratch is bounded
-        // by the row width → default infallible (fast single calloc).
+        // Parallel `iDOT` decode: run before constructing StreamDecompressor.
+        #[cfg(not(target_arch = "wasm32"))]
+        let want_idot = parsed.idot.as_deref().is_some_and(|segs| {
+            idot::plan_workers(segs, stride, limits.max_threads, None).is_some()
+        });
+        #[cfg(target_arch = "wasm32")]
+        let want_idot = false;
+
+        if want_idot {
+            let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
+            if matches!(
+                try_idot_parallel_parsed(
+                    data,
+                    &ihdr,
+                    parsed.idot.as_deref(),
+                    limits,
+                    idot::Sink::Raw,
+                    &mut all_pixels,
+                    raw_row_bytes,
+                    cancel,
+                )?,
+                idot::Outcome::Done
+            ) {
+                row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+                let mut warnings = parsed.chunk_warnings;
+                let info = build_png_info(&ihdr, &mut parsed.ancillary);
+                warnings.extend(crate::decode::detect_color_warnings(
+                    parsed.ancillary.srgb_intent,
+                    parsed.ancillary.gamma,
+                    parsed.ancillary.chrm.as_ref(),
+                    parsed.ancillary.cicp.as_ref(),
+                    parsed.ancillary.icc_profile.as_deref(),
+                ));
+                let pixels: PixelBuffer = if ihdr.color_type == 6 {
+                    PixelBuffer::from_imgvec(ImgVec::new(vec_u8_to_rgba8(all_pixels), w, h)).into()
+                } else {
+                    PixelBuffer::from_imgvec(ImgVec::new(vec_u8_to_rgb8(all_pixels), w, h)).into()
+                };
+                return Ok(PngDecodeOutput {
+                    pixels,
+                    info,
+                    warnings,
+                });
+            }
+        }
+
+        // Standard streaming / 2t pipelined path. (One-shot passthrough was
+        // measured slower than L2-resident streaming on 12 MP RGB8 images
+        // because inflating 36 MiB into RAM and re-sweeping to unfilter exceeds
+        // L3 cache.)
+        let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+        let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
         let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
 
-        // Parallel decode of an `iDOT` segment table, when present and worth it.
-        let parallel_done = match try_idot_parallel(
-            data,
-            &reader,
-            limits,
-            idot::Sink::Raw,
-            &mut all_pixels,
-            cancel,
-        )? {
-            idot::Outcome::Done => true,
-            idot::Outcome::Fallback => false,
-        };
-
-        // Large images: inflate on a second thread while this one unfilters.
-        let pipelined = !parallel_done && pipeline::worth_it(&ihdr, limits.max_threads);
         // `pipeline::run` and its thread code are never instantiated on wasm32.
         #[cfg(not(target_arch = "wasm32"))]
         if pipelined {
@@ -330,7 +492,7 @@ pub(crate) fn decode_png(
         }
 
         // Row 0: prev is zeros (already zeroed by alloc_zeroed)
-        if h > 0 && !parallel_done && !pipelined {
+        if h > 0 && !pipelined {
             let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
             match reader.next_raw_row_direct(&mut all_pixels[..raw_row_bytes], &zeros) {
                 Some(Ok(())) => {}
@@ -343,7 +505,7 @@ pub(crate) fn decode_png(
         }
 
         // Rows 1..h: prev is the previous row in the output buffer
-        for y in (1..h).filter(|_| !parallel_done && !pipelined) {
+        for y in (1..h).filter(|_| !pipelined) {
             let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
             let prev = &prev_part[(y - 1) * raw_row_bytes..];
             let dest = &mut cur_part[..raw_row_bytes];
@@ -359,7 +521,7 @@ pub(crate) fn decode_png(
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
         }
 
-        if !parallel_done && !pipelined {
+        if !pipelined {
             reader.finish_stream()?;
         }
         reader.finish_metadata();
@@ -396,14 +558,18 @@ pub(crate) fn decode_png(
 
     // General path for all other formats: each unfiltered row is expanded
     // straight into its slot in the output buffer.
-    let alloc_pref = limits.alloc_pref;
-    let expander = RowExpander::new(&ihdr, reader.ancillary())?;
+    let expander = RowExpander::new(&ihdr, &parsed.ancillary)?;
     let out_row_bytes = expander.out_row_bytes();
     let out_total = out_row_bytes.checked_mul(h).ok_or_else(|| {
         at!(PngError::OutOfMemory(
             "image too large for this platform".into()
         ))
     })?;
+    let stride = parsed.stride;
+    let bpp = parsed.bpp;
+    let first_idat_pos = parsed.first_idat_pos;
+    let raw_row_bytes = ihdr.raw_row_bytes()?;
+
     // Full-image buffer sized from the (untrusted) IHDR → default fallible.
     let mut buf = OutBuf::alloc(alloc_pref, out_total, ihdr.bit_depth == 16)?;
 
@@ -416,15 +582,99 @@ pub(crate) fn decode_png(
         }
     };
     let parallel_done = matches!(
-        try_idot_parallel(data, &reader, limits, sink, buf.bytes_mut(), cancel)?,
+        try_idot_parallel_parsed(
+            data,
+            &ihdr,
+            parsed.idot.as_deref(),
+            limits,
+            sink,
+            buf.bytes_mut(),
+            out_row_bytes,
+            cancel,
+        )?,
         idot::Outcome::Done
     );
 
-    let pipelined = !parallel_done && pipeline::worth_it(&ihdr, limits.max_threads);
+    if parallel_done {
+        row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+        let mut warnings = parsed.chunk_warnings;
+        let info = build_png_info(&ihdr, &mut parsed.ancillary);
+        let pixels = build_pixel_buffer(&ihdr, &parsed.ancillary, buf, w, h)?;
+        warnings.extend(crate::decode::detect_color_warnings(
+            parsed.ancillary.srgb_intent,
+            parsed.ancillary.gamma,
+            parsed.ancillary.chrm.as_ref(),
+            parsed.ancillary.cicp.as_ref(),
+            parsed.ancillary.icc_profile.as_deref(),
+        ));
+        return Ok(PngDecodeOutput {
+            pixels,
+            info,
+            warnings,
+        });
+    }
+
+    let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+
+    // Single-IDAT one-shot tail-of-buffer fast path for expanding formats
+    // (e.g. Palette8 → RGB8/RGBA8, Gray+tRNS, RGB+tRNS, PackedGray) where the
+    // filtered stream fits in the tail of the output buffer with zero extra alloc.
+    if !pipelined
+        && !expander.is_copy()
+        && out_row_bytes >= stride
+        && h > 0
+        && let Some(idat) = single_idat_slice(data, first_idat_pos)
+        && let Some(filtered_total) = stride.checked_mul(h)
+        && filtered_total <= out_total
+    {
+        let tail_start = out_total - filtered_total;
+        let policy = checksum_policy_for(limits.skip_decompression_checksum, false);
+        if let OneshotOutcome::Done { checksum_matched } = try_oneshot_inflate(
+            idat,
+            &mut buf.bytes_mut()[tail_start..out_total],
+            filtered_total,
+            policy,
+            cancel,
+        )? {
+            unfilter_tail_and_expand(
+                buf.bytes_mut(),
+                tail_start,
+                h,
+                stride,
+                raw_row_bytes,
+                out_row_bytes,
+                bpp,
+                &expander,
+                alloc_pref,
+                cancel,
+            )?;
+            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+            let mut warnings = parsed.chunk_warnings;
+            if checksum_matched == Some(false) {
+                warnings.push(crate::decode::PngWarning::DecompressionChecksumSkipped);
+            }
+            let info = build_png_info(&ihdr, &mut parsed.ancillary);
+            let pixels = build_pixel_buffer(&ihdr, &parsed.ancillary, buf, w, h)?;
+            warnings.extend(crate::decode::detect_color_warnings(
+                parsed.ancillary.srgb_intent,
+                parsed.ancillary.gamma,
+                parsed.ancillary.chrm.as_ref(),
+                parsed.ancillary.cicp.as_ref(),
+                parsed.ancillary.icc_profile.as_deref(),
+            ));
+            return Ok(PngDecodeOutput {
+                pixels,
+                info,
+                warnings,
+            });
+        }
+    }
+
+    let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
+
     // `pipeline::run` and its thread code are never instantiated on wasm32.
     #[cfg(not(target_arch = "wasm32"))]
     if pipelined {
-        let raw = ihdr.raw_row_bytes()?;
         let bpp = reader.bpp();
         let out = buf.bytes_mut();
         if expander.is_copy() {
@@ -433,11 +683,10 @@ pub(crate) fn decode_png(
                 pipeline::unfilter_into(out, y, out_row_bytes, f, &zeros, bpp)
             })?;
         } else {
-            let mut prev = alloc::vec![0u8; raw];
-            let mut cur = alloc::vec![0u8; raw];
+            let mut prev = alloc::vec![0u8; raw_row_bytes];
+            let mut cur = alloc::vec![0u8; raw_row_bytes];
             reader = pipeline::run(reader, h, cancel, |y, f| {
-                cur.copy_from_slice(&f[1..]);
-                row::unfilter_row(f[0], &mut cur, &prev, bpp)?;
+                row::unfilter_row_from(f[0], &f[1..], &mut cur, &prev, bpp)?;
                 expander.expand(&cur, &mut out[y * out_row_bytes..(y + 1) * out_row_bytes]);
                 core::mem::swap(&mut cur, &mut prev);
                 Ok(())
@@ -445,7 +694,7 @@ pub(crate) fn decode_png(
         }
     }
 
-    if !parallel_done && !pipelined {
+    if !pipelined {
         let out = buf.bytes_mut();
         let end = |y: usize| {
             at!(PngError::Truncated(alloc::format!(
@@ -480,7 +729,7 @@ pub(crate) fn decode_png(
         }
     }
 
-    if !parallel_done && !pipelined {
+    if !pipelined {
         reader.finish_stream()?;
     }
     reader.finish_metadata();
@@ -508,12 +757,15 @@ pub(crate) fn decode_png(
 
 /// Run the `iDOT` parallel decoder if the file has a usable segment table and
 /// the image is large enough. `Fallback` means "decode serially".
-fn try_idot_parallel(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_idot_parallel_parsed(
     data: &[u8],
-    reader: &RowDecoder<'_>,
+    ihdr: &Ihdr,
+    segs: Option<&[idot::IdotSegment]>,
     limits: &crate::decode::PngDecodeConfig,
     sink: idot::Sink<'_>,
     out: &mut [u8],
+    dst_stride: usize,
     cancel: &dyn Stop,
 ) -> crate::error::Result<idot::Outcome> {
     // wasm32 never plans parallel workers (`idot::plan_workers` is `None`
@@ -521,15 +773,14 @@ fn try_idot_parallel(
     // of wasm builds entirely.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (data, reader, limits, sink, out, cancel);
+        let _ = (data, ihdr, segs, limits, sink, out, dst_stride, cancel);
         return Ok(idot::Outcome::Fallback);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Some(segs) = reader.idot_segments() else {
+        let Some(segs) = segs else {
             return Ok(idot::Outcome::Fallback);
         };
-        let ihdr = reader.ihdr();
         let stride = ihdr.stride()?;
         // Cheap size/thread check first; only then look up core tiers.
         let Some(free) = idot::plan_workers(segs, stride, limits.max_threads, None) else {
@@ -556,6 +807,7 @@ fn try_idot_parallel(
             workers,
             sink,
             out,
+            dst_stride,
             limits.skip_critical_chunk_crc,
             pin.as_ref(),
             cancel,
@@ -582,6 +834,76 @@ fn vec_u8_to_rgb8(bytes: Vec<u8>) -> Vec<rgb::Rgb<u8>> {
 /// This strips block headers and copies pixel data directly from the zlib stream
 /// into the output buffer, then unfilters in-place.
 /// Result from the stored-block fast path.
+/// Stored-block fast path into a caller-provided strided destination buffer.
+///
+/// Returns `None` if the zlib stream uses actual compression (not stored blocks).
+/// Writes `height` rows of `raw_row_bytes` at `y * dst_stride`, leaving any
+/// padding bytes untouched.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn try_decode_stored_into(
+    file_data: &[u8],
+    first_idat_pos: usize,
+    skip_crc: bool,
+    skip_adler: bool,
+    height: usize,
+    stride: usize, // raw_row_bytes + 1 (filter byte)
+    raw_row_bytes: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    bpp: usize,
+    alloc_pref: zencodec::AllocPreference,
+    cancel: &dyn Stop,
+) -> Option<crate::error::Result<()>> {
+    let (zlib_owned, zlib_ref, spans) = match parse_stored_stream(
+        file_data,
+        first_idat_pos,
+        skip_crc,
+        skip_adler,
+        height,
+        stride,
+        alloc_pref,
+    )? {
+        Ok(parsed) => parsed,
+        Err(e) => return Some(Err(e)),
+    };
+    let zlib: &[u8] = match zlib_ref {
+        Some(slice) => slice,
+        None => &zlib_owned,
+    };
+
+    let mut cursor = SpanCursor::new(&spans);
+    let zeros = match crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+
+    for y in 0..height {
+        let fb = cursor.read_byte(zlib);
+        let dest_start = y * dst_stride;
+        cursor.read_into(zlib, &mut dst[dest_start..dest_start + raw_row_bytes]);
+
+        if fb != 0 {
+            if y == 0 {
+                if let Err(e) = row::unfilter_row(fb, &mut dst[..raw_row_bytes], &zeros, bpp) {
+                    return Some(Err(e));
+                }
+            } else {
+                let (prev_part, cur_part) = dst.split_at_mut(dest_start);
+                let prev_start = (y - 1) * dst_stride;
+                let prev = &prev_part[prev_start..prev_start + raw_row_bytes];
+                if let Err(e) = row::unfilter_row(fb, &mut cur_part[..raw_row_bytes], prev, bpp) {
+                    return Some(Err(e));
+                }
+            }
+        }
+        if let Err(e) = cancel.check() {
+            return Some(Err(at!(PngError::from(e))));
+        }
+    }
+
+    Some(Ok(()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_decode_stored(
     file_data: &[u8],
@@ -595,8 +917,102 @@ fn try_decode_stored(
     alloc_pref: zencodec::AllocPreference,
     cancel: &dyn Stop,
 ) -> Option<crate::error::Result<Vec<u8>>> {
+    let (zlib_owned, zlib_ref, spans) = match parse_stored_stream(
+        file_data,
+        first_idat_pos,
+        skip_crc,
+        skip_adler,
+        height,
+        stride,
+        alloc_pref,
+    )? {
+        Ok(parsed) => parsed,
+        Err(e) => return Some(Err(e)),
+    };
+    let zlib: &[u8] = match zlib_ref {
+        Some(slice) => slice,
+        None => &zlib_owned,
+    };
+
+    // Full-image buffer sized from (untrusted) IHDR dimensions → default
+    // fallible; the one-row `zeros` scratch is bounded by the row width →
+    // default infallible.
+    let Some(total_pixels) = raw_row_bytes.checked_mul(height) else {
+        return Some(Err(at!(PngError::OutOfMemory(
+            "image too large for this platform".into()
+        ))));
+    };
+    let mut all_pixels = match crate::alloc_util::alloc_zeroed(alloc_pref, true, total_pixels) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+
+    let mut cursor = SpanCursor::new(&spans);
+    let zeros = match crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+
+    for y in 0..height {
+        // Read filter byte
+        let fb = cursor.read_byte(zlib);
+
+        // Copy row data into output
+        let dest_start = y * raw_row_bytes;
+        cursor.read_into(
+            zlib,
+            &mut all_pixels[dest_start..dest_start + raw_row_bytes],
+        );
+
+        // Unfilter if needed
+        if fb != 0 {
+            if y == 0 {
+                if let Err(e) = row::unfilter_row(fb, &mut all_pixels[..raw_row_bytes], &zeros, bpp)
+                {
+                    return Some(Err(e));
+                }
+            } else {
+                let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
+                let prev = &prev_part[(y - 1) * raw_row_bytes..];
+                if let Err(e) = row::unfilter_row(fb, &mut cur_part[..raw_row_bytes], prev, bpp) {
+                    return Some(Err(e));
+                }
+            }
+        }
+        if let Err(e) = cancel.check() {
+            return Some(Err(at!(PngError::from(e))));
+        }
+    }
+
+    Some(Ok(all_pixels))
+}
+
+type StoredSpans<'a> = (Vec<u8>, Option<&'a [u8]>, Vec<(usize, usize)>);
+
+#[allow(clippy::too_many_arguments)]
+fn parse_stored_stream<'a>(
+    file_data: &'a [u8],
+    first_idat_pos: usize,
+    skip_crc: bool,
+    skip_adler: bool,
+    height: usize,
+    stride: usize,
+    alloc_pref: zencodec::AllocPreference,
+) -> Option<crate::error::Result<StoredSpans<'a>>> {
+    // Quick bail on compressed first IDAT before walking/CRC'ing chunks: check
+    // zlib CM=8 and first block BTYPE=00 when payload has at least 3 bytes.
+    if let Some(hdr) = file_data.get(first_idat_pos..first_idat_pos.checked_add(8)?) {
+        let len = u32::from_be_bytes(hdr[..4].try_into().unwrap()) as usize;
+        if let Some(payload) = file_data.get(first_idat_pos + 8..first_idat_pos + 8 + len.min(3))
+            && payload.len() >= 3
+            && (payload[0] & 0x0F != 8 || payload[2] & 0x06 != 0)
+        {
+            return None;
+        }
+    }
+
     // Collect IDAT chunk payload slices (the zlib stream, possibly split across chunks).
-    let mut idat_slices: Vec<&[u8]> = Vec::new();
+    let mut idat_slices: Vec<&'a [u8]> = Vec::new();
     let mut pos = first_idat_pos;
     while pos + 12 <= file_data.len() {
         let length = u32::from_be_bytes(file_data[pos..pos + 4].try_into().unwrap()) as usize;
@@ -636,10 +1052,14 @@ fn try_decode_stored(
 
     // Build a contiguous view of the zlib stream.
     // For single-IDAT PNGs (common), this is zero-copy.
-    let zlib_owned: Vec<u8>;
-    let zlib: &[u8] = if idat_slices.len() == 1 {
-        idat_slices[0]
+    let (zlib_owned, zlib_ref): (Vec<u8>, Option<&'a [u8]>) = if idat_slices.len() == 1 {
+        (Vec::new(), Some(idat_slices[0]))
     } else {
+        // Quick bail on compressed multi-IDAT before concatenating payloads!
+        let first = idat_slices[0];
+        if first.len() >= 3 && (first[0] & 0x0F != 8 || first[2] & 0x06 != 0) {
+            return None;
+        }
         // Concatenated IDAT payloads — sized from (untrusted) chunk lengths →
         // default fallible.
         let total: usize = idat_slices.iter().map(|s| s.len()).sum();
@@ -650,8 +1070,11 @@ fn try_decode_stored(
         for s in &idat_slices {
             v.extend_from_slice(s);
         }
-        zlib_owned = v;
-        &zlib_owned
+        (v, None)
+    };
+    let zlib: &[u8] = match zlib_ref {
+        Some(slice) => slice,
+        None => &zlib_owned,
     };
 
     // Need at least: zlib header (2) + block header (5) + adler32 (4)
@@ -728,8 +1151,6 @@ fn try_decode_stored(
         }
     }
 
-    // Walk spans linearly with a cursor, copying row data into the output buffer.
-
     let total_payload: usize = spans.iter().map(|&(_, l)| l).sum();
     // `raw_row_bytes * height` was already range-checked by the caller, but
     // `stride * height` adds one byte per row and can wrap where that did not
@@ -745,55 +1166,7 @@ fn try_decode_stored(
         )))));
     }
 
-    // Full-image buffer sized from (untrusted) IHDR dimensions → default
-    // fallible; the one-row `zeros` scratch is bounded by the row width →
-    // default infallible.
-    let Some(total_pixels) = raw_row_bytes.checked_mul(height) else {
-        return Some(Err(at!(PngError::OutOfMemory(
-            "image too large for this platform".into()
-        ))));
-    };
-    let mut all_pixels = match crate::alloc_util::alloc_zeroed(alloc_pref, true, total_pixels) {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
-
-    let mut cursor = SpanCursor::new(&spans);
-    let zeros = match crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes) {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
-
-    for y in 0..height {
-        // Read filter byte
-        let fb = cursor.read_byte(zlib);
-
-        // Copy row data into output
-        let dest_start = y * raw_row_bytes;
-        cursor.read_into(
-            zlib,
-            &mut all_pixels[dest_start..dest_start + raw_row_bytes],
-        );
-
-        // Unfilter if needed
-        if fb != 0 {
-            if y == 0 {
-                if let Err(e) = row::unfilter_row(fb, &mut all_pixels[..raw_row_bytes], &zeros, bpp)
-                {
-                    return Some(Err(e));
-                }
-            } else {
-                let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
-                let prev = &prev_part[(y - 1) * raw_row_bytes..];
-                if let Err(e) = row::unfilter_row(fb, &mut cur_part[..raw_row_bytes], prev, bpp) {
-                    return Some(Err(e));
-                }
-            }
-        }
-        cancel.check().ok()?;
-    }
-
-    Some(Ok(all_pixels))
+    Some(Ok((zlib_owned, zlib_ref, spans)))
 }
 
 /// Linear cursor over payload spans within a contiguous zlib buffer.

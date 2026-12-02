@@ -26,7 +26,7 @@ pub fn bench_unfilter_row(filter_type: u8, row: &mut [u8], prev: &[u8], bpp: usi
     }
 }
 
-/// SIMD-accelerated inverse filter. Replaces the scalar `unfilter_row` in `png_reader.rs`.
+/// SIMD-accelerated inverse filter (in-place).
 pub(crate) fn unfilter_row(
     filter_type: u8,
     row: &mut [u8],
@@ -49,6 +49,44 @@ pub(crate) fn unfilter_row(
         }
         4 => {
             paeth::unfilter_paeth(row, prev, bpp);
+            Ok(())
+        }
+        _ => Err(at!(PngError::Decode(alloc::format!(
+            "unknown filter type {}",
+            filter_type
+        )))),
+    }
+}
+
+/// Fused out-of-place SIMD-accelerated inverse filter: reads filtered bytes from
+/// `src` and writes reconstructed bytes directly to `dst` without an intermediate
+/// row copy. `src`, `dst`, and `prev` must have equal length (`raw_row_bytes`).
+pub(crate) fn unfilter_row_from(
+    filter_type: u8,
+    src: &[u8],
+    dst: &mut [u8],
+    prev: &[u8],
+    bpp: usize,
+) -> crate::error::Result<()> {
+    match filter_type {
+        0 => {
+            dst.copy_from_slice(src);
+            Ok(())
+        }
+        1 => {
+            sub::unfilter_sub_from(src, dst, bpp);
+            Ok(())
+        }
+        2 => {
+            up::unfilter_up_from(src, dst, prev);
+            Ok(())
+        }
+        3 => {
+            avg::unfilter_avg_from(src, dst, prev, bpp);
+            Ok(())
+        }
+        4 => {
+            paeth::unfilter_paeth_from(src, dst, prev, bpp);
             Ok(())
         }
         _ => Err(at!(PngError::Decode(alloc::format!(
