@@ -81,7 +81,7 @@ pub use crate::chunk::{
 };
 pub use codec::{
     PngAnimationFrameDecoder, PngAnimationFrameEncoder, PngDecodeJob, PngDecoder, PngDecoderConfig,
-    PngEncodeJob, PngEncoder, PngEncoderConfig,
+    PngEncodeJob, PngEncoder, PngEncoderConfig, PngRowEncoder,
 };
 #[allow(deprecated)]
 pub use decode::PngLimits;

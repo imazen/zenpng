@@ -1,7 +1,7 @@
 //! Shared packed-pixel conversions for the command-line utility and examples.
 
 use zenpixels::{PeakSource, PixelBuf, PixelFormat, PixelType};
-use zenpixels_convert::{ConvertPolicy, convert_to_buf_with_peak};
+use zenpixels_convert::{ConvertPolicy, ImagePlan};
 
 pub fn to_pixels<P: PixelType>(pixels: &PixelBuf, spec: PixelFormat) -> imgref::ImgVec<P> {
     let view = pixels.as_view();
@@ -26,9 +26,9 @@ pub fn to_pixels<P: PixelType>(pixels: &PixelBuf, spec: PixelFormat) -> imgref::
         &nominal_spec,
     )
     .expect("native PNG samples");
-    convert_to_buf_with_peak(
+    ImagePlan::convert_with_peak(
         &view,
-        spec,
+        &spec,
         &ConvertPolicy::permissive(),
         PeakSource::Declared,
     )

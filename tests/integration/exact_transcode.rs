@@ -49,10 +49,10 @@ fn hidden_rgb_survives_buffered_strip_and_segmented_output() {
             .encode(pixels)
             .unwrap();
         assert_eq!(independent(out.data()), expected);
+        use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
         let mut rows = config(effort)
             .job()
-            .with_canvas_size(w, h)
-            .encoder()
+            .row_encoder(&EncodeDeclaration::new(w, h, PixelFormat::RGBA8_SRGB))
             .unwrap();
         for row in padded.chunks_exact(stride) {
             rows.push_rows(
@@ -106,7 +106,7 @@ fn hidden_rgb_animation_uses_exact_source_deltas() {
             .push_frame(
                 PixelView::new(frame, w, h, w as usize * 4, &zenpixels::formats::RGBA8_SRGB)
                     .unwrap(),
-                17,
+                zencodec::animation::FrameDuration::from_millis(17),
                 None,
             )
             .unwrap();
@@ -169,15 +169,14 @@ fn explicit_icc_is_not_overridden_by_descriptor_derived_cicp() {
 #[test]
 fn required_p3_icc_refuses_bt2020_samples_before_writing_header() {
     let meta = zencodec::Metadata::none().with_icc(zenpixels_convert::icc_profiles::DISPLAY_P3_V4);
-    let make = || {
+    let make_job = || {
         config(0)
             .job()
             .with_canvas_size(1, 1)
             .try_with_metadata_policy(meta.clone(), zencodec::MetadataPolicy::PreserveExact)
             .unwrap()
-            .encoder()
-            .unwrap()
     };
+    let make = || make_job().encoder().unwrap();
     let bt2020 = PixelFormat::RGB8_SRGB
         .with_primaries(zenpixels::Primaries::Bt2020)
         .unwrap();
@@ -192,10 +191,10 @@ fn required_p3_icc_refuses_bt2020_samples_before_writing_header() {
     check_conflict(make().encode(pixels.clone()).unwrap_err());
     let legacy = config(0)
         .job()
-        .with_unfiltered_metadata(
-            meta.clone()
-                .filtered(&zencodec::MetadataPolicy::PreserveExact),
-        )
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta,
+            &zencodec::MetadataPolicy::PreserveExact,
+        ))
         .try_with_policy(
             zencodec::encode::EncodePolicy::none().with_color(zencodec::ColorEmitPolicy::Verbatim),
         )
@@ -203,16 +202,21 @@ fn required_p3_icc_refuses_bt2020_samples_before_writing_header() {
         .encoder()
         .unwrap();
     check_conflict(legacy.encode(pixels).unwrap_err());
-    let mut rows = make();
-    check_conflict(rows.begin(1, 1, bt2020).unwrap_err());
-    assert!(rows.pending_output().is_empty());
+    use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+    check_conflict(
+        make_job()
+            .row_encoder(&EncodeDeclaration::new(1, 1, bt2020))
+            .err()
+            .expect("bt2020 conflicts with P3 ICC"),
+    );
     let p3 = PixelFormat::new(
         zenpixels::SampleLayout::RGB8,
         zenpixels::ColorSpace::DISPLAY_P3,
     )
     .unwrap();
-    let mut correct = make();
-    correct.begin(1, 1, p3).unwrap();
+    let correct = make_job()
+        .row_encoder(&EncodeDeclaration::new(1, 1, p3))
+        .unwrap();
     assert!(correct.pending_output().starts_with(b"\x89PNG"));
 }
 
@@ -257,10 +261,10 @@ fn gray_alpha_native_depth_and_strided_rows() {
                 .unwrap()
                 .encode(pixels)
                 .unwrap();
+            use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
             let mut rows = config(effort)
                 .job()
-                .with_canvas_size(w, h)
-                .encoder()
+                .row_encoder(&EncodeDeclaration::new(w, h, descriptor.clone()))
                 .unwrap();
             for row in padded.chunks_exact(stride) {
                 rows.push_rows(PixelView::new(row, w, 1, stride, &descriptor).unwrap())

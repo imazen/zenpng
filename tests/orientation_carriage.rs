@@ -8,7 +8,7 @@ use std::io::Cursor;
 
 use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
 use zencodec::encode::{EncodeJob, EncodePolicy, Encoder, EncoderConfig};
-use zencodec::{At, CodecError, ErrorCategory, Metadata, MetadataPolicy, Orientation, PolicyKind};
+use zencodec::{At, CodecError, Metadata, MetadataPolicy, Orientation};
 use zenpixels::PixelView;
 use zenpng::{PngDecoderConfig, PngEncoderConfig};
 
@@ -19,9 +19,13 @@ fn encode(meta: Metadata, policy: Option<EncodePolicy>) -> Result<Vec<u8>, At<Co
     let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 17 % 251) as u8).collect();
     let pixels =
         PixelView::new(&data, W, H, W as usize * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
-    let mut job = PngEncoderConfig::new()
-        .job()
-        .with_unfiltered_metadata(meta.filtered(&MetadataPolicy::PreserveExact));
+    let mut job =
+        PngEncoderConfig::new()
+            .job()
+            .with_unfiltered_metadata(zenmeta::metadata::filter(
+                &meta,
+                &MetadataPolicy::PreserveExact,
+            ));
     if let Some(policy) = policy {
         job = job.try_with_policy(policy).unwrap();
     }
@@ -102,19 +106,42 @@ fn identity_without_exif_writes_no_exif() {
 }
 
 #[test]
-fn a_policy_forbidding_exif_refuses_an_orientation_it_would_drop() {
-    let no_exif = EncodePolicy::none().with_embed_exif(false);
-    let error = encode(
-        Metadata::none().with_orientation(Orientation::Rotate90),
-        Some(no_exif),
-    )
-    .unwrap_err();
+fn metadata_policy_controls_field_only_orientation_retention() {
+    let data: Vec<u8> = (0..W * H * 3).map(|i| (i * 17 % 251) as u8).collect();
+    let pixels =
+        PixelView::new(&data, W, H, W as usize * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
+    let kept = PngEncoderConfig::new()
+        .job()
+        .try_with_metadata_policy(
+            Metadata::none().with_orientation(Orientation::Rotate90),
+            MetadataPolicy::PreserveExact,
+        )
+        .unwrap()
+        .encoder()
+        .unwrap()
+        .encode(pixels.clone())
+        .unwrap()
+        .into_vec();
     assert_eq!(
-        error.error().category(),
-        ErrorCategory::Policy(PolicyKind::Encode),
-        "{error:?}"
+        exif_chunk(&kept).as_deref().and_then(tiff_orientation),
+        Some(6)
     );
-    // Identity needs no carrier, so the same policy still encodes.
-    let png = encode(Metadata::none(), Some(no_exif)).unwrap();
-    assert_eq!(exif_chunk(&png), None);
+    assert_eq!(decoded_orientation(&kept), Orientation::Rotate90);
+
+    let mut fields = MetadataPolicy::ColorAndRotation.fields();
+    fields.exif.orientation = zencodec::exif::Retention::Discard;
+    let stripped = PngEncoderConfig::new()
+        .job()
+        .try_with_metadata_policy(
+            Metadata::none().with_orientation(Orientation::Rotate90),
+            MetadataPolicy::Custom(fields),
+        )
+        .unwrap()
+        .encoder()
+        .unwrap()
+        .encode(pixels)
+        .unwrap()
+        .into_vec();
+    assert_eq!(exif_chunk(&stripped), None);
+    assert_eq!(decoded_orientation(&stripped), Orientation::Identity);
 }

@@ -4,8 +4,16 @@
 //! animation encodes; every output is read back with the png crate.
 use std::io::Cursor;
 
-use zencodec::encode::{AnimationFrameEncoder, EncodeJob, EncodePolicy, Encoder, EncoderConfig};
-use zencodec::{At, Cicp, CodecError, ErrorCategory, Metadata, MetadataPolicy, PolicyKind};
+use zencodec::animation::FrameDuration;
+use zencodec::color::{CicpEmission, ColorEmitFields};
+use zencodec::encode::{
+    AnimationFrameEncoder, EncodeDeclaration, EncodeJob, EncodePolicy, Encoder, EncoderConfig,
+    RowEncoder,
+};
+use zencodec::errors::PolicyKind;
+use zencodec::{
+    At, Cicp, CodecError, ColorEmitPolicy, ErrorCategory, IccRetention, Metadata, MetadataPolicy,
+};
 use zenpixels::{PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::{DISPLAY_P3_V4, SynthesizedIcc};
 use zenpng::{DowncastFlags, PngEncoderConfig};
@@ -36,7 +44,7 @@ fn unidentified() -> Vec<u8> {
     profile[last] ^= 1;
     assert!(zenpixels::icc::IccIdentification::from_icc(&profile).is_none());
     assert_eq!(
-        zenpixels::icc::profile_color_space(&profile),
+        zenpixels::IccColorSpace::from_icc(&profile),
         Some(zenpixels::IccColorSpace::Rgb)
     );
     profile
@@ -56,13 +64,21 @@ enum Route {
     Animation,
 }
 
-/// Encodes under `embed_icc: false`.
-fn encode(route: Route, meta: Metadata, native: Option<Cicp>) -> Result<Vec<u8>, At<CodecError>> {
-    encode_with(
-        route,
-        meta,
-        native,
-        Some(EncodePolicy::none().with_embed_icc(false)),
+fn forbid_all_carriers() -> Option<EncodePolicy> {
+    Some(
+        EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+            IccRetention::Drop,
+            CicpEmission::Never,
+        ))),
+    )
+}
+
+fn forbid_icc_only() -> Option<EncodePolicy> {
+    Some(
+        EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+            IccRetention::Drop,
+            CicpEmission::WhereValidCarrier,
+        ))),
     )
 }
 
@@ -86,7 +102,10 @@ fn encode_with(
         .with_downcast(DowncastFlags::none())
         .with_cicp(native)
         .job()
-        .with_unfiltered_metadata(meta.filtered(&MetadataPolicy::PreserveExact))
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta,
+            &MetadataPolicy::PreserveExact,
+        ))
         .with_canvas_size(W, H);
     if let Some(policy) = policy {
         job = job.try_with_policy(policy).unwrap();
@@ -94,14 +113,13 @@ fn encode_with(
     Ok(match route {
         Route::OneShot => job.encoder()?.encode(pixels())?.into_vec(),
         Route::Rows => {
-            let mut encoder = job.encoder()?;
-            encoder.begin(W, H, spec.clone())?;
+            let mut encoder = job.row_encoder(&EncodeDeclaration::new(W, H, spec.clone()))?;
             encoder.push_rows(pixels())?;
             encoder.finish()?.into_vec()
         }
         Route::Animation => {
             let mut encoder = job.animation_frame_encoder()?;
-            encoder.push_frame(pixels(), 20, None)?;
+            encoder.push_frame(pixels(), FrameDuration::from_millis(20), None)?;
             encoder.finish(None)?.into_vec()
         }
     })
@@ -139,7 +157,12 @@ fn a_forbidden_profile_with_no_equivalent_carrier_refuses() {
             ("Rec. 2020", rec2020_icc()),
             ("unidentified", unidentified()),
         ] {
-            let result = encode(route, Metadata::none().with_icc(profile), None);
+            let result = encode_with(
+                route,
+                Metadata::none().with_icc(profile),
+                None,
+                forbid_all_carriers(),
+            );
             let error = match result {
                 Ok(file) => panic!(
                     "{route:?}, {name}: wrote a file whose colour chunks are {:?}",
@@ -174,7 +197,7 @@ fn a_remaining_cicp_with_the_same_meaning_carries_the_colour() {
                 Some(P3_CICP),
             ),
         ] {
-            let file = encode(route, meta, native)
+            let file = encode_with(route, meta, native, forbid_icc_only())
                 .unwrap_or_else(|error| panic!("{route:?}, {name}: {error}"));
             let (icc, cicp, decoded) = read(&file);
             assert!(icc.is_none(), "{route:?}, {name}: the policy forbids iCCP");
@@ -187,7 +210,7 @@ fn a_remaining_cicp_with_the_same_meaning_carries_the_colour() {
 #[test]
 fn nothing_to_forbid_changes_nothing() {
     for route in [Route::OneShot, Route::Rows, Route::Animation] {
-        let forbidden = encode(route, Metadata::none(), None)
+        let forbidden = encode_with(route, Metadata::none(), None, forbid_all_carriers())
             .unwrap_or_else(|error| panic!("{route:?}: {error}"));
         let unpoliced = encode_with(route, Metadata::none(), None, None).unwrap();
         assert_eq!(forbidden, unpoliced, "{route:?}");

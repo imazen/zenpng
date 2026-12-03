@@ -8,10 +8,16 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use zencodec::animation::FrameDuration;
+use zencodec::color::{CicpEmission, ColorEmitFields};
 use zencodec::encode::{
     AnimationFrameEncoder, EncodeDeclaration, EncodeJob, EncodePolicy, Encoder, EncoderConfig,
+    RowEncoder,
 };
-use zencodec::{At, CodecError, ErrorCategory, Metadata, MetadataPolicy, PolicyKind};
+use zencodec::errors::PolicyKind;
+use zencodec::{
+    At, CodecError, ColorEmitPolicy, ErrorCategory, IccRetention, Metadata, MetadataPolicy,
+};
 use zenpixels::{AlphaMode, Cicp, ColorSpace, IccColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::{DISPLAY_P3_V4, SynthesizedIcc};
 use zenpng::{DowncastFlags, PngEncoderConfig};
@@ -62,7 +68,10 @@ fn encode(
     let mut job = PngEncoderConfig::new()
         .with_downcast(DowncastFlags::none())
         .job()
-        .with_unfiltered_metadata(meta.filtered(&MetadataPolicy::PreserveExact))
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta,
+            &MetadataPolicy::PreserveExact,
+        ))
         .with_canvas_size(W, H);
     if let Some(policy) = policy {
         job = job.try_with_policy(policy).unwrap();
@@ -70,28 +79,35 @@ fn encode(
     Ok(match route {
         Route::OneShot => job.encoder()?.encode(pixels()?)?.into_vec(),
         Route::Rows => {
-            let mut encoder = job.encoder()?;
             let declaration = EncodeDeclaration::new(W, H, spec.clone());
-            if let Err(error) = encoder.begin_declared(&declaration) {
-                assert!(
-                    encoder.pending_output().is_empty(),
-                    "a refused row encode wrote bytes"
-                );
-                return Err(error);
-            }
+            let mut encoder = job.row_encoder(&declaration)?;
             encoder.push_rows(pixels()?)?;
             encoder.finish()?.into_vec()
         }
         Route::Animation => {
             let mut encoder = job.animation_frame_encoder()?;
-            encoder.push_frame(pixels()?, 20, None)?;
+            encoder.push_frame(pixels()?, FrameDuration::from_millis(20), None)?;
             encoder.finish(None)?.into_vec()
         }
     })
 }
 
-fn forbid() -> Option<EncodePolicy> {
-    Some(EncodePolicy::none().with_embed_icc(false))
+fn forbid_all_carriers() -> Option<EncodePolicy> {
+    Some(
+        EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+            IccRetention::Drop,
+            CicpEmission::Never,
+        ))),
+    )
+}
+
+fn forbid_icc_only() -> Option<EncodePolicy> {
+    Some(
+        EncodePolicy::none().with_color(ColorEmitPolicy::Custom(ColorEmitFields::new(
+            IccRetention::Drop,
+            CicpEmission::WhereValidCarrier,
+        ))),
+    )
 }
 
 /// iCCP and cICP (primaries, transfer, matrix, full range).
@@ -148,7 +164,7 @@ fn context_profiles() -> Vec<(&'static str, Vec<u8>)> {
     let truncated = p3[..100].to_vec();
     // The header's colour-space field alone does not make a profile.
     assert_eq!(
-        zenpixels::icc::profile_color_space(&truncated),
+        IccColorSpace::from_icc(&truncated),
         Some(IccColorSpace::Rgb)
     );
     vec![
@@ -172,10 +188,15 @@ fn forbidding_a_colour_context_profile_refuses() {
     for route in ROUTES {
         for (what, profile) in context_profiles() {
             let context = Some(icc_color(&profile));
-            let alone = encode(route, Metadata::none(), context.clone(), forbid());
+            let alone = encode(
+                route,
+                Metadata::none(),
+                context.clone(),
+                forbid_all_carriers(),
+            );
             assert!(alone.is_err(), "{route:?}, {what}: dropped the context");
             let repeated = Metadata::none().with_icc(profile.clone());
-            let both = encode(route, repeated, context, forbid());
+            let both = encode(route, repeated, context, forbid_all_carriers());
             assert!(
                 both.is_err(),
                 "{route:?}, {what}: dropped the context repeated as metadata"
@@ -184,7 +205,8 @@ fn forbidding_a_colour_context_profile_refuses() {
         // Complete RGB profiles reach the carrier decision: policy refusals.
         for profile in [DISPLAY_P3_V4.to_vec(), unidentified()] {
             let context = Some(icc_color(&profile));
-            let error = encode(route, Metadata::none(), context, forbid()).unwrap_err();
+            let error =
+                encode(route, Metadata::none(), context, forbid_all_carriers()).unwrap_err();
             assert_eq!(
                 error.error().category(),
                 ErrorCategory::Policy(PolicyKind::Encode),
@@ -198,7 +220,7 @@ fn forbidding_a_colour_context_profile_refuses() {
 fn a_context_cicp_carries_the_colour_when_the_profile_is_forbidden() {
     for route in ROUTES {
         let context = Some(ColorSpace::DISPLAY_P3_ALPHA);
-        let file = encode(route, Metadata::none(), context, forbid())
+        let file = encode(route, Metadata::none(), context, forbid_icc_only())
             .unwrap_or_else(|error| panic!("{route:?}: {error}"));
         assert_eq!(chunks(&file), (None, Some((12, 13, 0, true))), "{route:?}");
     }

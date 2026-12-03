@@ -26,7 +26,7 @@ impl DecodeRowSink for Effects {
     fn provide_next_buffer(
         &mut self,
         strip: RowStrip,
-        d: PixelFormat,
+        d: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         self.calls.set(self.calls.get() + 1);
         self.sink.provide_next_buffer(strip, d)
@@ -400,7 +400,7 @@ fn native_truncation_and_storage_rejection_release_retained_owners() {
         loop {
             native |= cause.downcast_ref::<zenpng::PngError>().is_some();
             storage |= cause
-                .downcast_ref::<zencodec::storage::StorageError>()
+                .downcast_ref::<zencodec::storage::BudgetError>()
                 .is_some();
             match cause.source() {
                 Some(next) => cause = next,

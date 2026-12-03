@@ -55,8 +55,9 @@ fn every_stop_poll_retains_a_one_shot_timeout() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use zencodec::ErrorCategory;
     use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-    use zencodec::{CategorizedError, ErrorCategory};
+    use zencodec::errors::CategorizedError;
     struct AtPoll {
         polls: Arc<AtomicUsize>,
         fail_at: usize,

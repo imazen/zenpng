@@ -165,7 +165,7 @@ fn reencode(
 ) -> Result<Vec<u8>, whereat::At<zenpng::PngError>> {
     let u = &enough::Unstoppable;
     let desc = pixels.format();
-    match (desc.layout.order, desc.layout.sample) {
+    match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 pixels,

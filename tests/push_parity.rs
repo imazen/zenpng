@@ -41,7 +41,7 @@ impl DecodeRowSink for Rows {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: PixelFormat,
+        descriptor: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         self.ship();
         let row = strip.width as usize * descriptor.layout().bytes_per_pixel();
@@ -53,7 +53,7 @@ impl DecodeRowSink for Rows {
             strip.width,
             strip.height,
             row,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .unwrap())
     }

@@ -97,7 +97,7 @@ fn encode(
     for (i, f) in fs.iter().enumerate() {
         a.push_frame(
             PixelView::new(f, W, H, stride, &desc).unwrap(),
-            40 + i as u32 * 10,
+            zencodec::animation::FrameDuration::from_millis(40 + i as u32 * 10),
             None,
         )
         .unwrap();

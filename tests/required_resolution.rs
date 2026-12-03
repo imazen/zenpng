@@ -1,9 +1,13 @@
 use std::borrow::Cow;
 use zencodec::{
-    CodecSet, ImageFormat, Resolution, ResolutionError, ResolutionUnit,
+    CodecSet, ImageFormat, Resolution, ResolutionUnit,
     animation::FrameDuration,
     decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig},
-    encode::{AnimationFrameEncoder, DynEncoderConfig, EncodeJob, Encoder, EncoderConfig},
+    encode::{
+        AnimationFrameEncoder, DynEncoderConfig, EncodeDeclaration, EncodeJob, Encoder,
+        EncoderConfig, RowEncoder,
+    },
+    errors::ResolutionError,
     operation::{Decision, EncodeOptions, Question},
 };
 use zenpixels::{PixelFormat, PixelView};
@@ -94,9 +98,8 @@ fn exact_density_survives_generic_erased_registered_and_row_paths() {
                 .job()
                 .try_with_resolution(expected)
                 .unwrap()
-                .encoder()
+                .row_encoder(&EncodeDeclaration::new(3, 2, PixelFormat::RGB8_SRGB))
                 .unwrap();
-            rows.begin(3, 2, PixelFormat::RGB8_SRGB).unwrap();
             for y in 0..2 {
                 rows.push_rows(
                     PixelView::new(
@@ -166,7 +169,7 @@ fn animation_canvas_keeps_the_same_required_density_and_frame_pixels() {
         }
         for _ in 0..2 {
             encoder
-                .push_frame_timed(pixels(), FrameDuration::new(1, 10).unwrap(), None)
+                .push_frame(pixels(), FrameDuration::new(1, 10).unwrap(), None)
                 .unwrap();
         }
         let output = encoder.finish(None).unwrap();

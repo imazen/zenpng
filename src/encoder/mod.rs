@@ -288,7 +288,7 @@ pub(crate) fn write_truecolor_png(
         // code computed an invalid value, not a caller-request fault.
         _ => {
             return Err(at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 alloc::format!("unsupported PNG color type: {color_type}")
             )));
         }
@@ -486,7 +486,7 @@ pub(crate) fn write_truecolor_png_with_stats(
         // code computed an invalid value, not a caller-request fault.
         _ => {
             return Err(at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 alloc::format!("unsupported PNG color type: {color_type}")
             )));
         }

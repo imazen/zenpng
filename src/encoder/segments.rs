@@ -109,7 +109,7 @@ pub(crate) fn segment(
         .zlib_decompress(&zlib, &mut filtered, zenflate::Unstoppable)
         .map_err(|e| {
             at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 alloc::format!("re-inflating our own IDAT failed: {e:?}")
             ))
         })?;
@@ -221,7 +221,7 @@ pub(crate) fn segment(
             }
             Some(Err(e)) => {
                 return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     alloc::format!("zenflate segment compression failed: {e}")
                 )));
             }

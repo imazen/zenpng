@@ -18,16 +18,16 @@ include = [
 ]
 
 [dependencies]
-# The zencodec 0.3 family: version edges, resolved by each root's own
+# The zencodec 0.2 family: version edges, resolved by each root's own
 # [patch.crates-io] (dependency patch tables do not propagate).
-zencodec-coroutine = { version = "0.2.0", optional = true }
-zenmeta = { version = "0.2.0", default-features = false, features = ["rewrite"], optional = true }
+zencodec-coroutine = { version = "0.1.0", optional = true }
+zenmeta = { version = "0.1.0", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 rgb = { version = "0.8.53", default-features = false, features = ["as-bytes"] }
 imgref = "1.12.3"
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
 enough = "0.4.5"
-zencodec = { version = ">=0.3.0, <0.5.0" }
+zencodec = { version = ">=0.2.0, <0.3.0" }
 zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false, features = ["icc", "imgref"] }
 # Balanced PNG emission has supplied PQ ICC companions even without `cms`.
 # In 0.5 the profile database is opt-in, so preserve that contract explicitly.
@@ -52,7 +52,7 @@ almost-enough = { version = "0.4.5", features = ["std"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std", "thread"] }
 
 [dev-dependencies]
-zencodec-io = { version = "0.2.0", features = ["std"] }
+zencodec-io = { version = "0.1.0", features = ["std"] }
 png = "0.18"
 # image-rs/image-png main, for benches/vs_png.rs (pinned commit; 2026-10-05).
 png_main = { package = "png", git = "https://github.com/image-rs/image-png", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
@@ -64,7 +64,7 @@ fdeflate = "0.3.7"
 zopfli = "0.8"
 lodepng = "3.12.2"
 # The root patch keeps the conformance harness and codec on one trait source.
-zencodec-testkit = ">=0.3.0, <0.5.0"
+zencodec-testkit = ">=0.2.0, <0.3.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 codec-corpus = "1.0.2"
@@ -86,7 +86,7 @@ opt-level = 2
 
 [features]
 controlled-decode = ["dep:zencodec-coroutine"]
-metadata-rewrite = ["dep:zenmeta"]
+metadata-rewrite = ["zenmeta/rewrite"]
 # Structural inspection and count-only DEFLATE scanning are opt-in.
 inventory = ["zenflate/scan"]
 default = ["quantize"]
@@ -194,15 +194,14 @@ harness = false
 [patch.crates-io]
 # One zencodec family revision for the zenpixels 0.5 interchange types.
 # These patches also resolve the unpublished I/O, coroutine and metadata crates.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "969ddd62f4defd2e80685e3c3cab8794c318f3be" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "969ddd62f4defd2e80685e3c3cab8794c318f3be" }
-zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "969ddd62f4defd2e80685e3c3cab8794c318f3be" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "969ddd62f4defd2e80685e3c3cab8794c318f3be" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "969ddd62f4defd2e80685e3c3cab8794c318f3be" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "2e5a1735f60dec2888ed07db29be936cdf9bf9db" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "2e5a1735f60dec2888ed07db29be936cdf9bf9db" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
+zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
+zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
+zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
+zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "2782cc6a2dbd4efaed95b6650f5f04a677be509e" }
 # Retain main's strip-compression API source.
 zenflate = { git = "https://github.com/imazen/zenflate", rev = "7270e38faca9cdbae793938fa229d40ac4fe4c39" }
 

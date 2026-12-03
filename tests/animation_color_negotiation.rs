@@ -39,7 +39,7 @@ fn exact_native_color_preference_never_converts_the_animation() {
             .unwrap();
         for _ in 0..3 {
             encoder
-                .push_frame_timed(
+                .push_frame(
                     input.as_view(),
                     FrameDuration::new(1001, 30000).unwrap(),
                     None,
@@ -76,7 +76,7 @@ fn unrecognized_cicp_does_not_claim_srgb() {
         .unwrap();
     for _ in 0..2 {
         encoder
-            .push_frame_timed(input.as_view(), FrameDuration::new(1, 100).unwrap(), None)
+            .push_frame(input.as_view(), FrameDuration::new(1, 100).unwrap(), None)
             .unwrap();
     }
     let mut bytes = encoder.finish(None).unwrap().into_vec();

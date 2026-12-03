@@ -141,7 +141,13 @@ fn animation() -> Vec<u8> {
         let data = noise((W * H * 4) as usize, seed);
         let frame =
             PixelView::new(&data, W, H, W as usize * 4, &zenpixels::formats::RGBA8_SRGB).unwrap();
-        encoder.push_frame(frame, 20, None).unwrap();
+        encoder
+            .push_frame(
+                frame,
+                zencodec::animation::FrameDuration::from_millis(20),
+                None,
+            )
+            .unwrap();
     }
     // Isolate the ICC gate from APNG's default sRGB cICP. A separate
     // precedence test exercises the genuine dual-carrier case.
@@ -261,7 +267,7 @@ impl DecodeRowSink for Counted {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        d: PixelFormat,
+        d: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         self.calls += 1;
         self.sink.provide_next_buffer(strip, d)

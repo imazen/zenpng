@@ -63,7 +63,7 @@ fn main() {
 
         let desc = decoded.pixels.format();
         let start = std::time::Instant::now();
-        let result = match (desc.layout.order, desc.layout.sample) {
+        let result = match (desc.layout().order(), desc.layout().sample()) {
             (ChannelOrder::Rgb, SampleType::U8) => {
                 let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                     &decoded.pixels,

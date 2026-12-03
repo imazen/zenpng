@@ -65,7 +65,12 @@ fn encode(
     for (i, f) in frames.iter().enumerate() {
         let s =
             PixelView::new(f, w, h, w as usize * desc.layout().bytes_per_pixel(), &desc).unwrap();
-        a.push_frame(s, 40 + i as u32 * 10, None).unwrap();
+        a.push_frame(
+            s,
+            zencodec::animation::FrameDuration::from_millis(40 + i as u32 * 10),
+            None,
+        )
+        .unwrap();
         seen.push(out.len() + a.pending_output().len());
         let mut chunk = Vec::new();
         a.take_output(&mut chunk);
@@ -151,7 +156,8 @@ fn the_declared_frame_count_binds() {
         for f in &fr[..2] {
             let s =
                 PixelView::new(f, w, h, w as usize * 4, &zenpixels::formats::RGBA8_SRGB).unwrap();
-            a.push_frame(s, 40, None).unwrap();
+            a.push_frame(s, zencodec::animation::FrameDuration::from_millis(40), None)
+                .unwrap();
         }
         let s = PixelView::new(
             &fr[2],
@@ -161,7 +167,11 @@ fn the_declared_frame_count_binds() {
             &zenpixels::formats::RGBA8_SRGB,
         )
         .unwrap();
-        assert!(a.push_frame(s, 40, None).is_err(), "a third of two frames");
+        assert!(
+            a.push_frame(s, zencodec::animation::FrameDuration::from_millis(40), None)
+                .is_err(),
+            "a third of two frames"
+        );
         let mut a = c.clone().job().animation_frame_encoder().unwrap();
         a.begin(w, h, RGBA8, Some(3)).unwrap();
         let s = PixelView::new(
@@ -172,7 +182,8 @@ fn the_declared_frame_count_binds() {
             &zenpixels::formats::RGBA8_SRGB,
         )
         .unwrap();
-        a.push_frame(s, 40, None).unwrap();
+        a.push_frame(s, zencodec::animation::FrameDuration::from_millis(40), None)
+            .unwrap();
         assert!(a.finish(None).is_err(), "one of three frames");
         let mut a = c.job().animation_frame_encoder().unwrap();
         a.begin(w, h, RGBA8, Some(3)).unwrap();

@@ -37,7 +37,7 @@ fn run_single(path: &Path) {
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
-    let (bpp_label, raw_bytes) = match (desc.layout.order, desc.layout.sample) {
+    let (bpp_label, raw_bytes) = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgb, SampleType::U8) => ("RGB8", w as usize * h as usize * 3),
         (ChannelOrder::Rgba, SampleType::U8) => ("RGBA8", w as usize * h as usize * 4),
         _ => panic!("unsupported pixel format: {:?}", desc),
@@ -83,7 +83,7 @@ fn run_single(path: &Path) {
             .with_chromaticities(decoded.info.chromaticities);
 
         let total_start = Instant::now();
-        let result = match (desc.layout.order, desc.layout.sample) {
+        let result = match (desc.layout().order(), desc.layout().sample()) {
             (ChannelOrder::Rgb, SampleType::U8) => {
                 let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                     &decoded.pixels,
@@ -221,7 +221,7 @@ fn run_corpus(dir: &Path) {
 
             let desc = decoded.pixels.format();
             let start = Instant::now();
-            let result = match (desc.layout.order, desc.layout.sample) {
+            let result = match (desc.layout().order(), desc.layout().sample()) {
                 (ChannelOrder::Rgb, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                         &decoded.pixels,

@@ -100,8 +100,8 @@ fn encode_gray_alpha(out: &PngDecodeOutput, effort: u32, single_thread: bool) ->
     let (w, h) = (out.info.width, out.info.height);
     let desc = out.pixels.format();
     assert!(
-        desc.layout.channels() == 2
-            && matches!(desc.layout.sample, SampleType::U8 | SampleType::U16),
+        desc.layout().channels() == 2
+            && matches!(desc.layout().sample(), SampleType::U8 | SampleType::U16),
         "unsupported decoded layout for re-encode: {w}x{h} {desc:?}"
     );
     let bytes = out
@@ -110,7 +110,7 @@ fn encode_gray_alpha(out: &PngDecodeOutput, effort: u32, single_thread: bool) ->
         .to_contiguous_bytes()
         .unwrap()
         .into_owned();
-    let stride = w as usize * desc.layout.bytes_per_pixel();
+    let stride = w as usize * desc.layout().bytes_per_pixel();
     let pixels = PixelView::new(&bytes, w, h, stride, desc)
         .unwrap_or_else(|e| panic!("gray+alpha pixel slice: {e}"));
     let mut cfg = PngEncoderConfig::new().with_compression(Compression::Effort(effort));
@@ -140,7 +140,7 @@ struct Samples {
 /// endianness, so a decoder that skipped or doubled the swap cannot match.
 fn zenpng_samples(out: &PngDecodeOutput) -> Samples {
     let desc = out.pixels.format();
-    let bits = match desc.layout.sample {
+    let bits = match desc.layout().sample() {
         SampleType::U8 => 8,
         SampleType::U16 => 16,
         other => panic!("PNG decode produced {other:?} samples"),
@@ -159,7 +159,7 @@ fn zenpng_samples(out: &PngDecodeOutput) -> Samples {
     Samples {
         width: out.info.width,
         height: out.info.height,
-        channels: desc.layout.channels(),
+        channels: desc.layout().channels(),
         bits,
         stream_order,
     }

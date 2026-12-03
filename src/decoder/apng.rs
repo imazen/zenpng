@@ -475,7 +475,7 @@ pub(crate) struct ApngCompositor {
     saved_region: Option<SavedRegion>,
     previous: Option<FrameControl>,
     is_16bit: bool,
-    alloc_pref: zencodec::AllocPreference,
+    alloc_pref: zencodec::resources::AllocPreference,
 }
 
 impl ApngCompositor {
@@ -645,7 +645,7 @@ fn save_region(
     canvas: &[u8],
     canvas_w: usize,
     is_16bit: bool,
-    alloc_pref: zencodec::AllocPreference,
+    alloc_pref: zencodec::resources::AllocPreference,
 ) -> crate::error::Result<SavedRegion> {
     let bpp = if is_16bit { 8 } else { 4 };
     let x = fctl.x_offset as usize;
@@ -733,7 +733,7 @@ fn composite_frame(
         SampleType::U16 => true,
         _ => {
             return Err(at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 "unexpected APNG sample type".into()
             )));
         }
@@ -745,7 +745,7 @@ fn composite_frame(
         ChannelOrder::Rgba => 4,
         _ => {
             return Err(at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 "unexpected APNG channel layout".into()
             )));
         }
@@ -755,7 +755,7 @@ fn composite_frame(
         Vec::new()
     } else {
         crate::alloc_util::vec_with_capacity(
-            zencodec::AllocPreference::Fallible,
+            zencodec::resources::AllocPreference::Fallible,
             true,
             width * bpp,
         )?

@@ -60,7 +60,7 @@ fn main() {
             .with_chromaticities(decoded.info.chromaticities);
 
         let start = Instant::now();
-        let encoded = match (desc.layout.order, desc.layout.sample) {
+        let encoded = match (desc.layout().order(), desc.layout().sample()) {
             (ChannelOrder::Rgb, SampleType::U8) => {
                 let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                     &decoded.pixels,
@@ -110,7 +110,7 @@ fn main() {
         .with_source_gamma(decoded.info.source_gamma)
         .with_srgb_intent(decoded.info.srgb_intent)
         .with_chromaticities(decoded.info.chromaticities);
-    let maniac_png = match (desc.layout.order, desc.layout.sample) {
+    let maniac_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,

@@ -43,7 +43,7 @@ pub(crate) enum Failed {
     Stopped(enough::StopReason),
 }
 
-impl zencodec::CategorizedError for Failed {
+impl zencodec::errors::CategorizedError for Failed {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenpng")
     }

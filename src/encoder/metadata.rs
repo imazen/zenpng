@@ -318,7 +318,7 @@ fn write_iccp_chunk(out: &mut Vec<u8>, icc_profile: &[u8]) -> crate::error::Resu
         .zlib_compress(icc_profile, &mut compressed, Unstoppable)
         .map_err(|e| {
             at!(PngError::Internal(
-                zencodec::InternalKind::Dependency,
+                zencodec::errors::InternalKind::Dependency,
                 alloc::format!("ICC compression failed: {e}")
             ))
         })?;

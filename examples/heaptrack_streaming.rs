@@ -40,7 +40,7 @@ struct Pixels {
 
 impl Pixels {
     fn bpp(&self) -> usize {
-        self.desc.layout.bytes_per_pixel()
+        self.desc.layout().bytes_per_pixel()
     }
     fn rows(&self, y: usize, n: usize) -> PixelView<'_> {
         let stride = self.w * self.bpp();
@@ -137,10 +137,14 @@ fn oneshot(px: &Pixels, e: u32, verbatim: bool) -> usize {
 }
 
 fn stream(px: &Pixels, e: u32, strip: usize, verbatim: bool) -> usize {
+    use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
     let mut enc = enc_config(e, verbatim)
         .job()
-        .with_canvas_size(px.w as u32, px.h as u32)
-        .encoder()
+        .row_encoder(&EncodeDeclaration::new(
+            px.w as u32,
+            px.h as u32,
+            px.desc.clone(),
+        ))
         .unwrap();
     let mut y = 0;
     while y < px.h {
@@ -165,16 +169,16 @@ impl DecodeRowSink for VecSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: PixelFormat,
+        descriptor: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
-        let stride = strip.width as usize * descriptor.layout.bytes_per_pixel();
+        let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
         Ok(PixelViewMut::new_with_format_cow(
             &mut self.0,
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .expect("sized"))
     }
@@ -195,7 +199,7 @@ fn main() {
                 let threads = usize::from(mode == "dec_whole");
                 let cfg = zenpng::PngDecodeConfig::default().with_max_threads(threads);
                 let d = zenpng::decode(file, &cfg, &Unstoppable).unwrap();
-                d.pixels.format().layout.bytes_per_pixel()
+                d.pixels.format().layout().bytes_per_pixel()
                     * d.info.width as usize
                     * d.info.height as usize
             }

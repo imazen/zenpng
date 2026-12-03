@@ -38,7 +38,7 @@ fn fractional_zero_and_long_delays_are_exact_on_wire_and_decode() {
         .unwrap();
     for (numerator, denominator) in durations {
         encoder
-            .push_frame_timed(
+            .push_frame(
                 pixels.as_view(),
                 FrameDuration::new(numerator, denominator).unwrap(),
                 None,
@@ -79,18 +79,20 @@ fn rejected_timing_and_dimensions_do_not_accept_frames() {
     ] {
         assert!(
             encoder
-                .push_frame_timed(pixels.as_view(), duration, None)
+                .push_frame_exact(pixels.as_view(), duration, None)
                 .is_err()
         );
     }
     let wrong = PixelBuf::from_bytes(vec![0; 4], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
     assert!(
         encoder
-            .push_frame_timed(wrong.as_view(), FrameDuration::from_millis(10), None)
+            .push_frame(wrong.as_view(), FrameDuration::from_millis(10), None)
             .is_err()
     );
     // Previously silently clipped to 65.535 seconds, though 70/1 fits APNG.
-    encoder.push_frame(pixels.as_view(), 70_000, None).unwrap();
+    encoder
+        .push_frame(pixels.as_view(), FrameDuration::from_millis(70_000), None)
+        .unwrap();
     let encoded = encoder.finish(None).unwrap();
     assert_eq!(wire_delays(encoded.data()), vec![(70, 1)]);
 }
@@ -127,8 +129,9 @@ fn animation_observes_job_and_call_cancellation_during_frame_copy_and_finish() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use zencodec::errors::CategorizedError;
     use zencodec::how_far::{SharedPulse, StopOnly};
-    use zencodec::{CategorizedError, ErrorCategory, Pulse};
+    use zencodec::{ErrorCategory, Pulse};
     struct Counter(Arc<AtomicUsize>, usize);
     impl Stop for Counter {
         fn check(&self) -> Result<(), StopReason> {
@@ -152,7 +155,7 @@ fn animation_observes_job_and_call_cancellation_during_frame_copy_and_finish() {
         let err = enc
             .push_frame(
                 pixels.as_view(),
-                10,
+                FrameDuration::from_millis(10),
                 (!job_token).then_some(&call as &dyn Pulse),
             )
             .unwrap_err();
@@ -171,7 +174,8 @@ fn animation_observes_job_and_call_cancellation_during_frame_copy_and_finish() {
         .with_pulse(SharedPulse::new(StopOnly::new(Counter(polls.clone(), 20))))
         .animation_frame_encoder()
         .unwrap();
-    enc.push_frame(pixels.as_view(), 10, None).unwrap();
+    enc.push_frame(pixels.as_view(), FrameDuration::from_millis(10), None)
+        .unwrap();
     polls.store(20, Ordering::Relaxed);
     assert_eq!(
         enc.finish(None).unwrap_err().category(),
@@ -194,7 +198,10 @@ fn limit_or_alpha_rejection_leaves_the_encoder_usable() {
         .animation_frame_encoder()
         .unwrap();
     let large = PixelBuf::from_bytes(vec![0; 52], 13, 1, PixelFormat::RGBA8_SRGB).unwrap();
-    assert!(enc.push_frame(large.as_view(), 10, None).is_err());
+    assert!(
+        enc.push_frame(large.as_view(), FrameDuration::from_millis(10), None)
+            .is_err()
+    );
     let premultiplied = PixelBuf::from_bytes(
         vec![0; 48],
         4,
@@ -204,9 +211,20 @@ fn limit_or_alpha_rejection_leaves_the_encoder_usable() {
             .unwrap(),
     )
     .unwrap();
-    assert!(enc.push_frame(premultiplied.as_view(), 10, None).is_err());
-    enc.push_frame(source.as_view(), 10, None).unwrap();
-    assert!(enc.push_frame(source.as_view(), 10, None).is_err());
+    assert!(
+        enc.push_frame(
+            premultiplied.as_view(),
+            FrameDuration::from_millis(10),
+            None
+        )
+        .is_err()
+    );
+    enc.push_frame(source.as_view(), FrameDuration::from_millis(10), None)
+        .unwrap();
+    assert!(
+        enc.push_frame(source.as_view(), FrameDuration::from_millis(10), None)
+            .is_err()
+    );
     assert_eq!(
         wire_delays(enc.finish(None).unwrap().data()),
         vec![(1, 100)]
@@ -246,7 +264,7 @@ fn sixteen_bit_animation_preserves_all_sample_bits_and_color_signaling() {
             .unwrap();
         for pixels in &frames {
             encoder
-                .push_frame_timed(
+                .push_frame(
                     pixels.as_view(),
                     FrameDuration::new(1001, 30000).unwrap(),
                     None,
@@ -319,15 +337,24 @@ fn animation_inherits_frame_icc_and_enforces_decode_job_limits() {
     let source = source.relabel_format(spec).unwrap();
     let mut encoder = PngEncoderConfig::new()
         .job()
-        .with_unfiltered_metadata(
-            zencodec::Metadata::none().filtered(&zencodec::MetadataPolicy::PreserveExact),
-        )
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &zencodec::Metadata::none(),
+            &zencodec::MetadataPolicy::PreserveExact,
+        ))
         .animation_frame_encoder()
         .unwrap();
-    encoder.push_frame(source.as_view(), 10, None).unwrap();
+    encoder
+        .push_frame(source.as_view(), FrameDuration::from_millis(10), None)
+        .unwrap();
     // A different source color context is not silently relabeled as the first.
-    assert!(encoder.push_frame(pixels().as_view(), 10, None).is_err());
-    encoder.push_frame(source.as_view(), 20, None).unwrap();
+    assert!(
+        encoder
+            .push_frame(pixels().as_view(), FrameDuration::from_millis(10), None)
+            .is_err()
+    );
+    encoder
+        .push_frame(source.as_view(), FrameDuration::from_millis(20), None)
+        .unwrap();
     let output = encoder.finish(None).unwrap();
     for limits in [
         ResourceLimits::none().with_max_frames(1),

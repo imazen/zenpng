@@ -674,10 +674,10 @@ fn encode_apng_from_palette(
 }
 
 /// Convert sRGB u8 to OKLab [L, a, b].
-fn srgb_u8_to_oklab(lut: &linear_srgb::lut::SrgbConverter, r: u8, g: u8, b: u8) -> [f32; 3] {
-    let lr = lut.srgb_u8_to_linear(r);
-    let lg = lut.srgb_u8_to_linear(g);
-    let lb = lut.srgb_u8_to_linear(b);
+fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
+    let lr = linear_srgb::default::srgb_u8_to_linear(r);
+    let lg = linear_srgb::default::srgb_u8_to_linear(g);
+    let lb = linear_srgb::default::srgb_u8_to_linear(b);
 
     let l = 0.412_221_46_f32.mul_add(lr, 0.536_332_55_f32.mul_add(lg, 0.051_445_995 * lb));
     let m = 0.211_903_5_f32.mul_add(lr, 0.713_695_2_f32.mul_add(lg, 0.074_399_3 * lb));
@@ -703,21 +703,19 @@ fn compute_mean_delta_e(original: &[Rgba<u8>], palette_rgba: &[[u8; 4]], indices
         return 0.0;
     }
 
-    let lut = linear_srgb::lut::SrgbConverter::new();
-
     // Precompute OKLab for all palette entries composited against black and white
     let palette_on_black: Vec<[f32; 3]> = palette_rgba
         .iter()
         .map(|e| {
             let (r, g, b) = composite_over_black(e[0], e[1], e[2], e[3]);
-            srgb_u8_to_oklab(&lut, r, g, b)
+            srgb_u8_to_oklab(r, g, b)
         })
         .collect();
     let palette_on_white: Vec<[f32; 3]> = palette_rgba
         .iter()
         .map(|e| {
             let (r, g, b) = composite_over_white(e[0], e[1], e[2], e[3]);
-            srgb_u8_to_oklab(&lut, r, g, b)
+            srgb_u8_to_oklab(r, g, b)
         })
         .collect();
 
@@ -727,12 +725,12 @@ fn compute_mean_delta_e(original: &[Rgba<u8>], palette_rgba: &[[u8; 4]], indices
         let idx = idx as usize;
 
         let (ob_r, ob_g, ob_b) = composite_over_black(pixel.r, pixel.g, pixel.b, pixel.a);
-        let orig_black = srgb_u8_to_oklab(&lut, ob_r, ob_g, ob_b);
+        let orig_black = srgb_u8_to_oklab(ob_r, ob_g, ob_b);
         let quant_black = &palette_on_black[idx];
         let de_black = oklab_delta_e(&orig_black, quant_black);
 
         let (ow_r, ow_g, ow_b) = composite_over_white(pixel.r, pixel.g, pixel.b, pixel.a);
-        let orig_white = srgb_u8_to_oklab(&lut, ow_r, ow_g, ow_b);
+        let orig_white = srgb_u8_to_oklab(ow_r, ow_g, ow_b);
         let quant_white = &palette_on_white[idx];
         let de_white = oklab_delta_e(&orig_white, quant_white);
 

@@ -8,7 +8,7 @@ pub type Result<T> = core::result::Result<T, At<PngError>>;
 /// Errors from PNG encode/decode operations.
 ///
 /// Each variant maps to exactly one coarse [`zencodec::ErrorCategory`] (see the
-/// [`zencodec::CategorizedError`] impl) so consumers can route
+/// [`zencodec::errors::CategorizedError`] impl) so consumers can route
 /// on the category — HTTP status, retry policy, logging — without matching this
 /// enum directly.
 #[derive(Debug, thiserror::Error)]
@@ -143,7 +143,7 @@ pub enum PngError {
     ///
     /// [`ErrorCategory::Policy`]: zencodec::ErrorCategory::Policy
     #[error("rejected by policy: {1}")]
-    PolicyRejected(zencodec::PolicyKind, alloc::string::String),
+    PolicyRejected(zencodec::errors::PolicyKind, alloc::string::String),
 
     /// Operation stopped by cooperative cancellation. Delegates its category
     /// to the wrapped [`enough::StopReason`] — always
@@ -155,22 +155,22 @@ pub enum PngError {
 
     /// An internal failure not attributable to the input or the request:
     /// either a broken invariant in zenpng's own logic
-    /// ([`InternalKind::Bug`](zencodec::InternalKind::Bug) — e.g. an
+    /// ([`InternalKind::Bug`](zencodec::errors::InternalKind::Bug) — e.g. an
     /// internally-derived color type our own encoder failed to handle), or an
     /// unclassified error surfaced from a sub-component
-    /// ([`InternalKind::Dependency`](zencodec::InternalKind::Dependency) — a
+    /// ([`InternalKind::Dependency`](zencodec::errors::InternalKind::Dependency) — a
     /// zenflate/zenzop compression call returning something other than
     /// cancellation). The call site already knows which. Maps to
     /// [`ErrorCategory::Internal`]`(kind)`.
     ///
     /// [`ErrorCategory::Internal`]: zencodec::ErrorCategory::Internal
     #[error("{0}: {1}")]
-    Internal(zencodec::InternalKind, alloc::string::String),
+    Internal(zencodec::errors::InternalKind, alloc::string::String),
 
     /// Quantization error (zenquant backend). Most of zenquant's own variants
     /// are themselves caller-request faults (bad dimensions, out-of-range
     /// config) or a cancellation; the rest are an unclassified
-    /// zenquant-internal failure. See the [`zencodec::CategorizedError`] impl below for
+    /// zenquant-internal failure. See the [`zencodec::errors::CategorizedError`] impl below for
     /// the full split — it is not a blanket [`ErrorCategory::Internal`].
     ///
     /// [`ErrorCategory::Internal`]: zencodec::ErrorCategory::Internal
@@ -202,15 +202,15 @@ impl From<zencodec::LimitExceeded> for PngError {
 // every `PngError` variant to exactly one coarse `ErrorCategory` so consumers
 // can route on the category without naming this enum. `zencodec` is a
 // non-optional dependency, so this impl is unconditional.
-impl zencodec::CategorizedError for PngError {
+impl zencodec::errors::CategorizedError for PngError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenpng")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
-        use zencodec::{
-            ErrorCategory as C, ImageError, InvalidKind, RequestError, ResourceError,
-            UnsupportedImageKind,
+        use zencodec::errors::{
+            CodecIoKind, ErrorCategory as C, ImageError, InternalKind, InvalidKind, RequestError,
+            ResourceError, UnsupportedImageKind,
         };
         match self {
             // Image-bytes-origin: corrupt / truncated / unrecognized / an
@@ -228,7 +228,7 @@ impl zencodec::CategorizedError for PngError {
             PngError::CmsRequired(_) => C::Request(RequestError::CmsRequired),
 
             // Output sink / I/O failures.
-            PngError::Io(_) => C::Io(zencodec::CodecIoKind::opaque()),
+            PngError::Io(_) => C::Io(CodecIoKind::opaque()),
 
             // Memory acquisition failure (alloc failed or address-space
             // overflow) — distinct from a configured `LimitExceeded` cap.
@@ -266,7 +266,7 @@ impl zencodec::CategorizedError for PngError {
                 // top-level PNG API caller did wrong: an unclassified
                 // sub-component failure, not a permanent home (see
                 // `InternalKind::Dependency`'s docs).
-                _ => C::Internal(zencodec::InternalKind::Dependency),
+                _ => C::Internal(InternalKind::Dependency),
             },
         }
     }
@@ -275,15 +275,15 @@ impl zencodec::CategorizedError for PngError {
 /// Categorize a [`crate::detect::ProbeError`]: structural pre-decode probe failures.
 ///
 /// `ProbeError` is caller-facing (returned by [`crate::detect::probe`]), so it
-/// carries its own [`zencodec::CategorizedError`] impl too.
-impl zencodec::CategorizedError for crate::detect::ProbeError {
+/// carries its own [`zencodec::errors::CategorizedError`] impl too.
+impl zencodec::errors::CategorizedError for crate::detect::ProbeError {
     fn codec_name(&self) -> Option<&'static str> {
         Some("zenpng")
     }
 
     fn category(&self) -> zencodec::ErrorCategory {
         use crate::detect::ProbeError;
-        use zencodec::{ImageError, UnsupportedImageKind};
+        use zencodec::errors::{ImageError, UnsupportedImageKind};
         match self {
             // Not enough bytes yet / structure cut short → need more input.
             ProbeError::TooShort | ProbeError::Truncated => ImageError::UnexpectedEof.into(),
@@ -297,8 +297,8 @@ impl zencodec::CategorizedError for crate::detect::ProbeError {
 /// [`CodecError`](zencodec::CodecError) envelope (Pattern B).
 ///
 /// `.start_at()` begins the location trace; [`CodecError::of`] then reads the
-/// [`category`](zencodec::CategorizedError::category) *and* the
-/// [`codec_name`](zencodec::CategorizedError::codec_name) from the value, keeping
+/// [`category`](zencodec::errors::CategorizedError::category) *and* the
+/// [`codec_name`](zencodec::errors::CategorizedError::codec_name) from the value, keeping
 /// the trace on the outside. With this, `?`/`.into()` on a bare `PngError`
 /// auto-wraps into the envelope the zencodec trait impls return.
 ///
@@ -319,9 +319,10 @@ impl From<PngError> for At<zencodec::CodecError> {
 mod tests {
     use super::*;
     use whereat::at;
-    use zencodec::{
-        CategorizedError, ErrorCategory as C, ImageError, InternalKind, InvalidKind,
-        LimitKind as L, PolicyKind, RequestError, ResourceError, UnsupportedImageKind,
+    use zencodec::ErrorCategory as C;
+    use zencodec::errors::{
+        CategorizedError, ImageError, InternalKind, InvalidKind, LimitKind as L, PolicyKind,
+        RequestError, ResourceError, UnsupportedImageKind,
     };
 
     #[test]
@@ -426,7 +427,7 @@ mod tests {
         );
         assert_eq!(
             PngError::Io("x".into()).category(),
-            C::Io(zencodec::CodecIoKind::opaque())
+            C::Io(zencodec::errors::CodecIoKind::opaque())
         );
         assert_eq!(
             PngError::OutOfMemory("x".into()).category(),

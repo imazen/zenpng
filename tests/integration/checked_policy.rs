@@ -51,14 +51,19 @@ fn checked_verbatim_preserves_authority_for_still_rows_and_animation() {
         let job = || {
             config(effort)
                 .job()
-                .with_unfiltered_metadata(metadata().filtered(&MetadataPolicy::PreserveExact))
+                .with_unfiltered_metadata(zenmeta::metadata::filter(
+                    &metadata(),
+                    &MetadataPolicy::PreserveExact,
+                ))
                 .try_with_policy(policy)
                 .unwrap()
         };
         let encoded = job().encoder().unwrap().encode(pixels()).unwrap();
         assert_carriers_and_pixels(encoded.data(), &expected);
-        let mut rows = job().with_canvas_size(3, 2).encoder().unwrap();
-        rows.begin(3, 2, desc.clone()).unwrap();
+        use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+        let mut rows = job()
+            .row_encoder(&EncodeDeclaration::new(3, 2, desc.clone()))
+            .unwrap();
         for row in [&row0, &row1] {
             rows.push_rows(PixelView::new(row, 3, 1, 16, &desc).unwrap())
                 .unwrap();
@@ -68,7 +73,13 @@ fn checked_verbatim_preserves_authority_for_still_rows_and_animation() {
             .with_canvas_size(3, 2)
             .animation_frame_encoder()
             .unwrap();
-        animation.push_frame(pixels(), 20, None).unwrap();
+        animation
+            .push_frame(
+                pixels(),
+                zencodec::animation::FrameDuration::from_millis(20),
+                None,
+            )
+            .unwrap();
         assert_carriers_and_pixels(animation.finish(None).unwrap().data(), &expected);
     }
 }
@@ -78,7 +89,10 @@ fn refused_checked_policy_does_not_replace_the_accepted_policy() {
     let policy = EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim);
     let mut job = config(1)
         .job()
-        .with_unfiltered_metadata(metadata().filtered(&MetadataPolicy::PreserveExact))
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &metadata(),
+            &MetadataPolicy::PreserveExact,
+        ))
         .try_with_policy(policy)
         .unwrap();
     for refused in [

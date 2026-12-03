@@ -14,7 +14,7 @@ impl DecodeRowSink for CollectSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: PixelFormat,
+        descriptor: &PixelFormat,
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
@@ -23,7 +23,7 @@ impl DecodeRowSink for CollectSink {
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .expect("sized"))
     }
@@ -250,7 +250,7 @@ fn push_respects_bounded_loans_and_preserves_color_metadata() {
         fn provide_next_buffer(
             &mut self,
             _strip: zencodec::decode::RowStrip,
-            _spec: PixelFormat,
+            _spec: &PixelFormat,
         ) -> Result<PixelViewMut<'_>, SinkError> {
             Err("the decoder omitted row metadata".into())
         }
@@ -259,7 +259,7 @@ fn push_respects_bounded_loans_and_preserves_color_metadata() {
             &mut self,
             batch: BatchMeta,
             size: zencodec::decode::StripDimensions,
-            spec: PixelFormat,
+            spec: &PixelFormat,
             metadata: &RowMetadata,
         ) -> Result<PixelViewMut<'_>, SinkError> {
             assert!(batch.is_final);

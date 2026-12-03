@@ -150,7 +150,10 @@ fn checked(pixels: PixelView<'_>) -> Result<Vec<u8>, String> {
 fn with_metadata(meta: Metadata, pixels: PixelView<'_>) -> Result<Vec<u8>, String> {
     PngEncoderConfig::new()
         .job()
-        .with_unfiltered_metadata(meta.filtered(&MetadataPolicy::PreserveExact))
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &meta,
+            &MetadataPolicy::PreserveExact,
+        ))
         .encoder()
         .and_then(|encoder| encoder.encode(pixels))
         .map(|output| output.into_vec())
@@ -213,8 +216,11 @@ fn row_encodes_write_the_same_colour_as_one_shot() {
             .unwrap()
             .encode(raster.slice(desc.clone()))
             .unwrap();
-        let mut rows = config.job().encoder().unwrap();
-        rows.begin(W, H, desc.clone()).unwrap();
+        use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+        let mut rows = config
+            .job()
+            .row_encoder(&EncodeDeclaration::new(W, H, desc.clone()))
+            .unwrap();
         let mut file = Vec::new();
         for y in (0..H).step_by(3) {
             rows.push_rows(

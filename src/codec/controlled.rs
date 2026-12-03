@@ -10,7 +10,7 @@ use zencodec::decode::{
     StreamingDecode, erase_controlled,
 };
 use zencodec::source::AccessPattern;
-use zencodec::storage::{StorageBudget, StorageError};
+use zencodec::storage::{BudgetError, StorageBudget};
 use zencodec_coroutine::{CoroutineDecoder, CoroutineError};
 
 #[derive(Debug)]
@@ -39,8 +39,8 @@ impl From<CoroutineError> for ControlledError {
         Self::Coroutine(error)
     }
 }
-impl From<StorageError> for ControlledError {
-    fn from(error: StorageError) -> Self {
+impl From<BudgetError> for ControlledError {
+    fn from(error: BudgetError) -> Self {
         Self::Coroutine(error.into())
     }
 }
@@ -82,7 +82,7 @@ pub(super) fn start(
             limits
                 .check_input_size(total)
                 .map_err(|e| at!(PngError::LimitExceeded(e)))?;
-            let len = usize::try_from(total).map_err(|_| StorageError::SizeOverflow)?;
+            let len = usize::try_from(total).map_err(|_| BudgetError::SizeOverflow)?;
             let mut input = source_storage.bytes(len)?;
             let header_len = len.min(33);
             ctx.read_exact_at(0, &mut input.as_mut_slice()[..header_len])
@@ -116,7 +116,7 @@ pub(super) fn start(
             let output_bytes = u64::from(output.width)
                 .checked_mul(u64::from(output.height))
                 .and_then(|n| n.checked_mul(output.native_format.layout().bytes_per_pixel() as u64))
-                .ok_or(StorageError::SizeOverflow)?;
+                .ok_or(BudgetError::SizeOverflow)?;
             limits
                 .check_output_size(output_bytes)
                 .map_err(|e| at!(PngError::LimitExceeded(e)))?;
@@ -277,7 +277,7 @@ fn inspect_color(
         reason.get_or_insert(Why::UnqualifiedOutput);
     }
     if !full.supplements.gain_map && !full.supplements.auxiliary {
-        full.gain_map = zencodec::GainMapPresence::Absent;
+        full.gain_map = zencodec::gainmap::GainMapPresence::Absent;
     }
     if icc && policy.is_some_and(|p| p.allow_icc == Some(false)) {
         reason.get_or_insert(Why::ForbiddenColorMetadata);

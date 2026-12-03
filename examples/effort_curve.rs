@@ -102,7 +102,7 @@ fn main() {
         }
 
         let desc = decoded.pixels.format();
-        let (color_type, bpp) = match (desc.layout.order, desc.layout.sample) {
+        let (color_type, bpp) = match (desc.layout().order(), desc.layout().sample()) {
             (ChannelOrder::Gray, SampleType::U8) => ("gray8", 1),
             (ChannelOrder::Rgb, SampleType::U8) => ("rgb8", 3),
             (ChannelOrder::Rgba, SampleType::U8) => ("rgba8", 4),
@@ -126,7 +126,7 @@ fn main() {
                 .with_chromaticities(decoded.info.chromaticities);
 
             let start = std::time::Instant::now();
-            let result = match (desc.layout.order, desc.layout.sample) {
+            let result = match (desc.layout().order(), desc.layout().sample()) {
                 (ChannelOrder::Rgb, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                         &decoded.pixels,

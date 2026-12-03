@@ -218,17 +218,18 @@ fn checked_carriers_survive_still_rows_pull_apng_and_erasure() {
     };
     let direct = job().encoder().unwrap().encode(pixels()).unwrap();
     assert_readback(direct.data(), &expected, &data);
-    let mut rows = job().with_canvas_size(1, 1).encoder().unwrap();
-    rows.begin(
-        1,
-        1,
-        PixelFormat::new(
-            zenpixels::SampleLayout::RGBA8,
-            zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+    let mut rows = job()
+        .row_encoder(&EncodeDeclaration::new(
+            1,
+            1,
+            PixelFormat::new(
+                zenpixels::SampleLayout::RGBA8,
+                zenpixels::ColorSpace::DISPLAY_P3_ALPHA,
+            )
+            .unwrap(),
+        ))
+        .unwrap();
     rows.push_rows(pixels()).unwrap();
     let result = rows.finish().unwrap();
     assert_readback(result.data(), &expected, &data);
@@ -256,22 +257,17 @@ fn checked_carriers_survive_still_rows_pull_apng_and_erasure() {
     );
     assert_eq!(completed.emitted, pulled.len() as u64);
     assert_readback(&pulled, &expected, &data);
-    let unsupported = job()
-        .with_canvas_size(1, 1)
-        .encoder()
-        .unwrap()
-        .encode_from(&mut |_, _| panic!("unsupported native pull must not call the source"))
-        .unwrap_err();
-    use zencodec::CodecErrorExt as _;
-    assert_eq!(
-        unsupported.unsupported_operation(),
-        Some(&zencodec::UnsupportedOperation::PullEncode)
-    );
     let mut animation = job()
         .with_canvas_size(1, 1)
         .animation_frame_encoder()
         .unwrap();
-    animation.push_frame(pixels(), 20, None).unwrap();
+    animation
+        .push_frame(
+            pixels(),
+            zencodec::animation::FrameDuration::from_millis(20),
+            None,
+        )
+        .unwrap();
     let result = animation.finish(None).unwrap();
     assert_readback(result.data(), &expected, &data);
     let codecs = zencodec::CodecSet::new().with_send_encoder(config());
@@ -308,7 +304,6 @@ fn representable_mastering_and_cicp_round_trip_and_quantized_values_refuse() {
 
 #[test]
 fn conflicting_legacy_setters_refuse_before_encoder_or_header() {
-    use zencodec::encode::EncodePolicy;
     let expected = Metadata::none().with_xmp(b"<checked/>".as_slice());
     let make = || {
         config()
@@ -319,13 +314,6 @@ fn conflicting_legacy_setters_refuse_before_encoder_or_header() {
     assert!(
         make()
             .with_unfiltered_metadata(Metadata::none())
-            .encoder()
-            .is_err()
-    );
-    assert!(
-        make()
-            .try_with_policy(EncodePolicy::none().with_embed_xmp(false))
-            .unwrap()
             .encoder()
             .is_err()
     );
@@ -382,20 +370,13 @@ fn ordinary_erased_job_owns_checked_metadata() {
 
 #[test]
 fn field_orientation_and_float_color_cannot_be_silently_rewritten() {
-    use zencodec::encode::EncodePolicy;
+    use zencodec::encode::EncodeDeclaration;
     let oriented = Metadata::none().with_orientation(zencodec::Orientation::Rotate90);
     let job = config()
         .job()
         .try_with_metadata_policy(oriented.clone(), MetadataPolicy::PreserveExact)
         .unwrap();
     assert_readback(&encode(job), &oriented, &[7, 19, 43, 255]);
-    let conflict = config()
-        .job()
-        .try_with_metadata_policy(oriented, MetadataPolicy::PreserveExact)
-        .unwrap()
-        .try_with_policy(EncodePolicy::none().with_embed_exif(false))
-        .unwrap();
-    assert!(conflict.encoder().is_err());
     let linear = zenpixels::Cicp::new(1, 8, 0, true);
     let job = config()
         .job()
@@ -408,9 +389,10 @@ fn field_orientation_and_float_color_cannot_be_silently_rewritten() {
     let bytes: &[u8] = bytemuck::cast_slice(&data);
     let pixels = PixelView::new(bytes, 1, 1, 12, &zenpixels::formats::RGBF32_LINEAR).unwrap();
     assert!(job.clone().encoder().unwrap().encode(pixels).is_err());
-    let mut rows = job.with_canvas_size(1, 1).encoder().unwrap();
-    assert!(rows.begin(1, 1, PixelFormat::RGBF32_LINEAR).is_err());
-    assert!(rows.pending_output().is_empty());
+    assert!(
+        job.row_encoder(&EncodeDeclaration::new(1, 1, PixelFormat::RGBF32_LINEAR))
+            .is_err()
+    );
 }
 
 #[test]
@@ -418,7 +400,7 @@ fn discarding_policy_cannot_leave_native_hdr_from_before_replacement() {
     let mut job = config()
         .with_content_light_level_raw(Some([123, 456]))
         .job();
-    let discard = MetadataPolicy::Custom(zencodec::MetadataFields::DISCARD_ALL);
+    let discard = MetadataPolicy::Custom(zencodec::advanced::MetadataFields::DISCARD_ALL);
     let err = job
         .try_set_metadata_policy(Metadata::none(), discard)
         .unwrap_err();
@@ -445,9 +427,21 @@ fn explicit_color_policy_cannot_substitute_retained_icc() {
     let output = job.clone().encoder().unwrap().encode(pixels).unwrap();
     assert_readback(output.data(), &meta, &data);
     let conflict = job
-        .try_with_policy(zencodec::encode::EncodePolicy::none().with_embed_icc(false))
+        .clone()
+        .try_with_policy(zencodec::encode::EncodePolicy::none().with_color(
+            zencodec::ColorEmitPolicy::Custom(zencodec::color::ColorEmitFields::new(
+                zencodec::IccRetention::Drop,
+                zencodec::color::CicpEmission::WhereValidCarrier,
+            )),
+        ))
         .unwrap();
     assert!(conflict.encoder().is_err());
+    let compact_conflict = job
+        .try_with_policy(
+            zencodec::encode::EncodePolicy::none().with_color(zencodec::ColorEmitPolicy::Compact),
+        )
+        .unwrap();
+    assert!(compact_conflict.encoder().is_err());
 }
 
 #[test]
@@ -494,7 +488,11 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
     .unwrap();
     assert!(
         rejected
-            .push_frame(PixelView::from_bytes(&data, 1, 1, &pq).unwrap(), 20, None)
+            .push_frame(
+                PixelView::from_bytes(&data, 1, 1, &pq).unwrap(),
+                zencodec::animation::FrameDuration::from_millis(20),
+                None,
+            )
             .is_err()
     );
     assert!(rejected.pending_output().is_empty());
@@ -511,7 +509,13 @@ fn streaming_animation_preserves_checked_record_and_refuses_conflicting_context_
             Some(1),
         )
         .unwrap();
-    animation.push_frame(make_pixels(), 20, None).unwrap();
+    animation
+        .push_frame(
+            make_pixels(),
+            zencodec::animation::FrameDuration::from_millis(20),
+            None,
+        )
+        .unwrap();
     let mut result = Vec::new();
     animation.take_output(&mut result);
     result.extend_from_slice(animation.finish(None).unwrap().data());

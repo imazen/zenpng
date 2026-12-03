@@ -473,7 +473,7 @@ impl PngProbe {
     }
 }
 
-impl zencodec::SourceEncodingDetails for PngProbe {
+impl zencodec::decode::SourceEncodingDetails for PngProbe {
     fn source_generic_quality(&self) -> Option<f32> {
         None
     }

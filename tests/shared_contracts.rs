@@ -79,11 +79,10 @@ fn rewrite_preserves_pixels_with_independent_png_reader() {
     let img = tk::TestImage::rgb8_gradient(16, 16);
     let bytes = E::new()
         .job()
-        .with_unfiltered_metadata(
-            Metadata::none()
-                .with_xmp(b"<private>SECRET</private>".as_slice())
-                .filtered(&MetadataPolicy::PreserveExact),
-        )
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &Metadata::none().with_xmp(b"<private>SECRET</private>".as_slice()),
+            &MetadataPolicy::PreserveExact,
+        ))
         .encode(img.as_slice())
         .unwrap();
     for (policy, keep) in [

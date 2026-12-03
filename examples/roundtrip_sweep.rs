@@ -90,8 +90,8 @@ fn main() {
 fn rgba16(px: &zenpixels::PixelBuf) -> Vec<u16> {
     use zenpixels::{ChannelOrder, SampleType};
     let desc = px.format();
-    let ch = desc.layout.order.channels();
-    let wide = match desc.layout.sample {
+    let ch = desc.layout().order().channels();
+    let wide = match desc.layout().sample() {
         SampleType::U8 => false,
         SampleType::U16 => true,
         t => panic!("channel type {t:?}"),
@@ -108,7 +108,7 @@ fn rgba16(px: &zenpixels::PixelBuf) -> Vec<u16> {
     };
     let mut out = Vec::with_capacity(v.len() / ch * 4);
     for p in v.chunks_exact(ch) {
-        let px = match desc.layout.order {
+        let px = match desc.layout().order() {
             ChannelOrder::Gray => [p[0], p[0], p[0], 65535],
             ChannelOrder::GrayAlpha => [p[0], p[0], p[0], p[1]],
             ChannelOrder::Rgb => [p[0], p[1], p[2], 65535],

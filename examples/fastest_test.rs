@@ -32,7 +32,7 @@ fn main() {
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
-    let bpp_label = match (desc.layout.order, desc.layout.sample) {
+    let bpp_label = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgb, SampleType::U8) => "RGB8",
         (ChannelOrder::Rgba, SampleType::U8) => "RGBA8",
         _ => panic!("unsupported pixel format: {:?}", desc),
@@ -44,7 +44,7 @@ fn main() {
         .unwrap()
         .into_owned();
     let pixel_bytes: &[u8] = &pixel_bytes_owned;
-    let bpp = desc.layout.bytes_per_pixel();
+    let bpp = desc.layout().bytes_per_pixel();
     let raw = w as usize * h as usize * bpp;
     println!(
         "Image: {} ({}x{}, {}, {:.2} MiB raw)\n",
@@ -107,7 +107,7 @@ fn main() {
         let config = zenpng::EncodeConfig::default().with_compression(*comp);
         let mut size = 0;
         let ms = bench_ms(1, 5, || {
-            let result = match (desc.layout.order, desc.layout.sample) {
+            let result = match (desc.layout().order(), desc.layout().sample()) {
                 (ChannelOrder::Rgba, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                         &decoded.pixels,
@@ -137,7 +137,7 @@ fn main() {
 
     // Re-encode at None for stored-block decode test
     let none_config = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::None);
-    let none_png = match (desc.layout.order, desc.layout.sample) {
+    let none_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgba, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                 &decoded.pixels,
@@ -194,7 +194,7 @@ fn main() {
 
     // Re-encode at Fast for a reasonably compressed test file
     let fast_config = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::Fast);
-    let test_png = match (desc.layout.order, desc.layout.sample) {
+    let test_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgba, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                 &decoded.pixels,

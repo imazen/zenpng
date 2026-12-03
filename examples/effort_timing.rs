@@ -28,7 +28,7 @@ fn main() {
     let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
 
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
-    let bpp = decoded.pixels.format().layout.bytes_per_pixel();
+    let bpp = decoded.pixels.format().layout().bytes_per_pixel();
     let pixel_bytes = decoded
         .pixels
         .as_view()
@@ -256,7 +256,7 @@ fn main() {
         let mut size = 0;
         let t = Instant::now();
         for _ in 0..iters {
-            let result = match (desc.layout.order, desc.layout.sample) {
+            let result = match (desc.layout().order(), desc.layout().sample()) {
                 (ChannelOrder::Rgb, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                         &decoded.pixels,

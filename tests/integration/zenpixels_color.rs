@@ -110,8 +110,11 @@ fn legacy_gamma_and_chromaticities_preserve_code_values_and_wire_units() {
             .unwrap()
             .encode(native.pixels.as_view())
             .unwrap();
-        let mut rows = cfg.job().with_canvas_size(1, 1).encoder().unwrap();
-        rows.begin(1, 1, spec.clone()).unwrap();
+        use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+        let mut rows = cfg
+            .job()
+            .row_encoder(&EncodeDeclaration::new(1, 1, spec.clone()))
+            .unwrap();
         rows.push_rows(native.pixels.as_view()).unwrap();
         let mut streamed = rows.pending_output().to_vec();
         let written = streamed.len();
@@ -222,7 +225,7 @@ fn grayscale_icc_keeps_gray_profile_and_samples() {
         panic!("the profile database must supply a gray PQ profile");
     };
     assert_eq!(
-        zenpixels::icc::profile_color_space(&profile),
+        zenpixels::IccColorSpace::from_icc(&profile),
         Some(zenpixels::IccColorSpace::Gray)
     );
     let mut iccp = b"Gray PQ\0\0".to_vec();
@@ -313,7 +316,7 @@ fn baking_hdr_orientation_preserves_color_and_raw_signaling() {
     assert_eq!(origin.cicp(), Some(Cicp::BT2100_PQ_RGB));
     let hdr = pixels.hdr();
     assert!(hdr.content_light_level.is_some() && hdr.mastering.is_some());
-    let facts = pixels.facts();
+    let facts = pixels.attached_claims();
     assert!(facts.depth.is_some());
 
     let oriented =
@@ -322,7 +325,7 @@ fn baking_hdr_orientation_preserves_color_and_raw_signaling() {
     assert_eq!(oriented.format(), &spec);
     assert_eq!(oriented.origin(), &origin);
     assert_eq!(oriented.hdr(), hdr);
-    assert_eq!(oriented.facts(), facts);
+    assert_eq!(oriented.attached_claims(), facts);
     let row_words = |row: &[u8]| {
         row.as_chunks::<2>()
             .0

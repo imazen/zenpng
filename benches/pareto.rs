@@ -416,16 +416,16 @@ impl zencodec::decode::DecodeRowSink for VecSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: zenpixels::PixelFormat,
+        descriptor: &zenpixels::PixelFormat,
     ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
-        let stride = strip.width as usize * descriptor.layout.bytes_per_pixel();
+        let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
         Ok(zenpixels::PixelViewMut::new_with_format_cow(
             &mut self.0,
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .expect("sized"))
     }
@@ -668,11 +668,15 @@ fn zencodec_whole(img: Img, e: u32, verbatim: bool, parallel: bool) -> Vec<u8> {
 }
 
 fn zencodec_push(img: Img, e: u32, strip: usize, verbatim: bool, parallel: bool) -> Vec<u8> {
-    use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
+    use zencodec::encode::{EncodeDeclaration, EncodeJob, EncoderConfig, RowEncoder};
+    let fmt = if img.alpha {
+        zenpixels::PixelFormat::RGBA8_SRGB
+    } else {
+        zenpixels::PixelFormat::RGB8_SRGB
+    };
     let mut enc = zencodec_cfg(e, verbatim, parallel)
         .job()
-        .with_canvas_size(img.w as u32, img.h as u32)
-        .encoder()
+        .row_encoder(&EncodeDeclaration::new(img.w as u32, img.h as u32, fmt))
         .unwrap();
     let mut y = 0;
     while y < img.h {

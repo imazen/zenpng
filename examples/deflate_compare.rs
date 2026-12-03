@@ -65,7 +65,7 @@ fn main() {
 
         // Get raw pixel bytes
         let desc = decoded.pixels.format();
-        let bpp = desc.layout.bytes_per_pixel();
+        let bpp = desc.layout().bytes_per_pixel();
         if bpp != 3 && bpp != 4 {
             eprintln!("  SKIP: unsupported pixel format");
             continue;

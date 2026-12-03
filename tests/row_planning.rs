@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use zencodec::encode::{
     BoxedError, EncodeDeclaration, EncodeJob as _, EncodePlan, Encoder as _, EncoderConfig as _,
-    InputRequirement, OutputPhase, OutputTiming,
+    InputRequirement, OutputPhase, OutputTiming, RowEncoder as _,
 };
 use zencodec::output_patch::OutputAccess;
 use zencodec::{ResourceLimits, ThreadingPolicy};
 use zenpixels::{AlphaMode, ColorSpace, PixelFormat, PixelView};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
-use zenpng::{Compression, PngEncodeJob, PngEncoder, PngEncoderConfig};
+use zenpng::{Compression, PngEncodeJob, PngEncoderConfig, PngRowEncoder};
 
 fn icc_color() -> ColorSpace {
     ColorSpace::Icc {
@@ -62,19 +62,19 @@ fn plan_rows(
         .map(|plan| row_timing(plan, &declaration))
 }
 
-/// `Encoder::begin_declared`, as its output timing.
-fn begin_declared(
-    encoder: &mut PngEncoder,
+/// `EncodeJob::row_encoder`, returning the started encoder and its output timing.
+fn start_declared(
+    job: PngEncodeJob,
     width: u32,
     height: u32,
     descriptor: PixelFormat,
     context: Option<&ColorSpace>,
     access: OutputAccess,
-) -> Result<OutputTiming, zencodec::At<zencodec::CodecError>> {
+) -> Result<(PngRowEncoder, OutputTiming), zencodec::At<zencodec::CodecError>> {
     let declaration = declaration(width, height, descriptor, context, access);
-    encoder
-        .begin_declared(&declaration)
-        .map(|plan| row_timing(plan, &declaration))
+    let encoder = job.row_encoder(&declaration)?;
+    let timing = row_timing(encoder.plan().clone(), &declaration);
+    Ok((encoder, timing))
 }
 
 const EFFORTS: [u32; 9] = [0, 1, 2, 5, 7, 13, 16, 19, 22];
@@ -134,14 +134,15 @@ fn effective_plan_matches_native_startup() {
                                 context.as_ref(),
                                 access,
                             );
-                            let actual = begin_declared(
-                                &mut job.encoder().unwrap(),
+                            let actual = start_declared(
+                                job,
                                 width,
                                 height,
                                 descriptor.clone(),
                                 context.as_ref(),
                                 access,
-                            );
+                            )
+                            .map(|(_, timing)| timing);
                             match (planned, actual) {
                                 (Ok(planned), Ok(actual)) => {
                                     assert_eq!(
@@ -215,10 +216,13 @@ fn planning_is_repeatable_and_leaves_the_job_unchanged() {
         assert_eq!(first, plan());
         let timing = job
             .clone()
-            .encoder()
+            .row_encoder(
+                &EncodeDeclaration::new(640, 900, PixelFormat::RGB8_SRGB)
+                    .with_access(OutputAccess::SeekBack),
+            )
             .unwrap()
-            .begin_output(640, 900, PixelFormat::RGB8_SRGB, OutputAccess::SeekBack)
-            .unwrap();
+            .plan()
+            .timing;
         assert_eq!(timing, first, "effort {effort}");
         let actual = job.encoder().unwrap().encode(pixels()).unwrap();
         assert_eq!(actual.data(), expected.data(), "effort {effort}");
@@ -249,9 +253,8 @@ fn declared_colour_reaches_the_header_and_rows_match_one_shot_colour() {
         )
         .unwrap();
         let one_shot = job.clone().encoder().unwrap().encode(pixels()).unwrap();
-        let mut rows = job.encoder().unwrap();
-        let timing = begin_declared(
-            &mut rows,
+        let (mut rows, timing) = start_declared(
+            job,
             640,
             900,
             p3.clone(),
@@ -338,8 +341,7 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
         let declaration = EncodeDeclaration::new(w, h, p3.clone())
             .with_color(icc.clone())
             .unwrap();
-        let mut direct = config.clone().job().encoder().unwrap();
-        direct.begin_declared(&declaration).unwrap();
+        let mut direct = config.clone().job().row_encoder(&declaration).unwrap();
         let mut expected = Vec::new();
         for y in (0..h).step_by(37) {
             direct
@@ -420,10 +422,10 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
                 (Ok(typed), Ok(erased)) => {
                     assert_eq!(typed, erased, "effort {effort}");
                     let started = erased_job
-                        .into_encoder()
+                        .into_row_encoder(&declaration)
                         .unwrap()
-                        .begin_declared(&declaration)
-                        .unwrap();
+                        .plan()
+                        .clone();
                     typed.validate_started(&started).unwrap();
                     planned += 1;
                 }
@@ -435,8 +437,8 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
                         .downcast_ref::<zencodec::At<zencodec::CodecError>>()
                         .expect("erased planning keeps the native error");
                     assert_eq!(
-                        zencodec::CategorizedError::category(typed),
-                        zencodec::CategorizedError::category(erased)
+                        zencodec::errors::CategorizedError::category(typed),
+                        zencodec::errors::CategorizedError::category(erased)
                     );
                     refused += 1;
                 }
@@ -447,7 +449,7 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
     assert_eq!((planned, refused), (EFFORTS.len(), EFFORTS.len()));
 }
 
-/// A refused declaration leaves the encoder as it was. The limit refusal
+/// A refused declaration leaves the reusable job unchanged. The limit refusal
 /// comes after the Display P3 colour was bound, so a later declaration must
 /// see neither that colour nor the refused canvas.
 #[test]
@@ -455,14 +457,17 @@ fn a_refused_declaration_leaves_the_encoder_unchanged() {
     let (data, stride) = strided_rgb(8, 8);
     let p3 = PixelFormat::RGB8_DISPLAY_P3;
     for effort in [0, 1, 7] {
-        let mut enc = PngEncoderConfig::new()
+        let job = PngEncoderConfig::new()
             .with_compression(Compression::Effort(effort))
             .job()
-            .with_limits(ResourceLimits::none().with_max_pixels(100))
-            .encoder()
+            .with_limits(ResourceLimits::none().with_max_pixels(100));
+        assert!(plan_rows(&job, 64, 32, p3.clone(), None, OutputAccess::Forward).is_err());
+        assert!(
+            start_declared(job.clone(), 64, 32, p3.clone(), None, OutputAccess::Forward).is_err()
+        );
+        let mut enc = job
+            .row_encoder(&EncodeDeclaration::new(8, 8, PixelFormat::RGB8_SRGB))
             .unwrap();
-        assert!(begin_declared(&mut enc, 64, 32, p3.clone(), None, OutputAccess::Forward).is_err());
-        enc.begin(8, 8, PixelFormat::RGB8_SRGB).unwrap();
         enc.push_rows(PixelView::new(&data, 8, 8, stride, &zenpixels::formats::RGB8_SRGB).unwrap())
             .unwrap();
         let mut file = Vec::new();
@@ -505,7 +510,7 @@ fn cancelled_planning_refuses_with_its_reason() {
         .downcast_ref::<zencodec::At<zencodec::CodecError>>()
         .expect("the job's own error, boxed");
     assert_eq!(
-        zencodec::CategorizedError::category(error),
+        zencodec::errors::CategorizedError::category(error),
         zencodec::ErrorCategory::Stopped(zencodec::enough::StopReason::TimedOut)
     );
 }

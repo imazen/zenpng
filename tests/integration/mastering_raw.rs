@@ -129,25 +129,21 @@ fn raw_mastering_still_animation_and_row_routes() {
             .with_downcast(DowncastFlags::none())
             .with_cicp(Some(cicp))
             .with_mastering_display_raw(Some(raw));
-        let mut encoder = cfg.job().with_canvas_size(2, 2).encoder().unwrap();
+        use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
+        let row_fmt = PixelFormat::new(
+            zenpixels::SampleLayout::RGBA8,
+            zenpixels::Cicp::BT2100_PQ_RGB
+                .to_color_space(zenpixels::AlphaMode::Straight)
+                .unwrap(),
+        )
+        .unwrap();
+        let mut encoder = cfg
+            .job()
+            .row_encoder(&EncodeDeclaration::new(2, 2, row_fmt.clone()))
+            .unwrap();
         for row in rgba.as_chunks::<8>().0 {
             encoder
-                .push_rows(
-                    PixelView::new(
-                        row,
-                        2,
-                        1,
-                        8,
-                        &PixelFormat::new(
-                            zenpixels::SampleLayout::RGBA8,
-                            zenpixels::Cicp::BT2100_PQ_RGB
-                                .to_color_space(zenpixels::AlphaMode::Straight)
-                                .unwrap(),
-                        )
-                        .unwrap(),
-                    )
-                    .unwrap(),
-                )
+                .push_rows(PixelView::new(row, 2, 1, 8, &row_fmt).unwrap())
                 .unwrap();
         }
         verify(

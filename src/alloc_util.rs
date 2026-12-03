@@ -15,7 +15,7 @@
 //! signatures therefore take the caller's preference *and* the site default, and
 //! resolve them together.
 //!
-//! [`AllocPreference`]: zencodec::AllocPreference
+//! [`AllocPreference`]: zencodec::resources::AllocPreference
 
 use alloc::vec::Vec;
 use whereat::{At, at};
@@ -93,29 +93,29 @@ pub(crate) fn decode_buffer_capacity(stride: usize, rows: u32) -> Result<usize, 
     Ok(stream_capacity(stride)?.max(MIN_DECODE_BUFFER.min(whole.saturating_add(1024))))
 }
 
-/// Resolve the 3-mode [`AllocPreference`](zencodec::AllocPreference) against
+/// Resolve the 3-mode [`AllocPreference`](zencodec::resources::AllocPreference) against
 /// THIS site's default fallibility.
 ///
-/// * [`Fallible`](zencodec::AllocPreference::Fallible) → always `true`.
-/// * [`Infallible`](zencodec::AllocPreference::Infallible) → always `false`.
-/// * [`CodecDefault`](zencodec::AllocPreference::CodecDefault) (and any future
+/// * [`Fallible`](zencodec::resources::AllocPreference::Fallible) → always `true`.
+/// * [`Infallible`](zencodec::resources::AllocPreference::Infallible) → always `false`.
+/// * [`CodecDefault`](zencodec::resources::AllocPreference::CodecDefault) (and any future
 ///   `#[non_exhaustive]` variant) → the site default, unchanged.
 #[inline]
 #[must_use]
 pub(crate) fn resolve_fallible(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
 ) -> bool {
     match pref {
-        zencodec::AllocPreference::Fallible => true,
-        zencodec::AllocPreference::Infallible => false,
+        zencodec::resources::AllocPreference::Fallible => true,
+        zencodec::resources::AllocPreference::Infallible => false,
         _ => site_default_fallible,
     }
 }
 
 /// Allocate `n` zeroed bytes, honoring the per-site fallibility.
 ///
-/// `pref` is the caller's [`AllocPreference`](zencodec::AllocPreference);
+/// `pref` is the caller's [`AllocPreference`](zencodec::resources::AllocPreference);
 /// `site_default_fallible` is this site's default when `pref` is `CodecDefault`.
 ///
 /// Both modes request allocator-zeroed storage. Fallible sites return
@@ -123,7 +123,7 @@ pub(crate) fn resolve_fallible(
 /// or panic on capacity overflow. Existing parallel-decode measurements of the
 /// previous reserve/fill path are recorded in `docs/IDOT_PARALLEL_PNG.md`.
 pub(crate) fn alloc_zeroed(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     n: usize,
 ) -> Result<Vec<u8>, At<PngError>> {
@@ -141,7 +141,7 @@ pub(crate) fn alloc_zeroed(
 /// [`alloc_zeroed`] for any zeroable element type (e.g. `u16` sample
 /// buffers, which then cast to 16-bit pixel types without copying).
 pub(crate) fn alloc_zeroed_typed<T: bytemuck::Zeroable>(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     n: usize,
 ) -> Result<Vec<T>, At<PngError>> {
@@ -159,7 +159,7 @@ pub(crate) fn alloc_zeroed_typed<T: bytemuck::Zeroable>(
 /// Allocate an empty `Vec<u8>` with reserved capacity for `cap` bytes, honoring
 /// the per-site fallibility (for the `Vec::with_capacity` + extend sites).
 ///
-/// `pref` is the caller's [`AllocPreference`](zencodec::AllocPreference);
+/// `pref` is the caller's [`AllocPreference`](zencodec::resources::AllocPreference);
 /// `site_default_fallible` is this site's default when `pref` is `CodecDefault`.
 ///
 /// * fallible → `try_reserve_exact`, returning [`PngError::LimitExceeded`] on
@@ -168,7 +168,7 @@ pub(crate) fn alloc_zeroed_typed<T: bytemuck::Zeroable>(
 ///
 /// The returned `Vec` is empty (length 0); the caller fills it.
 pub(crate) fn vec_with_capacity(
-    pref: zencodec::AllocPreference,
+    pref: zencodec::resources::AllocPreference,
     site_default_fallible: bool,
     cap: usize,
 ) -> Result<Vec<u8>, At<PngError>> {
@@ -188,7 +188,7 @@ pub(crate) fn vec_with_capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zencodec::AllocPreference;
+    use zencodec::resources::AllocPreference;
 
     // `CodecDefault` keeps each site's own default fallibility.
 

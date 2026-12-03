@@ -61,7 +61,7 @@ fn main() {
         } else {
             let d = zenpng::decode(data, &config, &Unstoppable).unwrap();
             std::hint::black_box(&d);
-            d.pixels.format().layout.bytes_per_pixel()
+            d.pixels.format().layout().bytes_per_pixel()
                 * d.info.width as usize
                 * d.info.height as usize
         }
@@ -94,16 +94,16 @@ impl zencodec::decode::DecodeRowSink for VecSink {
     fn provide_next_buffer(
         &mut self,
         strip: zencodec::decode::RowStrip,
-        descriptor: zenpixels::PixelFormat,
+        descriptor: &zenpixels::PixelFormat,
     ) -> Result<zenpixels::PixelViewMut<'_>, zencodec::decode::SinkError> {
-        let stride = strip.width as usize * descriptor.layout.bytes_per_pixel();
+        let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
         Ok(zenpixels::PixelViewMut::new_with_format_cow(
             &mut self.0,
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            zenpixels::FormatCow::from_owned(descriptor.clone()),
         )
         .expect("sized"))
     }

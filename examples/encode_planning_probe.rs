@@ -8,7 +8,7 @@
 //! started timings and the process thread count (heaptrack adds one thread).
 use std::hint::black_box;
 
-use zencodec::encode::{EncodeDeclaration, EncodeJob as _, Encoder as _, EncoderConfig as _};
+use zencodec::encode::{EncodeDeclaration, EncodeJob as _, EncoderConfig as _};
 use zencodec::output_patch::OutputAccess;
 use zencodec::{ResourceLimits, ThreadingPolicy};
 use zenpixels::{ColorSpace, PixelFormat, Primaries};
@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             return Err("expected stored, prefiltered, strips, strips-parallel or buffered".into());
         }
     };
-    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3);
+    let p3 = PixelFormat::RGB8_SRGB.with_primaries(Primaries::DisplayP3)?;
     let (descriptor, context) = match colour.as_str() {
         "srgb" => (PixelFormat::RGB8_SRGB, None),
         "p3-icc" => (
@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let declaration =
         EncodeDeclaration::new(WIDTH, HEIGHT, descriptor).with_access(OutputAccess::Forward);
     let declaration = match &context {
-        Some(context) => declaration.with_color(context.clone()),
+        Some(context) => declaration.with_color(context.clone())?,
         None => declaration,
     };
     let limits = ResourceLimits::none().with_threading(threading);
@@ -96,10 +96,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         "begin" => {
+            use zencodec::encode::RowEncoder as _;
             encoders.reserve_exact(count);
             for (job, timing) in jobs.drain(..).zip(&mut timings) {
-                let mut encoder = job.encoder()?;
-                *timing = Some(encoder.begin_declared(&declaration)?.timing);
+                let encoder = job.row_encoder(&declaration)?;
+                *timing = Some(encoder.plan().timing);
                 encoders.push(encoder);
             }
         }

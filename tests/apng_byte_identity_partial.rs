@@ -208,7 +208,7 @@ fn encode(cfg: &PngEncoderConfig, a: &Anim, desc: PixelFormat, begin: bool) -> V
     for (i, f) in fs.iter().enumerate() {
         enc.push_frame(
             PixelView::new(f, a.w, a.h, stride, &desc).unwrap(),
-            50 + i as u32,
+            zencodec::animation::FrameDuration::from_millis(50 + i as u32),
             None,
         )
         .unwrap();

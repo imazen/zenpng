@@ -86,23 +86,22 @@ fn a_linear_cicp_on_f32_input_is_written_as_srgb() {
         .unwrap();
     let via_metadata = PngEncoderConfig::new()
         .job()
-        .with_unfiltered_metadata(
-            zencodec::Metadata::none()
-                .with_cicp(p3_linear)
-                .filtered(&zencodec::MetadataPolicy::PreserveExact),
-        )
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &zencodec::Metadata::none().with_cicp(p3_linear),
+            &zencodec::MetadataPolicy::PreserveExact,
+        ))
         .encoder()
         .unwrap()
         .encode(slice())
         .unwrap();
+    use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
     let mut streaming = PngEncoderConfig::new()
         .job()
-        .with_unfiltered_metadata(
-            zencodec::Metadata::none()
-                .with_cicp(p3_linear)
-                .filtered(&zencodec::MetadataPolicy::PreserveExact),
-        )
-        .encoder()
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &zencodec::Metadata::none().with_cicp(p3_linear),
+            &zencodec::MetadataPolicy::PreserveExact,
+        ))
+        .row_encoder(&EncodeDeclaration::new(w, h, slice().format().clone()))
         .unwrap();
     streaming.push_rows(slice()).unwrap();
     let streamed = streaming.finish().unwrap();
@@ -155,11 +154,10 @@ fn grey_pixels_with_an_rgb_icc_stay_rgb() {
 
     let with_icc = PngEncoderConfig::new()
         .job()
-        .with_unfiltered_metadata(
-            zencodec::Metadata::none()
-                .with_icc(icc)
-                .filtered(&zencodec::MetadataPolicy::PreserveExact),
-        )
+        .with_unfiltered_metadata(zenmeta::metadata::filter(
+            &zencodec::Metadata::none().with_icc(icc),
+            &zencodec::MetadataPolicy::PreserveExact,
+        ))
         .encoder()
         .unwrap()
         .encode(
@@ -234,7 +232,7 @@ fn translucent_hdr_keeps_alpha_through_negotiation() {
         let selected =
             zenpixels_convert::Negotiate::select(&descriptor, supported, &policy).unwrap();
         assert_eq!(selected.format(), &descriptor, "{cicp:?}: negotiated away");
-        let slice = PixelView::new(bytes, w, h, stride, &selected.format()).unwrap();
+        let slice = PixelView::new(bytes, w, h, stride, selected.format()).unwrap();
 
         let out = PngEncoderConfig::new()
             .with_compression(Compression::Fast)

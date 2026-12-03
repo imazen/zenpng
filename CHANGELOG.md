@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zenpng/latest?style=flat-square)](https://github.com/imazen/zenpng/releases)
+
 All notable changes to zenpng are documented here.
 
 ## [Unreleased]
@@ -10,7 +12,7 @@ All notable changes to zenpng are documented here.
 
 - Byte and typed zero-only allocations share one allocator-zeroed success path, preserving existing allocation errors and infallible overflow behavior.
 
-- Admit checked PNG metadata retention through the zencodec job, carrying accepted fields through still, row and animation encodes and refusing unsupported or conflicting carriers (`59c377f3`). Qualification and remaining gaps: `docs/checked-metadata-admission.md`.
+- Admit checked PNG metadata retention through the zencodec job, carrying accepted fields through still, row and animation encodes and refusing unsupported or conflicting carriers (`a74d40ca`). Qualification and remaining gaps: `docs/checked-metadata-admission.md`.
 
 - Follow the shared optional Pulse contract in metadata services and controlled/row-driver callers. `None` adds no call control; job cancellation and admission remain active. Pair all root/fuzz core patches at `feb09f9f` with pixels `283655c5`. Qualification is recorded in the controlled-decoding guide.
 
@@ -132,7 +134,7 @@ All notable changes to zenpng are documented here.
 
 ### Dependency compatibility
 
-- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions. Formatting, strict library lint and library tests pass (`b552c155`).
+- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions. Formatting, strict library lint and library tests pass (`118502ba`).
 
 ### Dependency integration
 
@@ -146,7 +148,7 @@ All notable changes to zenpng are documented here.
 
 - ARM64 Sub and Paeth unfiltering skip SIMD dispatch for one-pixel RGBA rows;
   the M4 Pro tier audit found lower one-pixel latency with unchanged wider-row
-  timing (`8c920d8c`).
+  timing (`e0141b70`).
 - zenpixels/zenpixels-convert pinned to main 1d3ddd21 (converged 0.2.17), from 789d69db on the unmerged PR #76 branch. HDR metadata types come from `zenpixels::hdr` instead of the root aliases 0.2.17 deprecates (same types; `with_content_light_level`'s signature is unchanged). `cicp_only_display_p3_synthesizes_icc` checks that the embedded profile describes Display P3 with the sRGB curve instead of pinning the curated `DISPLAY_P3_V4` bytes, which 0.2.17 replaces with the exact cicp-tagged profile (zenpixels#86/#87).
 
 ### Added
@@ -219,18 +221,18 @@ All notable changes to zenpng are documented here.
 - Grey-valued RGB pixels written with an RGB ICC profile were reduced to a greyscale PNG that still carried the RGB iCCP, which the PNG spec forbids and readers reject or ignore. The grey reductions are now off when an RGB profile will be written. Test: `grey_pixels_with_an_rgb_icc_stay_rgb`.
 - f32 input is stored as 8-bit sRGB, but a caller's cICP calling it linear (transfer 8) was written unchanged, so readers decoded the sRGB samples as linear. The transfer now moves to sRGB (13), primaries kept, on the one-shot and streaming paths. Test: `a_linear_cicp_on_f32_input_is_written_as_srgb`.
 
-- APNG output changed in 8a9cd28 for RGBA frames whose fully transparent
+- APNG output changed in b8c9fc3 for RGBA frames whose fully transparent
   pixels carry nonzero RGB (effort 3 and up, and the default). OVER
   subframes kept that RGB but told the compressor they were already
   normalized, so trial sizes, dispose/blend choices and emitted bytes
-  differed from 479a656. Both OVER builders now write `[0,0,0,0]` for
+  differed from ebe966f. Both OVER builders now write `[0,0,0,0]` for
   changed alpha-0 pixels, and output matches 479a656 again.
   `tests/apng_byte_identity_partial.rs` (504 cases: sprites over static and
   transparent backgrounds, noisy RGB under alpha 0, identical frames, odd
-  size with padded rows) pins goldens from 479a656 and asserts it reaches
+  size with padded rows) pins goldens from ebe966f and asserts it reaches
   OVER frames and non-NONE disposes; it failed 40 cases on 8a9cd28.
 - APNG encodes no longer keep their scratch-buffer pools after returning
-  (8a9cd28 held up to 80 MiB per thread after a 2048x2048 animation). The
+  (b8c9fc3 held up to 80 MiB per thread after a 2048x2048 animation). The
   pools are emptied when the encode or stream writer ends.
 - One-shot `encode` of a zero-width or zero-height image wrote a PNG with a
   zero IHDR dimension, which the format forbids; it is now refused, as `begin`
@@ -332,7 +334,7 @@ All notable changes to zenpng are documented here.
 
 - Integrate exact animation/color and streaming-config APIs while retaining
   current decode threading and exact content-light metadata.
-  Combined validation: `88c325ab`; docs-only correction `03376a23`.
+  Combined validation: `734b4fa0`; docs-only correction `03376a23`.
   [Validation scope and evidence](benchmarks/api_integration_2026-10-12.md).
 - Revert the unreleased PR18 convenience functions `encode` and `decode_rgba8`.
   Use the typed codec jobs or native `decode` output to retain pixel format,
@@ -386,9 +388,9 @@ All notable changes to zenpng are documented here.
 
 ### QUEUED BREAKING CHANGES
 
-- `d6ff72d`: nine codec trait `Error` associated types changed from `At<PngError>` to `At<CodecError>` after published 0.1.4; native convenience methods remain codec-specific.
-- `5035d47`: `PngEncoder` no longer implements `Sync` after adding strip-streaming state; this predates the inventory integration.
-- `70d320e`: `PngAnimationFrameEncoder` no longer implements `UnwindSafe` or `RefUnwindSafe` after adding cancellation state; this predates the inventory integration.
+- `aeff222`: nine codec trait `Error` associated types changed from `At<PngError>` to `At<CodecError>` after published 0.1.4; native convenience methods remain codec-specific.
+- `fedfd70`: `PngEncoder` no longer implements `Sync` after adding strip-streaming state; this predates the inventory integration.
+- `705b416`: `PngAnimationFrameEncoder` no longer implements `UnwindSafe` or `RefUnwindSafe` after adding cancellation state; this predates the inventory integration.
 
 ### Fixed
 
@@ -535,16 +537,16 @@ All notable changes to zenpng are documented here.
 - **Faster decode of non-RGBA8 formats.** Rows are expanded straight into the
   output buffer by a per-image `RowExpander` (precomputed palette and sub-byte
   lookup tables), 16-bit output is written without an intermediate copy
-  (ed5646d), every pixel size gets a const-generic Sub/Avg/Paeth kernel with a
-  branchless Paeth predictor (d183bd3), and 1/2/4-bit rows unpack a byte at a
-  time (f638e30). Measured against image-rs/image-png main on a Core Ultra 7
+  (8431f67), every pixel size gets a const-generic Sub/Avg/Paeth kernel with a
+  branchless Paeth predictor (9c573b6), and 1/2/4-bit rows unpack a byte at a
+  time (9affcda). Measured against image-rs/image-png main on a Core Ultra 7
   265K P-core: palette 2.68 → 1.58 ms, gray8 3.85 → 2.30 ms, RGB16 11.2 →
   6.35 ms, gray1 2.02 → 0.087 ms (`benches/vs_png.rs`,
   `benchmarks/vs_png_decode_*_2026-10-06.*`).
 - Unfilter routing re-measured against the fixed kernels: bpp=3 Sub/Paeth use
   them on x86 and aarch64 (the x86/NEON bpp=3 kernels are removed), and
   aarch64 bpp=4 Sub/Paeth now use NEON (2.06× / 1.31× per row). ARM decode of
-  RGBA8 and Sub-heavy RGB8 images is up to 1.21× faster (8f790fe).
+  RGBA8 and Sub-heavy RGB8 images is up to 1.21× faster (d1161a9).
 - **Effort ladder rebuilt on zenflate's PNG levels (`png(n)`).** Efforts 2-7
   screen Paeth and MinSum at png(1) and recompress the winner at
   png(2..12); efforts 8-19 add filter None to the screen, screened at png(4)
@@ -583,7 +585,7 @@ All notable changes to zenpng are documented here.
   it independently (`zenflate::png::StripCompressor`), keeping the smallest. The concatenation is one ordinary zlib stream, and the
   output does not depend on the thread count. Five 4096 px images on 8 cores:
   effort 1 184-303 ms -> 30-51 ms, effort 5 1.53-2.18 s -> 193-252 ms, sizes
-  -0.37% to +0.25% (measured at c48cc26, before the ladder rework). Off by
+  -0.37% to +0.25% (measured at 2d80ada, before the ladder rework). Off by
   default (as `parallel` is).
 - **Release builds no longer decompress every compressed candidate during
   encode.** The check was a decode-only workaround for a February 2026 zenflate
@@ -592,9 +594,9 @@ All notable changes to zenpng are documented here.
   candidate and panic unless the exact input comes back. Effort 1 on a
   1024x768 photo: 213.8M -> 146.2M instructions; effort 7: 1,395M -> 1,099M.
 - Encode efforts 16-19 are 15-25% faster: refine tiers no longer recompress
-  the fallback levels they share (byte-identical output, 1dbcc3c).
+  the fallback levels they share (byte-identical output, 4a5ccb1).
 - The streaming inflate buffer is at least 256 KiB (capped at the image size),
-  which cuts small-image decode time by 3–17% (9fc1a21).
+  which cuts small-image decode time by 3–17% (15f3361).
 - Large zeroed buffers (decode output) are now allocated zeroed by the
   allocator (fallible calloc via `bytemuck`) instead of reserve + fill, so page
   zeroing is no longer an up-front serial pass on the calling thread.
@@ -635,7 +637,7 @@ All notable changes to zenpng are documented here.
   last image row was produced before the zlib footer was read (trailing data
   after the image, or a large inflate buffer), the checksum was never
   checked. The stream is now drained after the last row in strict mode, so a
-  corrupt Adler-32 that was previously accepted is now an error (9fc1a21).
+  corrupt Adler-32 that was previously accepted is now an error (15f3361).
 - **HDR and wide-gamut pixels are no longer silently mislabelled or rejected.**
   `ENCODE_DESCRIPTORS` / `DECODE_DESCRIPTORS` advertised only sRGB and linear
   forms, and the two failure modes that produced were opposite and both bad. A
@@ -872,7 +874,7 @@ All notable changes to zenpng are documented here.
   `main` while the crate version stayed at 0.1.4, so a `cargo publish` run
   today would have shipped a semver break as a patch release.
 - Every `zencodec` trait impl's associated `Error` type changed from
-  `At<PngError>` to `At<CodecError>` (Pattern B, d6ff72d): source-breaking
+  `At<PngError>` to `At<CodecError>` (Pattern B, aeff222): source-breaking
   for any downstream code that names or matches on the associated type
   through `zencodec::encode::{EncoderConfig,EncodeJob,Encoder,
   AnimationFrameEncoder}` / `zencodec::decode::{DecoderConfig,Decode,
@@ -884,7 +886,7 @@ All notable changes to zenpng are documented here.
   (`cargo read zenpng` → every `type Error = At<PngError>` site is now
   `type Error = At<CodecError>`).
 - The `zencodec` cargo feature (a no-op stub in 0.1.4, gating nothing) was
-  removed outright when `zencodec` became a required dependency (d6ff72d).
+  removed outright when `zencodec` became a required dependency (aeff222).
   Downstream `Cargo.toml`s pinning `zenpng = { features = ["zencodec"] }`
   (e.g. zenpipe/zencodecs) hard-error with "Package 'zenpng' does not have
   feature 'zencodec'" against that main commit. Restored as a deprecated
@@ -916,7 +918,7 @@ All notable changes to zenpng are documented here.
   `OutOfMemory` (now only allocation-failure / address-space-overflow sites).
   `Quantize` maps to `Internal` (delegating would need zenquant to impl
   `CategorizedError` — a follow-up). All additive on `#[non_exhaustive]`; no
-  public variant removed or renamed. (d6ff72d)
+  public variant removed or renamed. (aeff222)
 - **Taxonomy mapping corrections** (additive — 2 new `PngError` variants):
   the four "missing PNG signature" decode-entry checks (`decoder::mod::probe_png`,
   `decoder::interlace::decode_interlaced`, `decoder::row::IdatSource::new`,
@@ -961,7 +963,7 @@ All notable changes to zenpng are documented here.
   (`Decode`/`Encode`) instead of one hardcoded category. All additive or
   renaming still-unreleased variants (none of `Limit`/`LimitExceeded`/
   `PolicyRejected` have ever been published); no released API broken.
-  (f6f511f8)
+  (7b88158f)
 - **Palette/quantize axis on the sweep plan (`sweep::QuantizeSpec` +
   `QuantBackend`).** `SweepVariant` gains an optional `quantize` stratum:
   `None` = truecolor lossless (unchanged), `Some(spec)` = palette-reduce to
@@ -975,7 +977,7 @@ All notable changes to zenpng are documented here.
   + color count fold into the hash). New `SweepVariant::encode_png` performs the
   encode (truecolor or indexed); the quantize arms are feature-gated and error
   (never silently truecolor) when the backend feature is off. This is the data a
-  PNG picker needs to choose palette quantization. (a821f50)
+  PNG picker needs to choose palette quantization. (4ede832)
 - Depth-refined CART code-heuristic pickers for the zenpng lossless config
   space, codegen'd from the 2026-06-28 dual-model fan-out:
   `benchmarks/pickers/zenpng_lossless_cart_{zensim,ssim2}_2026-06-28.rs`
@@ -984,7 +986,7 @@ All notable changes to zenpng are documented here.
   are >30 KB so per house rule 7b they are relocated to
   `/mnt/v/zen/picker-training/zenpng-2026-06-28/` with tracked
   `benchmarks/pickers/*.pointer.md` sidecars (path + sha256 + provenance).
-  (61f1c10)
+  (d36f41a)
 - Deprecated no-op `zencodec = []` cargo feature stub, restored for one
   release cycle so downstream `--features zencodec` (e.g. zenpipe/zencodecs)
   keeps resolving instead of hard-erroring after `zencodec` became a
@@ -1007,7 +1009,7 @@ All notable changes to zenpng are documented here.
   previously stated only in the APNG section. Effort 0 and the `push_rows`
   effort-1 streaming path store rows as supplied; no other layout is touched.
 - **Encode memory pre-flight now gates on the calibrated peak estimate
-  (db6c5b7a).** With `ResourceLimits::max_memory_bytes` set, encode admission
+  (ed277e53).** With `ResourceLimits::max_memory_bytes` set, encode admission
   compares the budget against `heuristics::estimate_encode(..)`'s
   `peak_memory_bytes` (fixed overhead + input + the effort-dependent working
   set, a measured safe upper bound over the default 4-thread peak) instead of
@@ -1039,12 +1041,12 @@ All notable changes to zenpng are documented here.
   DecoderConfig>`, which would fail to typecheck across two non-identical
   `DecoderConfig` traits (E0277). Both the patch and the `zencodec-testkit`
   dev-dep now pin via `tag = "v0.1.26"` (commit `998edf5`, byte-identical to
-  the published crate) instead of a bare rev, for readability. (798e919)
+  the published crate) instead of a bare rev, for readability. (6b19d95)
 - Docs: split README into a GitHub surface (`README.md`) and a generated
   crates.io surface (`README.crates.md`, no badges); refreshed for the
   `heuristics` resource-estimation, `detect` source-analysis, `cms`/`unchecked`,
   and native `zencodec` Fidelity APIs; added `benchmarks/README.md` and the
-  canonical crosslink footer. (ad69bdb)
+  canonical crosslink footer. (b17751d)
 - **The `zencodec` trait impls now return the `At<zencodec::CodecError>`
   envelope (Pattern B), not `At<PngError>`.** Every encode/decode trait impl —
   `PngEncoderConfig` / `PngEncodeJob` / `PngEncoder` / `PngAnimationFrameEncoder`
@@ -1065,7 +1067,7 @@ All notable changes to zenpng are documented here.
   still returns `At<PngError>`, so direct PNG callers keep ergonomic enum
   matching. Regression gate: `codec::tests::envelope_category_survives_dyn_erasure`
   drives the decoder through `DynDecoderConfig` and asserts category + codec name
-  survive `Box<dyn Error>` erasure. (d6ff72d)
+  survive `Box<dyn Error>` erasure. (aeff222)
 - **`zencodec` is now a required (non-optional) dependency; the empty `zencodec`
   marker cargo feature is removed.** The trait integration
   (`PngEncoderConfig: EncoderConfig`, `PngDecoderConfig: DecoderConfig`, the
@@ -1077,7 +1079,7 @@ All notable changes to zenpng are documented here.
   is `#![no_std] + alloc`), so the `wasm32-wasip1`, `wasm32-unknown-unknown`,
   and `--no-default-features` builds are unaffected. **Restored as a
   deprecated no-op stub** in a later commit (see "Added" above) after this
-  broke downstream `--features zencodec` builds. (d6ff72d)
+  broke downstream `--features zencodec` builds. (aeff222)
 
 ### Fixed
 - **`sweep_cells_decode_exactly_and_steps_are_live` no longer panics on feature
@@ -1087,7 +1089,7 @@ All notable changes to zenpng are documented here.
   available backends (gated by `cfg!(feature = ...)`, controlled by the CI
   feature matrix) instead of `.unwrap()`-ing the clean "needs the `imagequant`
   feature" error. Fixes the pre-existing red `cargo test` (default / no-default /
-  `zencodec`-only) jobs on `main`. (a821f50)
+  `zencodec`-only) jobs on `main`. (4ede832)
 - **encode peak-memory estimate is now admission-gating-safe (never under-
   predicts).** Admission control gates on `EncodeEstimate::peak_memory_bytes`
   (the `typ` field), so it must be a safe upper bound. A VmHWM re-sweep
@@ -1105,7 +1107,7 @@ All notable changes to zenpng are documented here.
   VmHWM peaks. heaptrack corroborated peak-heap≈VmHWM on 3 cells. Provenance:
   `benchmarks/zenpng_encode_mem_2026-06-23.tsv`. Also commits the
   `examples/mem_probe_encode.rs` encode probe used for the sweep. `_max` (1.8×)
-  ceiling and the effort-anchor / alpha / 16-bit structure are unchanged. (26ca5d3)
+  ceiling and the effort-anchor / alpha / 16-bit structure are unchanged. (c344f77)
 
 ### Changed
 - **deps: migrate to published `zencodec 0.1.24` estimate API; drop the temporary
@@ -1116,7 +1118,7 @@ All notable changes to zenpng are documented here.
   gone), dropped the removed `with_output_bytes`, and migrated
   `heuristics::encode_threading_info` to the new 1-arg
   `ThreadingInformation::parallel(max_efficient_threads)` (the `fraction` /
-  `mem-per-thread` args are gone). (7bce0e3)
+  `mem-per-thread` args are gone). (97076bf)
 
 ### Added
 - honor `ResourceLimits::prefer_fallible_allocations` (`AllocPreference`, 3-mode
@@ -1204,7 +1206,7 @@ All notable changes to zenpng are documented here.
 ### Added
 - Versioned public-API surface snapshot at `docs/public-api/zenpng.txt`, regenerated by `tests/public_api_doc.rs` on every `cargo test` (`ZEN_API_DOC=check` verifies in CI, `=off` skips); justfile `api-doc` / `api-doc-check` recipes.
 - `cms` feature: ICC synthesis for the color-emit path via `zenpixels-convert/icc-db` (a bundled LZ4 profile blob + pure-Rust lz4_flex decoder — **no moxcms**), covering the full ITU-T H.273 grid incl PQ/HLG. Requires `zenpixels-convert` 0.2.13 (unreleased — adds the `icc-db` feature). Without it only the bundled Display-P3 / SDR BT.2020 / AdobeRGB consts synthesize. Failing to synthesize a needed ICC is now an encode **error**, not a silent skip: PNG's cICP chunk (PNG 3.0) is too new to be the sole color carrier — most deployed decoders ignore it and would read the pixels as sRGB. The error names the `cms` feature and the supply-an-ICC / drop-the-CICP alternatives. CI tests `--features zencodec,cms`; tests `cicp_pq_without_cms_is_an_encode_error` / `cicp_pq_with_cms_synthesizes_icc`.
-- zencodec 0.1.21 color-emit integration: encode-side ICC-vs-cICP reconciliation via `resolve_color_emit` under the caller's `ColorEmitPolicy`; CICP-only sources synthesize an ICC via zenpixels-convert `synthesize_icc_for_cicp`; decode surfaces the stored EXIF Orientation tag. Deps bumped to published zencodec 0.1.21 / zenpixels 0.2.11 / zenpixels-convert 0.2.12; CI now tests `--features zencodec` (560e793d).
+- zencodec 0.1.21 color-emit integration: encode-side ICC-vs-cICP reconciliation via `resolve_color_emit` under the caller's `ColorEmitPolicy`; CICP-only sources synthesize an ICC via zenpixels-convert `synthesize_icc_for_cicp`; decode surfaces the stored EXIF Orientation tag. Deps bumped to published zencodec 0.1.21 / zenpixels 0.2.11 / zenpixels-convert 0.2.12; CI now tests `--features zencodec` (c352bd0f).
 - Native HDR decode signaling: the decode-side output descriptor (probe `output_info`, full decode, and the streaming/push paths) now carries the transfer function and color primaries from the cICP chunk — a BT.2100-PQ PNG decodes as a PQ/BT.2020-tagged buffer instead of claiming sRGB, so downstream conversion applies the right EOTF. Layout/depth negotiation preserves the tagging. Tests `decode_descriptor_carries_cicp_pq_hdr` / `decode_descriptor_without_cicp_stays_srgb`.
 - PNG 3.0 HDR signaling through the public `EncodeConfig` API: `with_cicp` (cICP), `with_content_light_level` (cLLI), and `with_mastering_display` (mDCV). Set `Cicp::BT2100_PQ`/`BT2100_HLG` with 16-bit samples for HDR renditions. The chunk writers and decode-side parsing already existed; this wires them through the ergonomic encode builder (previously reachable only via the zencodec `Metadata` path). cICP matrix-coefficients are forced to 0 (PNG's RGB color model) and mDCV is emitted only alongside cICP per PNG-3 §11.3.2.7. Roundtrip test `png3_hdr_cicp_clli_mdcv_16bit_roundtrip`.
 
@@ -1239,38 +1241,38 @@ All notable changes to zenpng are documented here.
   to perform for `PngProbe` construction. `PngProbe::from_info` now builds
   the probe from decoder state in ~25 ns instead of re-parsing every chunk
   (~85 ns mean, ~635 ns on PNGs with many text chunks — ~17x speedup on
-  that worst case). (85a8fdd)
+  that worst case). (e5075da)
 - Use `memchr` to locate null-terminators in `tEXt`/`zTXt`/`iTXt` chunk
-  keywords instead of byte-by-byte scans. (bb71c65)
+  keywords instead of byte-by-byte scans. (04424ea)
 
 ### Added
 - `PngProbe::from_info(&PngInfo)` constructor for building a probe from
-  decoder-produced metadata with no extra I/O. (85a8fdd)
+  decoder-produced metadata with no extra I/O. (e5075da)
 - `PngInfo::palette_size`, `PngInfo::compressed_data_size`, and
-  `PngInfo::creating_tool` fields, populated as chunks are walked. (85a8fdd)
+  `PngInfo::creating_tool` fields, populated as chunks are walked. (e5075da)
 - Set `ColorAuthority::Cicp` on the output descriptor when a valid `cICP`
   chunk is present, so downstream consumers can prefer cICP over
-  sRGB/gAMA/cHRM/iCCP signaling. (e8df40d)
+  sRGB/gAMA/cHRM/iCCP signaling. (ca1c39e)
 - Accept `RGBX8_SRGB` and `BGRX8_SRGB` descriptors in encode dispatch; the
   padding byte is stripped and the pixels route through the 3-channel RGB
-  encode path (one-shot and streaming `push_rows`). (40f9b13)
+  encode path (one-shot and streaming `push_rows`). (6c17bc6)
 - Promote the output descriptor's `AlphaMode` from `Straight` to `Opaque`
   when decode synthesizes alpha for a source without an alpha channel
   (color_type 0/2, or color_type 3 without `tRNS`) in the
-  `negotiate_and_convert` path. (a7f7649)
+  `negotiate_and_convert` path. (ed50281)
 
 ### Changed
 - Migrate internal `ThreadingPolicy` usage to the `is_parallel()` helper
   from zencodec 0.1.18; use `Sequential`/`Parallel` in place of the
-  deprecated `SingleThread`/`Unlimited` variants. (436445c)
+  deprecated `SingleThread`/`Unlimited` variants. (67f0545)
 - Refresh the fuzz lockfile to pull `zenpixels-convert` 0.2.8 (with
   `linear-srgb` 0.6.10), alongside `zencodec` 0.1.18 and `zenpixels` 0.2.8.
-  (17abd2c)
+  (e2ca86c)
 
 ### Fixed
 - Silence i686 unused-import warnings emitted by `archmage`'s
   `#[autoversion]` proc-macro on `target_arch = "x86"`, while keeping
-  x86_64/aarch64/wasm32 strict. (df7d745)
+  x86_64/aarch64/wasm32 strict. (5f1490e)
 
 ## [0.1.2] - 2026-04-01
 

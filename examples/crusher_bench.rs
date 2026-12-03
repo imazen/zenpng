@@ -84,7 +84,7 @@ fn main() {
 
         let (w, h) = (decoded.info.width, decoded.info.height);
         let desc = decoded.pixels.format();
-        let raw_pixels = w as usize * h as usize * desc.layout.bytes_per_pixel();
+        let raw_pixels = w as usize * h as usize * desc.layout().bytes_per_pixel();
 
         // Re-encode with zenpng at each level
         let levels = [
@@ -107,7 +107,7 @@ fn main() {
                 .with_chromaticities(decoded.info.chromaticities);
 
             let start = Instant::now();
-            let encoded = match (desc.layout.order, desc.layout.sample) {
+            let encoded = match (desc.layout().order(), desc.layout().sample()) {
                 (ChannelOrder::Rgb, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                         &decoded.pixels,

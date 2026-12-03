@@ -199,7 +199,9 @@ impl RowExpander {
             (4, _, _) => Expand::GrayAlpha8,
             (3, bits, t) => {
                 let palette = ancillary.palette.as_deref().unwrap_or(&[]);
-                let mut lut = alloc::boxed::Box::new([[0u8, 0, 0, 255]; 256]);
+                let alpha = t.is_some();
+                let mut lut =
+                    alloc::boxed::Box::new([[0u8, 0, 0, if alpha { 255 } else { 0 }]; 256]);
                 for (i, e) in lut.iter_mut().enumerate() {
                     if let Some(rgb) = palette.get(i * 3..i * 3 + 3) {
                         e[..3].copy_from_slice(rgb);
@@ -210,7 +212,7 @@ impl RowExpander {
                 }
                 Expand::Palette {
                     bits,
-                    alpha: t.is_some(),
+                    alpha,
                     lut,
                     unpack: (bits < 8).then(|| unpack_table(bits, 1)),
                 }
@@ -351,10 +353,7 @@ impl RowExpander {
                         }
                     }
                     (None, false) => {
-                        for (o, &i) in out.as_chunks_mut::<3>().0.iter_mut().zip(raw) {
-                            let e = lut[i as usize];
-                            *o = [e[0], e[1], e[2]];
-                        }
+                        expand_palette8_rgb8(raw, out, lut);
                     }
                     (Some(t), true) => match bits {
                         1 => packed_palette::<8, 4>(raw, out, w, t, lut),
@@ -368,6 +367,50 @@ impl RowExpander {
                     },
                 }
             }
+        }
+    }
+}
+
+/// Expand 8-bit palette indices to packed RGB8 using 4-pixel (12-byte) batches:
+/// 4 independent LUT loads packed into one `u64` + one `u32` store (zero
+/// overlapping-store hazards, 4× fewer stores than byte-wise RGB writes).
+///
+/// Requires `lut[i][3] == 0` when little-endian (true for `!alpha` palettes).
+#[inline]
+pub(crate) fn expand_palette8_rgb8(raw: &[u8], out: &mut [u8], lut: &[[u8; 4]; 256]) {
+    #[cfg(target_endian = "little")]
+    {
+        let n_px = raw.len().min(out.len() / 3);
+        let n4 = n_px / 4;
+        let (out_chunks, _) = out[..n4 * 12].as_chunks_mut::<12>();
+        let (raw_chunks, _) = raw[..n4 * 4].as_chunks::<4>();
+        for (o, &[i0, i1, i2, i3]) in out_chunks.iter_mut().zip(raw_chunks) {
+            // lut[i][3] is 0 for !alpha; mask cheaply just in case a caller passes an RGBA LUT.
+            let p0 = u32::from_le_bytes(lut[i0 as usize]) & 0x00FF_FFFF;
+            let p1 = u32::from_le_bytes(lut[i1 as usize]) & 0x00FF_FFFF;
+            let p2 = u32::from_le_bytes(lut[i2 as usize]) & 0x00FF_FFFF;
+            let p3 = u32::from_le_bytes(lut[i3 as usize]) & 0x00FF_FFFF;
+            let lo = (p0 as u64) | ((p1 as u64) << 24) | ((p2 as u64) << 48);
+            let hi = (p2 >> 16) | (p3 << 8);
+            o[..8].copy_from_slice(&lo.to_le_bytes());
+            o[8..12].copy_from_slice(&hi.to_le_bytes());
+        }
+        let done = n4 * 4;
+        for (o, &i) in out[done * 3..n_px * 3]
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(&raw[done..n_px])
+        {
+            let e = lut[i as usize];
+            *o = [e[0], e[1], e[2]];
+        }
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for (o, &i) in out.as_chunks_mut::<3>().0.iter_mut().zip(raw) {
+            let e = lut[i as usize];
+            *o = [e[0], e[1], e[2]];
         }
     }
 }
@@ -450,7 +493,7 @@ pub(crate) enum OutBuf {
 impl OutBuf {
     /// Zeroed buffer of `bytes` bytes; 16-bit samples when `sixteen`.
     pub(crate) fn alloc(
-        pref: zencodec::AllocPreference,
+        pref: zencodec::resources::AllocPreference,
         bytes: usize,
         sixteen: bool,
     ) -> crate::error::Result<Self> {

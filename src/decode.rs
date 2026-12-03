@@ -281,10 +281,10 @@ pub struct PngDecodeConfig {
     /// Internal carrier (`pub(crate)`): the zencodec decode path sets it from
     /// [`ResourceLimits::prefer_fallible_allocations`](zencodec::ResourceLimits::prefer_fallible_allocations);
     /// the direct [`decode`] API leaves it
-    /// [`CodecDefault`](zencodec::AllocPreference::CodecDefault), so each
+    /// [`CodecDefault`](zencodec::resources::AllocPreference::CodecDefault), so each
     /// allocation site keeps its own default (big untrusted buffers fallible,
     /// small bounded scratch infallible). See [`crate::alloc_util`].
-    pub(crate) alloc_pref: zencodec::AllocPreference,
+    pub(crate) alloc_pref: zencodec::resources::AllocPreference,
 }
 
 impl PngDecodeConfig {
@@ -323,7 +323,7 @@ impl PngDecodeConfig {
             skip_critical_chunk_crc: true,
             max_threads: 0,
             collect_unknown_chunks: false,
-            alloc_pref: zencodec::AllocPreference::CodecDefault,
+            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
         }
     }
 
@@ -352,7 +352,7 @@ impl PngDecodeConfig {
             skip_critical_chunk_crc: false,
             max_threads: 0,
             collect_unknown_chunks: false,
-            alloc_pref: zencodec::AllocPreference::CodecDefault,
+            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
         }
     }
 
@@ -453,7 +453,7 @@ impl Default for PngDecodeConfig {
             skip_critical_chunk_crc: true,
             max_threads: 0,
             collect_unknown_chunks: false,
-            alloc_pref: zencodec::AllocPreference::CodecDefault,
+            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
         }
     }
 }

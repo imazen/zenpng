@@ -728,7 +728,7 @@ fn downcast_for_icc(dc: &DowncastFlags, meta: &PngWriteMetadata<'_>) -> Downcast
         .generic
         .and_then(|m| m.icc_profile.as_deref())
         .is_some_and(|icc| {
-            zenpixels::icc::profile_color_space(icc) == Some(zenpixels::IccColorSpace::Rgb)
+            zenpixels::IccColorSpace::from_icc(icc) == Some(zenpixels::IccColorSpace::Rgb)
         });
     let mut out = *dc;
     if rgb_icc {
@@ -2598,8 +2598,8 @@ mod tests {
         // Effort 0 with a declared canvas takes the incremental
         // true-streaming path; its AfterIdat chunks must still land
         // between IDAT and IEND.
-        use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-        use zenpixels::PixelView;
+        use zencodec::encode::{EncodeDeclaration, EncodeJob, EncoderConfig, RowEncoder};
+        use zenpixels::{PixelFormat, PixelView};
         let mut rows = crate::PngEncoderConfig::new()
             .with_compression(Compression::None)
             .with_downcast(DowncastFlags::none())
@@ -2609,8 +2609,7 @@ mod tests {
                 AncillaryPosition::AfterIdat,
             )])
             .job()
-            .with_canvas_size(4, 4)
-            .encoder()
+            .row_encoder(&EncodeDeclaration::new(4, 4, PixelFormat::RGBA8_SRGB))
             .unwrap();
         let pixels = [7u8; 4 * 4 * 4];
         for row in pixels.as_chunks::<16>().0 {
