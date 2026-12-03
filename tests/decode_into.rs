@@ -10,10 +10,11 @@ use enough::Unstoppable;
 use imgref::{Img, ImgExtMut, ImgRefMut, ImgVec};
 use linear_srgb::default::srgb_u8_to_linear;
 use rgb::{Gray, Rgb, Rgba};
-use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, SinkError, StreamingDecode};
+use zencodec::decode::{
+    DecodeJob, DecodeRowSink, DecoderConfig, RowStrip, SinkError, StreamingDecode,
+};
 use zencodec::{ResourceLimits, ThreadingPolicy};
-use zenpixels::{PixelBuffer, PixelDescriptor, PixelSliceMut};
-use zenpixels_convert::PixelBufferConvertTypedExt as _;
+use zenpixels::{PixelBuf, PixelFormat, PixelViewMut};
 use zenpng::{Compression, EncodeConfig, PngDecoderConfig};
 
 fn write_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
@@ -129,27 +130,61 @@ fn filter_rows_rotating(raw_rows: &[Vec<u8>], bpp: usize) -> Vec<u8> {
 }
 
 /// Reference conversions matching the original `decode() -> convert` implementation.
-fn ref_rgb8(pixels: PixelBuffer) -> Vec<Rgb<u8>> {
-    pixels.to_rgb8().as_imgref().pixels().collect()
+fn ref_convert_srgb(pixels: &PixelBuf, target: PixelFormat) -> PixelBuf {
+    let layout = pixels.format().layout();
+    let nominal = if layout.order().is_gray_family() {
+        zenpixels::ColorSpace::GRAY_SRGB
+    } else {
+        zenpixels::ColorSpace::SRGB
+    }
+    .with_alpha(pixels.format().color().alpha());
+    let src_fmt = PixelFormat::new(layout, nominal).unwrap();
+    let src_view = pixels.as_view();
+    let view = zenpixels::PixelView::new(
+        src_view.as_strided_bytes(),
+        src_view.width(),
+        src_view.height(),
+        src_view.stride_bytes(),
+        &src_fmt,
+    )
+    .unwrap();
+    zenpixels_convert::ImagePlan::convert_with_peak(
+        &view,
+        &target,
+        &zenpixels_convert::ConvertPolicy::permissive(),
+        zenpixels::PeakSource::Declared,
+    )
+    .unwrap()
 }
 
-fn ref_rgb16(pixels: PixelBuffer) -> Vec<Rgb<u16>> {
-    use zenpixels::{ChannelLayout, ChannelType, GrayAlpha16};
-    let desc = pixels.descriptor();
-    match (desc.channel_type(), desc.layout()) {
-        (ChannelType::U16, ChannelLayout::Rgb) => pixels
-            .try_as_imgref::<Rgb<u16>>()
+fn ref_rgb8(pixels: PixelBuf) -> Vec<Rgb<u8>> {
+    ref_convert_srgb(&pixels, PixelFormat::RGB8_SRGB)
+        .into_imgvec::<Rgb<u8>>()
+        .unwrap()
+        .pixels()
+        .collect()
+}
+
+fn ref_rgb16(pixels: PixelBuf) -> Vec<Rgb<u16>> {
+    use zenpixels::{ChannelOrder, GrayAlpha16, SampleType};
+    let layout = pixels.format().layout();
+    match (layout.sample(), layout.order()) {
+        (SampleType::U16, ChannelOrder::Rgb) => pixels
+            .as_view()
+            .as_imgref::<Rgb<u16>>()
             .unwrap()
             .pixels()
             .collect(),
-        (ChannelType::U16, ChannelLayout::Rgba) => pixels
-            .try_as_imgref::<Rgba<u16>>()
+        (SampleType::U16, ChannelOrder::Rgba) => pixels
+            .as_view()
+            .as_imgref::<Rgba<u16>>()
             .unwrap()
             .pixels()
             .map(|p| Rgb::new(p.r, p.g, p.b))
             .collect(),
-        (ChannelType::U16, ChannelLayout::Gray) => pixels
-            .try_as_imgref::<Gray<u16>>()
+        (SampleType::U16, ChannelOrder::Gray) => pixels
+            .as_view()
+            .as_imgref::<Gray<u16>>()
             .unwrap()
             .pixels()
             .map(|p| {
@@ -157,8 +192,9 @@ fn ref_rgb16(pixels: PixelBuffer) -> Vec<Rgb<u16>> {
                 Rgb::new(v, v, v)
             })
             .collect(),
-        (ChannelType::U16, ChannelLayout::GrayAlpha) => pixels
-            .try_as_imgref::<GrayAlpha16>()
+        (SampleType::U16, ChannelOrder::GrayAlpha) => pixels
+            .as_view()
+            .as_imgref::<GrayAlpha16>()
             .unwrap()
             .pixels()
             .map(|p| Rgb::new(p.v, p.v, p.v))
@@ -170,7 +206,7 @@ fn ref_rgb16(pixels: PixelBuffer) -> Vec<Rgb<u16>> {
     }
 }
 
-fn ref_rgb_f32(pixels: PixelBuffer) -> Vec<Rgb<f32>> {
+fn ref_rgb_f32(pixels: PixelBuf) -> Vec<Rgb<f32>> {
     ref_rgb8(pixels)
         .into_iter()
         .map(|p| {
@@ -183,10 +219,10 @@ fn ref_rgb_f32(pixels: PixelBuffer) -> Vec<Rgb<f32>> {
         .collect()
 }
 
-fn ref_rgba_f32(pixels: PixelBuffer) -> Vec<Rgba<f32>> {
-    pixels
-        .to_rgba8()
-        .as_imgref()
+fn ref_rgba_f32(pixels: PixelBuf) -> Vec<Rgba<f32>> {
+    ref_convert_srgb(&pixels, PixelFormat::RGBA8_SRGB)
+        .into_imgvec::<Rgba<u8>>()
+        .unwrap()
         .pixels()
         .map(|p| {
             Rgba::new(
@@ -199,10 +235,10 @@ fn ref_rgba_f32(pixels: PixelBuffer) -> Vec<Rgba<f32>> {
         .collect()
 }
 
-fn ref_gray_f32(pixels: PixelBuffer) -> Vec<Gray<f32>> {
-    pixels
-        .to_gray8()
-        .as_imgref()
+fn ref_gray_f32(pixels: PixelBuf) -> Vec<Gray<f32>> {
+    ref_convert_srgb(&pixels, PixelFormat::GRAY8_SRGB)
+        .into_imgvec::<Gray<u8>>()
+        .unwrap()
         .pixels()
         .map(|p| Gray::new(srgb_u8_to_linear(p.value())))
         .collect()
@@ -732,38 +768,36 @@ fn push_decoder_and_streaming_strided_parity() {
         stride: usize,
         w: u32,
         h: u32,
-        desc: PixelDescriptor,
+        desc: PixelFormat,
     }
     impl DecodeRowSink for StridedSink {
         fn begin(
             &mut self,
             width: u32,
             height: u32,
-            descriptor: PixelDescriptor,
+            descriptor: PixelFormat,
         ) -> Result<(), SinkError> {
             self.w = width;
             self.h = height;
+            self.stride = width as usize * descriptor.layout().bytes_per_pixel() + 19;
             self.desc = descriptor;
-            self.stride = width as usize * descriptor.bytes_per_pixel() + 19;
             self.buf = vec![0xAAu8; height as usize * self.stride];
             Ok(())
         }
         fn provide_next_buffer(
             &mut self,
-            y: u32,
-            height: u32,
-            width: u32,
-            descriptor: PixelDescriptor,
-        ) -> Result<PixelSliceMut<'_>, SinkError> {
-            let start = y as usize * self.stride;
-            let len =
-                (height as usize - 1) * self.stride + width as usize * descriptor.bytes_per_pixel();
-            PixelSliceMut::new(
+            strip: RowStrip,
+            descriptor: &PixelFormat,
+        ) -> Result<PixelViewMut<'_>, SinkError> {
+            let start = strip.y as usize * self.stride;
+            let len = (strip.height as usize - 1) * self.stride
+                + strip.width as usize * descriptor.layout().bytes_per_pixel();
+            PixelViewMut::new_with_format_cow(
                 &mut self.buf[start..start + len],
-                width,
-                height,
+                strip.width,
+                strip.height,
                 self.stride,
-                descriptor,
+                zenpixels::FormatCow::from_owned(descriptor.clone()),
             )
             .map_err(|e| SinkError::from(format!("{e}")))
         }
@@ -776,7 +810,10 @@ fn push_decoder_and_streaming_strided_parity() {
         .decode(&png)
         .unwrap()
         .into_buffer()
-        .copy_to_contiguous_bytes();
+        .as_view()
+        .to_contiguous_bytes()
+        .unwrap()
+        .into_owned();
 
     for policy in [ThreadingPolicy::Sequential, ThreadingPolicy::Parallel] {
         let mut sink = StridedSink {
@@ -784,7 +821,7 @@ fn push_decoder_and_streaming_strided_parity() {
             stride: 0,
             w: 0,
             h: 0,
-            desc: PixelDescriptor::RGB8_SRGB,
+            desc: PixelFormat::RGB8_SRGB,
         };
         let limits = ResourceLimits::none().with_threading(policy);
         PngDecoderConfig::new()
@@ -811,7 +848,7 @@ fn push_decoder_and_streaming_strided_parity() {
             .unwrap();
         let mut got = vec![0u8; w * h * 3];
         while let Some((y, slice)) = stream.next_batch().unwrap() {
-            for r in 0..slice.rows() {
+            for r in 0..slice.height() {
                 let row = slice.row(r);
                 let dst_y = (y + r) as usize;
                 got[dst_y * w * 3..(dst_y + 1) * w * 3].copy_from_slice(row);

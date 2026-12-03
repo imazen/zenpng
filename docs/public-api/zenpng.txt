@@ -6,28 +6,28 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 473 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 105 lines (125 hidden + 34 excluded-feature)
+# files: zenpng.txt 483 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 99 lines (119 hidden + 34 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        53
+#   pub types (struct/enum/trait/alias)        54
 #   pub consts/statics                         11
 #   free functions                             28
-#   inherent methods                           82
+#   inherent methods                           86
 #   struct fields                             167
 #   enum variants                              69
-#   trait roster entries (type × trait)       179
-#   auto-trait-complete types                  44
-#   auto-trait exceptions                       7
+#   trait roster entries (type × trait)       180
+#   auto-trait-complete types                  41
+#   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          327
+#   (root)                          332
 #   detect                           41
 #   heuristics                       13
 #   sweep                            33
 
-## items (414 lines)
+## items (419 lines)
 
 pub mod zenpng
 pub mod detect
@@ -212,7 +212,7 @@ pub ApngEncodeParams::metadata: core::option::Option<&'a zencodec::metadata::Met
 pub ApngEncodeParams::quantizer: &'a dyn Quantizer
 #[non_exhaustive] pub struct ApngFrame
 pub ApngFrame::frame_info: ApngFrameInfo
-pub ApngFrame::pixels: zenpixels::buffer::PixelBuffer
+pub ApngFrame::pixels: zenpixels::buffer::PixelBuf
 #[non_exhaustive] pub struct ApngFrameInfo
 pub ApngFrameInfo::delay_den: u16
 pub ApngFrameInfo::delay_num: u16
@@ -322,7 +322,7 @@ pub const fn PngDecodeConfig::with_skip_decompression_checksum(self, bool) -> Se
 pub struct PngDecodeJob
 #[non_exhaustive] pub struct PngDecodeOutput
 pub PngDecodeOutput::info: PngInfo
-pub PngDecodeOutput::pixels: zenpixels::buffer::PixelBuffer
+pub PngDecodeOutput::pixels: zenpixels::buffer::PixelBuf
 pub PngDecodeOutput::warnings: alloc::vec::Vec<PngWarning>
 pub struct PngDecoder<'a>
 pub struct PngDecoderConfig
@@ -363,6 +363,10 @@ pub fn PngEncoderConfig::with_near_lossless_bits(self, u8) -> Self
 pub fn PngEncoderConfig::with_preserve_transparent_rgb(self, bool) -> Self
 pub fn PngEncoderConfig::with_threading(self, zencodec::limits::ThreadingPolicy) -> Self
 pub fn PngEncoderConfig::with_unknown_chunks(self, alloc::vec::Vec<OwnedAncillaryChunk>) -> Self
+pub fn PngEncoderConfig::generic_quality(&self) -> core::option::Option<f32>
+pub fn PngEncoderConfig::is_lossless(&self) -> core::option::Option<bool>
+pub fn PngEncoderConfig::with_generic_quality(self, f32) -> Self
+pub fn PngEncoderConfig::with_lossless(self, bool) -> Self
 #[non_exhaustive] pub struct PngInfo
 pub PngInfo::background: core::option::Option<PngBackground>
 pub PngInfo::bit_depth: u8
@@ -393,6 +397,7 @@ pub PngInfo::text_chunks: alloc::vec::Vec<TextChunk>
 pub PngInfo::unknown_chunks: alloc::vec::Vec<OwnedAncillaryChunk>
 pub PngInfo::width: u32
 pub PngInfo::xmp: core::option::Option<alloc::vec::Vec<u8>>
+pub struct PngRowEncoder
 pub struct PngTime
 pub PngTime::day: u8
 pub PngTime::hour: u8
@@ -444,7 +449,7 @@ pub fn probe(&[u8]) -> core::result::Result<PngInfo, whereat::at::At<PngError>>
 pub fn quantizer_by_name(&str) -> core::result::Result<alloc::boxed::Box<dyn Quantizer>, whereat::at::At<PngError>>
 pub type PngLimits = PngDecodeConfig
 
-## trait impls (51 types)
+## trait impls (52 types)
 
 AncillaryChunk<'a>: Clone, Copy, Debug
 AncillaryChunks<'a>: Iterator
@@ -476,6 +481,7 @@ PngEncoder: zencodec::traits::encoder::Encoder
 PngEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
 PngError: Debug, Display, Error, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, From<zenquant::error::QuantizeError>, zencodec::error::CategorizedError
 PngInfo: Clone, Debug
+PngRowEncoder: zencodec::traits::encoder::RowEncoder
 PngTime: Clone, Copy, Debug, Eq, Hash, PartialEq
 PngWarning: Clone, Debug, Eq, Hash, PartialEq
 QualityGate: Clone, Copy, Debug
@@ -500,11 +506,15 @@ whereat::at::At<zencodec::error::CodecError>: From<PngError>
 
 ## auto traits
 
-44 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+41 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+ApngDecodeOutput: !RefUnwindSafe !UnwindSafe
 ApngEncodeParams<'a>: !RefUnwindSafe !UnwindSafe
+ApngFrame: !RefUnwindSafe !UnwindSafe
 PngAnimationFrameDecoder: !RefUnwindSafe !UnwindSafe
 PngAnimationFrameEncoder: !RefUnwindSafe !UnwindSafe
 PngDecodeJob: !RefUnwindSafe !UnwindSafe
+PngDecodeOutput: !RefUnwindSafe !UnwindSafe
 PngDecoder<'a>: !RefUnwindSafe !UnwindSafe
 PngEncodeJob: !RefUnwindSafe !UnwindSafe
 PngEncoder: !RefUnwindSafe !Sync !UnwindSafe
+PngRowEncoder: !RefUnwindSafe !Sync !UnwindSafe

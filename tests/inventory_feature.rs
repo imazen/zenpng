@@ -55,8 +55,9 @@ fn every_stop_poll_retains_a_one_shot_timeout() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use zencodec::ErrorCategory;
     use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
-    use zencodec::{CategorizedError, ErrorCategory};
+    use zencodec::errors::CategorizedError;
     struct AtPoll {
         polls: Arc<AtomicUsize>,
         fail_at: usize,
@@ -71,14 +72,8 @@ fn every_stop_poll_retains_a_one_shot_timeout() {
         }
     }
     let pixels = vec![13; 64 * 64 * 3];
-    let slice = zenpixels::PixelSlice::new(
-        &pixels,
-        64,
-        64,
-        64 * 3,
-        zenpixels::PixelDescriptor::RGB8_SRGB,
-    )
-    .unwrap();
+    let slice =
+        zenpixels::PixelView::new(&pixels, 64, 64, 64 * 3, &zenpixels::formats::RGB8_SRGB).unwrap();
     let encoded = zenpng::PngEncoderConfig::new()
         .job()
         .encoder()

@@ -1152,7 +1152,7 @@ pub(crate) fn try_compress(
                 // a non-Stopped failure is an unclassified zenflate-side
                 // contract violation, not our own or the caller's fault.
                 return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     alloc::format!("compression failed: {e}")
                 )));
             }
@@ -1642,7 +1642,7 @@ fn strip_error(e: zenflate::CompressionError) -> whereat::At<PngError> {
     match e {
         zenflate::CompressionError::Stopped(reason) => at!(PngError::from(reason)),
         e => at!(PngError::Internal(
-            zencodec::InternalKind::Dependency,
+            zencodec::errors::InternalKind::Dependency,
             alloc::format!("zenflate strip compression failed: {e}")
         )),
     }
@@ -2040,7 +2040,7 @@ impl StripPool {
                     Ok(r) => Some(r),
                     Err(_) => {
                         return Err(at!(PngError::Internal(
-                            zencodec::InternalKind::Bug,
+                            zencodec::errors::InternalKind::Bug,
                             "strip worker exited".into()
                         )));
                     }
@@ -2358,13 +2358,13 @@ fn compress_strips(
             }
             Some(Err(e)) => {
                 return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     alloc::format!("zenflate strip compression failed: {e}")
                 )));
             }
             None => {
                 return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Bug,
+                    zencodec::errors::InternalKind::Bug,
                     "strip worker produced no result".to_string()
                 )));
             }
@@ -2789,7 +2789,7 @@ pub(crate) fn compress_filtered_t(
     // zero strategies, which `compress_filtered_core` already rejects.
     bytes.ok_or_else(|| {
         at!(PngError::Internal(
-            zencodec::InternalKind::Bug,
+            zencodec::errors::InternalKind::Bug,
             "no filter strategies tried".to_string()
         ))
     })
@@ -2998,7 +2998,7 @@ fn compress_filtered_core(
             .map(|len| (len, state.best.bytes.take()))
             .ok_or_else(|| {
                 at!(PngError::Internal(
-                    zencodec::InternalKind::Bug,
+                    zencodec::errors::InternalKind::Bug,
                     "no filter strategies tried".to_string()
                 ))
             });
@@ -3050,7 +3050,7 @@ fn compress_filtered_core(
         .map(|len| (len, state.best.bytes.take()))
         .ok_or_else(|| {
             at!(PngError::Internal(
-                zencodec::InternalKind::Bug,
+                zencodec::errors::InternalKind::Bug,
                 "no filter strategies tried".to_string()
             ))
         })
@@ -3308,7 +3308,7 @@ fn screen_serial(
                 // Same reasoning as `try_compress` above: an unclassified
                 // zenflate-side contract violation, not ours.
                 return Err(at!(PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     alloc::format!("compression failed: {e}")
                 )));
             }
@@ -4098,7 +4098,7 @@ fn recompress_one(data: &[u8], cancel: &dyn Stop) -> crate::error::Result<Vec<u8
         .map_err(|e| match e {
             zenflate::CompressionError::Stopped(reason) => PngError::Stopped(reason),
             other => PngError::Internal(
-                zencodec::InternalKind::Dependency,
+                zencodec::errors::InternalKind::Dependency,
                 alloc::format!("zenflate recompress failed: {other}"),
             ),
         })?;
@@ -4173,7 +4173,7 @@ fn full_optimal_recompress_one(
         .map_err(|e| match e {
             zenflate::CompressionError::Stopped(reason) => PngError::Stopped(reason),
             other => PngError::Internal(
-                zencodec::InternalKind::Dependency,
+                zencodec::errors::InternalKind::Dependency,
                 alloc::format!("zenflate FullOptimal recompress failed: {other}"),
             ),
         })?;
@@ -4365,7 +4365,7 @@ fn zenzop_err(e: std::io::Error, stop: &dyn Stop) -> PngError {
     // that we can't attribute to a stop signal: an unclassified zenzop-side
     // failure.
     PngError::Internal(
-        zencodec::InternalKind::Dependency,
+        zencodec::errors::InternalKind::Dependency,
         alloc::format!("zopfli compression failed: {e}"),
     )
 }

@@ -110,7 +110,7 @@ pub trait Quantizer: Send + Sync {
             // documented output contract, not something the top-level PNG
             // encode caller did wrong.
             return Err(PngError::Internal(
-                zencodec::InternalKind::Dependency,
+                zencodec::errors::InternalKind::Dependency,
                 format!(
                     "quantize_rgba returned {} indices, expected {}",
                     result.indices.len(),
@@ -469,7 +469,7 @@ mod imagequant_backend {
             // parameter or buffer — an unclassified imagequant-side failure.
             let mut result = attr.quantize(&mut img).map_err(|e| {
                 PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     format!("imagequant quantize: {e}"),
                 )
             })?;
@@ -479,7 +479,7 @@ mod imagequant_backend {
 
             let (palette, indices) = result.remapped(&mut img).map_err(|e| {
                 PngError::Internal(
-                    zencodec::InternalKind::Dependency,
+                    zencodec::errors::InternalKind::Dependency,
                     format!("imagequant remap: {e}"),
                 )
             })?;

@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use enough::Stop;
 #[allow(unused_imports)]
 use whereat::at;
-use zenpixels::{ColorPrimaries, PixelDescriptor, TransferFunction};
+use zenpixels::{ColorSpace, PixelFormat, Primaries, SignalRange, Transfer};
 
 use crate::chunk::PNG_SIGNATURE;
 use crate::chunk::ancillary::PngAncillary;
@@ -37,46 +37,37 @@ pub(crate) enum DirectTarget {
     GrayF32,
 }
 
-/// Determine the native output [`PixelDescriptor`] for a given PNG color type,
-/// bit depth, and `tRNS` presence. Matches `postprocess::build_pixel_data`.
-pub(crate) fn native_output_descriptor(
-    color_type: u8,
-    bit_depth: u8,
-    has_trns: bool,
-) -> PixelDescriptor {
-    match (color_type, bit_depth, has_trns) {
-        (0, 16, false) => PixelDescriptor::GRAY16_SRGB,
-        (0, 16, true) => PixelDescriptor::GRAYA16_SRGB,
-        (0, _, false) => PixelDescriptor::GRAY8_SRGB,
-        (0, _, true) => PixelDescriptor::RGBA8_SRGB,
-        (2, 16, false) => PixelDescriptor::RGB16_SRGB,
-        (2, 16, true) => PixelDescriptor::RGBA16_SRGB,
-        (2, 8, false) => PixelDescriptor::RGB8_SRGB,
-        (2, 8, true) => PixelDescriptor::RGBA8_SRGB,
-        (3, _, true) => PixelDescriptor::RGBA8_SRGB,
-        (3, _, false) => PixelDescriptor::RGB8_SRGB,
-        (4, 16, _) => PixelDescriptor::GRAYA16_SRGB,
-        (4, 8, _) => PixelDescriptor::RGBA8_SRGB,
-        (6, 16, _) => PixelDescriptor::RGBA16_SRGB,
-        (6, 8, _) => PixelDescriptor::RGBA8_SRGB,
-        _ => PixelDescriptor::RGBA8_SRGB,
-    }
-}
-
-/// Re-tag a native output descriptor with the transfer function and color
+/// Re-tag a native output format with the transfer function and color
 /// primaries signaled by the `cICP` chunk, when present and recognized.
-pub(crate) fn enrich_descriptor_from_cicp(
-    mut desc: PixelDescriptor,
-    cicp: Option<zencodec::Cicp>,
-) -> PixelDescriptor {
-    let Some(c) = cicp else { return desc };
-    desc = desc.with_transfer(
-        TransferFunction::from_cicp(c.transfer_characteristics)
-            .unwrap_or(TransferFunction::Unknown),
-    );
-    desc.with_primaries(
-        ColorPrimaries::from_cicp(c.color_primaries).unwrap_or(ColorPrimaries::Unknown),
-    )
+fn enrich_format_from_cicp(spec: PixelFormat, cicp: Option<zencodec::Cicp>) -> PixelFormat {
+    let Some(c) = cicp.filter(|c| c.matrix_coefficients == 0) else {
+        return spec;
+    };
+    let layout = spec.layout();
+    let alpha = spec.color().alpha();
+    let transfer = Transfer::from_cicp(c.transfer_characteristics).unwrap_or(Transfer::Unknown);
+    let range = if c.full_range {
+        SignalRange::Full
+    } else {
+        SignalRange::Narrow
+    };
+    let color = if layout.order().is_gray_family() {
+        ColorSpace::Gray {
+            transfer,
+            range,
+            alpha,
+            diffuse_white: None,
+        }
+    } else {
+        ColorSpace::Rgb {
+            primaries: Primaries::from_cicp(c.color_primaries).unwrap_or(Primaries::Unknown),
+            transfer,
+            range,
+            alpha,
+            diffuse_white: None,
+        }
+    };
+    PixelFormat::new(layout, color).unwrap_or(spec)
 }
 
 /// Decode a non-interlaced PNG in its **native** output format straight into
@@ -345,12 +336,25 @@ pub(crate) fn decode_into_target_strided(
         .ancillary
         .cicp
         .map(|c| zencodec::Cicp::new(c[0], c[1], c[2], c[3] != 0));
-    let native_desc = enrich_descriptor_from_cicp(
-        native_output_descriptor(ihdr.color_type, ihdr.bit_depth, has_trns),
+    let native_desc = enrich_format_from_cicp(
+        crate::codec::native_output_descriptor(ihdr.color_type, ihdr.bit_depth, has_trns),
         cicp,
     );
-    let is_standard_srgb = native_desc.transfer() == TransferFunction::Srgb
-        && native_desc.primaries == ColorPrimaries::Bt709;
+    let is_standard_srgb = matches!(
+        native_desc.color(),
+        ColorSpace::Rgb {
+            primaries: Primaries::Bt709,
+            transfer: Transfer::Srgb,
+            range: SignalRange::Full,
+            diffuse_white: None,
+            ..
+        } | ColorSpace::Gray {
+            transfer: Transfer::Srgb,
+            range: SignalRange::Full,
+            diffuse_white: None,
+            ..
+        }
+    );
     let full_fit = dst_width >= w && dst_height >= h;
     let exact_packed = dst_width == w && dst_height == h;
 
@@ -499,7 +503,7 @@ fn decode_fast_u8_to_rgb8_strided(
 fn decode_via_row_converter_strided(
     data: &[u8],
     parsed: ParsedHeader,
-    native_desc: PixelDescriptor,
+    native_desc: PixelFormat,
     dst_bytes: &mut [u8],
     dst_width: usize,
     dst_height: usize,
@@ -522,23 +526,29 @@ fn decode_via_row_converter_strided(
 
     // For `DirectTarget::Rgb16` on native 16-bit PNGs, convert directly at 16-bit
     // (matching `codec::to_rgb16`, which keeps full 16-bit precision).
-    let (mut converter, conv_row_bytes) = if target == DirectTarget::Rgb16 && is_native_u16 {
+    let (converter, conv_row_bytes) = if target == DirectTarget::Rgb16 && is_native_u16 {
         (None, 0)
     } else {
         let u8_target_desc = match target {
             DirectTarget::Rgb8 | DirectTarget::Rgb16 | DirectTarget::RgbF32 => {
-                PixelDescriptor::RGB8_SRGB
+                PixelFormat::RGB8_SRGB
             }
-            DirectTarget::RgbaF32 => PixelDescriptor::RGBA8_SRGB,
-            DirectTarget::GrayF32 => PixelDescriptor::GRAY8_SRGB,
+            DirectTarget::RgbaF32 => PixelFormat::RGBA8_SRGB,
+            DirectTarget::GrayF32 => PixelFormat::GRAY8_SRGB,
         };
-        if native_desc == u8_target_desc {
+        if native_desc.layout() == u8_target_desc.layout() {
             (None, 0)
         } else {
-            let Ok(conv) = zenpixels_convert::RowConverter::new(native_desc, u8_target_desc) else {
+            // Typed convenience targets operate on existing coded samples in the
+            // native layout (matching `codec::to_imgvec`).
+            let input_spec = crate::pixel::default_spec(native_desc.layout());
+            let policy = zenpixels_convert::ConvertPolicy::permissive();
+            let Ok(conv) =
+                zenpixels_convert::RowPlan::build(&input_spec, &u8_target_desc, &policy, None)
+            else {
                 return Ok(None);
             };
-            (Some(conv), w * u8_target_desc.bytes_per_pixel())
+            (Some(conv), w * u8_target_desc.layout().bytes_per_pixel())
         }
     };
 
@@ -580,8 +590,8 @@ fn decode_via_row_converter_strided(
             return;
         }
 
-        let u8_row: &[u8] = if let Some(ref mut conv) = converter {
-            conv.convert_row(native_row, &mut conv_scratch, w as u32);
+        let u8_row: &[u8] = if let Some(ref conv) = converter {
+            let _ = conv.convert_row_at(y as u32, native_row, &mut conv_scratch, w as u32);
             &conv_scratch
         } else {
             native_row
