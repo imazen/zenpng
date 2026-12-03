@@ -337,9 +337,6 @@ where
 // ── Unfilter ────────────────────────────────────────────────────────
 
 /// Apply inverse filter to a row in-place given the previous (unfiltered) row.
-///
-/// Dispatches to SIMD-accelerated implementations (AVX2/SSE2) for Up, Paeth,
-/// Average, and Sub filters with bpp=4, falling back to scalar for other bpp.
 pub(crate) fn unfilter_row(
     filter_type: u8,
     row: &mut [u8],
@@ -347,6 +344,193 @@ pub(crate) fn unfilter_row(
     bpp: usize,
 ) -> crate::error::Result<()> {
     crate::simd::unfilter_row(filter_type, row, prev, bpp)
+}
+
+/// Fused out-of-place inverse filter: reads filtered bytes from `src` and writes
+/// unfiltered bytes directly to `dst` without an intermediate row copy.
+pub(crate) fn unfilter_row_from(
+    filter_type: u8,
+    src: &[u8],
+    dst: &mut [u8],
+    prev: &[u8],
+    bpp: usize,
+) -> crate::error::Result<()> {
+    crate::simd::unfilter_row_from(filter_type, src, dst, prev, bpp)
+}
+
+// ── Parsed PNG header (pre-IDAT) ────────────────────────────────────
+
+/// Parsed pre-IDAT PNG header, metadata, limits validation, and optional `iDOT`
+/// segment table. Built without allocating a [`zenflate::StreamDecompressor`]
+/// so stored-block, `iDOT` parallel, and single-IDAT one-shot paths avoid the
+/// ~320 KiB streaming decompressor allocation entirely.
+pub(crate) struct ParsedHeader {
+    pub ihdr: Ihdr,
+    pub ancillary: PngAncillary,
+    pub first_idat_pos: usize,
+    pub stride: usize,
+    pub bpp: usize,
+    pub chunk_warnings: Vec<crate::decode::PngWarning>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub idot: Option<alloc::vec::Vec<super::idot::IdotSegment>>,
+}
+
+/// Parse the PNG signature, IHDR, and all pre-IDAT chunks, validate limits and
+/// palette presence, and statically validate any `iDOT` table.
+pub(crate) fn parse_header(
+    data: &[u8],
+    config: &crate::decode::PngDecodeConfig,
+) -> crate::error::Result<ParsedHeader> {
+    // Validate signature
+    if data.len() < 8 || data[..8] != crate::chunk::PNG_SIGNATURE {
+        return Err(at!(PngError::NotPng("missing PNG signature".into())));
+    }
+
+    let mut chunks = ChunkIter::new_with_config(data, config.skip_critical_chunk_crc);
+
+    // First chunk must be IHDR
+    let ihdr_chunk = chunks
+        .next()
+        .ok_or_else(|| at!(PngError::Truncated("empty PNG (no chunks)".into())))??;
+    if ihdr_chunk.chunk_type != *b"IHDR" {
+        return Err(at!(PngError::Decode("first chunk is not IHDR".into())));
+    }
+    // Platform row-size check deferred until after `config.validate` below,
+    // so an over-cap image reports `LimitExceeded` on every pointer width.
+    let ihdr = Ihdr::parse_fields(ihdr_chunk.data)?;
+
+    // Collect pre-IDAT ancillary chunks
+    let mut ancillary = PngAncillary {
+        keep_unknown: config.collect_unknown_chunks,
+        ..Default::default()
+    };
+    let mut first_idat_pos = None;
+    // (chunk position, data range) of the iDOT chunk; a second iDOT
+    // makes the table ambiguous, so it is dropped (`Some(None)`).
+    let mut idot_chunk: Option<Option<(usize, usize, usize)>> = None;
+
+    while let Some(chunk_result) = chunks.next() {
+        let chunk = chunk_result?;
+        if chunk.chunk_type == *b"iDOT" {
+            let pos = chunks.pos() - 12 - chunk.data.len();
+            idot_chunk = Some(match idot_chunk {
+                None => Some((pos, pos + 8, pos + 8 + chunk.data.len())),
+                Some(_) => None,
+            });
+            continue;
+        }
+        if chunk.chunk_type == *b"IDAT" {
+            // Record position of the IDAT chunk header
+            // The iterator has advanced past this chunk, so back-calculate:
+            // current pos = end of this chunk, header was at pos - 12 - data.len()
+            first_idat_pos = Some(chunks.pos() - 12 - chunk.data.len());
+            break;
+        }
+        ancillary.collect(&chunk)?;
+    }
+
+    // Collect warnings from chunk CRC validation
+    let chunk_warnings = chunks.warnings;
+
+    let first_idat_pos =
+        first_idat_pos.ok_or_else(|| at!(PngError::Decode("no IDAT chunk found".into())))?;
+
+    // Validate palette for indexed images
+    if ihdr.is_indexed() && ancillary.palette.is_none() {
+        return Err(at!(PngError::Decode(
+            "indexed color type requires PLTE chunk".into(),
+        )));
+    }
+
+    // Apply limits
+    let output_bpp = output_bytes_per_pixel(&ihdr, &ancillary) as u32;
+    config.validate(ihdr.width, ihdr.height, output_bpp)?;
+    ihdr.check_row_fits_platform()?;
+
+    let stride = ihdr.stride()?;
+    let bpp = ihdr.filter_bpp();
+
+    let idot = match idot_chunk {
+        Some(Some((pos, ds, de))) => {
+            super::idot::validate(data, pos, &data[ds..de], &ihdr, first_idat_pos)
+        }
+        _ => None,
+    };
+
+    Ok(ParsedHeader {
+        ihdr,
+        ancillary,
+        first_idat_pos,
+        stride,
+        bpp,
+        chunk_warnings,
+        idot,
+    })
+}
+
+/// Scan past the IDAT run and collect late post-IDAT ancillary chunks and total
+/// compressed payload bytes (`IDAT` + `fdAT`).
+pub(crate) fn finish_metadata_from_data(
+    data: &[u8],
+    first_idat_pos: usize,
+    ancillary: &mut PngAncillary,
+) {
+    let mut pos = first_idat_pos;
+    let mut idat_bytes: u64 = 0;
+
+    // Skip all IDAT chunks (and sum their payload sizes for source-encoding
+    // analysis — zero extra cost since we're walking them anyway).
+    while pos + 12 <= data.len() {
+        let length = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+        let chunk_type: [u8; 4] = data[pos + 4..pos + 8].try_into().unwrap();
+        let Some(crc_end) = (pos + 8).checked_add(length).and_then(|v| v.checked_add(4)) else {
+            ancillary.idat_bytes = idat_bytes;
+            return;
+        };
+        if crc_end > data.len() {
+            ancillary.idat_bytes = idat_bytes;
+            return;
+        }
+        if chunk_type != *b"IDAT" {
+            break;
+        }
+        idat_bytes = idat_bytes.saturating_add(length as u64);
+        pos = crc_end;
+    }
+
+    // Now collect post-IDAT chunks (and continue summing fdAT bytes
+    // for APNG so `compressed_data_size` matches `detect::probe`).
+    while pos + 12 <= data.len() {
+        let length = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+        let chunk_type: [u8; 4] = data[pos + 4..pos + 8].try_into().unwrap();
+        let data_start = pos + 8;
+        let Some(data_end) = data_start.checked_add(length) else {
+            break;
+        };
+        let Some(crc_end) = data_end.checked_add(4) else {
+            break;
+        };
+
+        if crc_end > data.len() {
+            break;
+        }
+
+        if chunk_type == *b"IEND" {
+            break;
+        }
+
+        if chunk_type == *b"fdAT" {
+            idat_bytes = idat_bytes.saturating_add(length as u64);
+        }
+
+        let chunk_data = &data[data_start..data_end];
+        ancillary.collect_late(&ChunkRef {
+            chunk_type,
+            data: chunk_data,
+        });
+        pos = crc_end;
+    }
+    ancillary.idat_bytes = idat_bytes;
 }
 
 // ── RowDecoder ──────────────────────────────────────────────────────
@@ -373,137 +557,64 @@ pub(crate) struct RowDecoder<'a> {
     /// Warnings collected from chunk CRC validation.
     chunk_warnings: Vec<crate::decode::PngWarning>,
 
-    /// Validated `iDOT` segment table, if the file has a usable one.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    idot: Option<alloc::vec::Vec<super::idot::IdotSegment>>,
-
     /// Adler-32 is verified (strict decoding).
     verify_checksum: bool,
 }
 
 impl<'a> RowDecoder<'a> {
-    /// Create a new RowDecoder from PNG file bytes.
-    ///
-    /// Accepts `Cow<'a, [u8]>` so that callers can donate owned data
-    /// (making the decoder `'static`) or pass borrowed data for zero-copy.
-    pub fn new(
+    /// Create a new RowDecoder from PNG file bytes, setting
+    /// `ChecksumPolicy::Ignore` when `config.skip_decompression_checksum` is
+    /// true (for callers like `zencodec` / `decode_into_*` that do not
+    /// surface `PngWarning::DecompressionChecksumSkipped`).
+    pub(crate) fn new_ignore_warnings(
         data: Cow<'a, [u8]>,
         config: &crate::decode::PngDecodeConfig,
     ) -> crate::error::Result<Self> {
-        // Validate signature
-        if data.len() < 8 || data[..8] != crate::chunk::PNG_SIGNATURE {
-            return Err(at!(PngError::NotPng("missing PNG signature".into())));
-        }
+        let parsed = parse_header(&data, config)?;
+        Self::from_parsed(data, parsed, config, true)
+    }
 
-        let mut chunks = ChunkIter::new_with_config(&data, config.skip_critical_chunk_crc);
-
-        // First chunk must be IHDR
-        let ihdr_chunk = chunks
-            .next()
-            .ok_or_else(|| at!(PngError::Truncated("empty PNG (no chunks)".into())))??;
-        if ihdr_chunk.chunk_type != *b"IHDR" {
-            return Err(at!(PngError::Decode("first chunk is not IHDR".into())));
-        }
-        // Platform row-size check deferred until after `config.validate` below,
-        // so an over-cap image reports `LimitExceeded` on every pointer width.
-        let ihdr = Ihdr::parse_fields(ihdr_chunk.data)?;
-
-        // Collect pre-IDAT ancillary chunks
-        let mut ancillary = PngAncillary {
-            keep_unknown: config.collect_unknown_chunks,
-            ..Default::default()
-        };
-        let mut first_idat_pos = None;
-        // (chunk position, data range) of the iDOT chunk; a second iDOT
-        // makes the table ambiguous, so it is dropped (`Some(None)`).
-        let mut idot_chunk: Option<Option<(usize, usize, usize)>> = None;
-
-        while let Some(chunk_result) = chunks.next() {
-            let chunk = chunk_result?;
-            if chunk.chunk_type == *b"iDOT" {
-                let pos = chunks.pos() - 12 - chunk.data.len();
-                idot_chunk = Some(match idot_chunk {
-                    None => Some((pos, pos + 8, pos + 8 + chunk.data.len())),
-                    Some(_) => None,
-                });
-                continue;
-            }
-            if chunk.chunk_type == *b"IDAT" {
-                // Record position of the IDAT chunk header
-                // The iterator has advanced past this chunk, so back-calculate:
-                // current pos = end of this chunk, header was at pos - 12 - data.len()
-                first_idat_pos = Some(chunks.pos() - 12 - chunk.data.len());
-                break;
-            }
-            ancillary.collect(&chunk)?;
-        }
-
-        // Collect warnings from chunk CRC validation
-        let chunk_warnings = chunks.warnings;
-
-        let first_idat_pos =
-            first_idat_pos.ok_or_else(|| at!(PngError::Decode("no IDAT chunk found".into())))?;
-
-        // Validate palette for indexed images
-        if ihdr.is_indexed() && ancillary.palette.is_none() {
-            return Err(at!(PngError::Decode(
-                "indexed color type requires PLTE chunk".into(),
-            )));
-        }
-
-        // Apply limits
-        let output_bpp = output_bytes_per_pixel(&ihdr, &ancillary) as u32;
-        config.validate(ihdr.width, ihdr.height, output_bpp)?;
-        ihdr.check_row_fits_platform()?;
-
-        let stride = ihdr.stride()?;
-        let raw_row_bytes = ihdr.raw_row_bytes()?;
-        let bpp = ihdr.filter_bpp();
+    /// Construct a streaming [`RowDecoder`] from an already-parsed header.
+    pub(crate) fn from_parsed(
+        data: Cow<'a, [u8]>,
+        parsed: ParsedHeader,
+        config: &crate::decode::PngDecodeConfig,
+        ignore_warnings: bool,
+    ) -> crate::error::Result<Self> {
         // Inflate buffer: at least two rows (checked: `stride * 2` wrapped on
         // 32-bit for a max-width gray8 IHDR, stride == 2^31), and large enough
         // that zenflate's lookback compaction stays rare.
-        let capacity = crate::alloc_util::decode_buffer_capacity(stride, ihdr.height)?;
+        let capacity =
+            crate::alloc_util::decode_buffer_capacity(parsed.stride, parsed.ihdr.height)?;
 
-        // The two one-row scratches are bounded by the row width → default
-        // infallible, but honor an explicit `AllocPreference`. See
-        // `crate::alloc_util`.
-        let prev_row = crate::alloc_util::alloc_zeroed(config.alloc_pref, false, raw_row_bytes)?;
-        let current_row = crate::alloc_util::alloc_zeroed(config.alloc_pref, false, raw_row_bytes)?;
-
-        let idot = match idot_chunk {
-            Some(Some((pos, ds, de))) => {
-                super::idot::validate(&data, pos, &data[ds..de], &ihdr, first_idat_pos)
-            }
-            _ => None,
+        let checksum_policy = if !config.skip_decompression_checksum {
+            zenflate::ChecksumPolicy::Verify
+        } else if ignore_warnings {
+            zenflate::ChecksumPolicy::Ignore
+        } else {
+            zenflate::ChecksumPolicy::Report
         };
 
         // Create IDAT source and decompressor — data is moved into ChunkSource
-        let source = ChunkSource::idat(data, first_idat_pos, config.skip_critical_chunk_crc)?;
+        let source =
+            ChunkSource::idat(data, parsed.first_idat_pos, config.skip_critical_chunk_crc)?;
         let decompressor = Box::new(
-            zenflate::StreamDecompressor::zlib(source, capacity)
-                .with_skip_checksum(config.skip_decompression_checksum),
+            zenflate::StreamDecompressor::zlib(source, capacity).with_checksum(checksum_policy),
         );
 
         Ok(Self {
             decompressor,
-            ihdr,
-            ancillary,
-            first_idat_pos,
-            prev_row,
-            current_row,
+            ihdr: parsed.ihdr,
+            ancillary: parsed.ancillary,
+            first_idat_pos: parsed.first_idat_pos,
+            prev_row: Vec::new(),
+            current_row: Vec::new(),
             rows_yielded: 0,
-            stride,
-            bpp,
-            chunk_warnings,
-            idot,
+            stride: parsed.stride,
+            bpp: parsed.bpp,
+            chunk_warnings: parsed.chunk_warnings,
             verify_checksum: !config.skip_decompression_checksum,
         })
-    }
-
-    /// The validated `iDOT` segment table, if any.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn idot_segments(&self) -> Option<&[super::idot::IdotSegment]> {
-        self.idot.as_deref()
     }
 
     /// Get the IHDR info.
@@ -522,11 +633,6 @@ impl<'a> RowDecoder<'a> {
         &mut self.ancillary
     }
 
-    /// Byte offset of the first IDAT chunk header.
-    pub fn first_idat_pos(&self) -> usize {
-        self.first_idat_pos
-    }
-
     /// Yield the next unfiltered raw row, or None if all rows have been read.
     pub fn next_raw_row(&mut self) -> Option<crate::error::Result<&[u8]>> {
         if self.rows_yielded >= self.ihdr.height {
@@ -537,21 +643,25 @@ impl<'a> RowDecoder<'a> {
             return Some(Err(e));
         }
 
+        let raw_row_bytes = self.stride - 1;
+        if self.prev_row.len() != raw_row_bytes {
+            self.prev_row.resize(raw_row_bytes, 0);
+            self.current_row.resize(raw_row_bytes, 0);
+        }
+
         let peeked = self.decompressor.peek();
         let filter_byte = peeked[0];
-        let raw_row_bytes = self.stride - 1;
 
-        // Copy filtered data to current_row
-        self.current_row[..raw_row_bytes].copy_from_slice(&peeked[1..self.stride]);
-        self.decompressor.advance(self.stride);
-
-        // Apply inverse filter
-        if let Err(e) = unfilter_row(
+        // Fused copy + unfilter directly from decompressor buffer into current_row
+        let res = unfilter_row_from(
             filter_byte,
+            &peeked[1..self.stride],
             &mut self.current_row[..raw_row_bytes],
             &self.prev_row,
             self.bpp,
-        ) {
+        );
+        self.decompressor.advance(self.stride);
+        if let Err(e) = res {
             return Some(Err(e));
         }
 
@@ -616,12 +726,16 @@ impl<'a> RowDecoder<'a> {
         let filter_byte = peeked[0];
         let raw_row_bytes = self.stride - 1;
 
-        // Single copy: decompressor → dest
-        dest[..raw_row_bytes].copy_from_slice(&peeked[1..self.stride]);
+        // Single-pass fused unfilter: decompressor → dest using caller's prev slice
+        let res = unfilter_row_from(
+            filter_byte,
+            &peeked[1..self.stride],
+            &mut dest[..raw_row_bytes],
+            prev,
+            self.bpp,
+        );
         self.decompressor.advance(self.stride);
-
-        // Unfilter in-place using caller's prev slice
-        if let Err(e) = unfilter_row(filter_byte, &mut dest[..raw_row_bytes], prev, self.bpp) {
+        if let Err(e) = res {
             return Some(Err(e));
         }
 
@@ -650,65 +764,13 @@ impl<'a> RowDecoder<'a> {
 
     /// After all rows consumed, parse post-IDAT chunks for late metadata.
     pub fn finish_metadata(&mut self) {
-        // Scan forward from first_idat_pos to skip all IDAT chunks,
-        // then collect metadata from post-IDAT chunks.
         let data: &[u8] = self.decompressor.source_ref().file_data();
-        let mut pos = self.first_idat_pos;
-        let mut idat_bytes: u64 = 0;
+        finish_metadata_from_data(data, self.first_idat_pos, &mut self.ancillary);
+    }
 
-        // Skip all IDAT chunks (and sum their payload sizes for source-encoding
-        // analysis — zero extra cost since we're walking them anyway).
-        while pos + 12 <= data.len() {
-            let length = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-            let chunk_type: [u8; 4] = data[pos + 4..pos + 8].try_into().unwrap();
-            let Some(crc_end) = (pos + 8).checked_add(length).and_then(|v| v.checked_add(4)) else {
-                self.ancillary.idat_bytes = idat_bytes;
-                return;
-            };
-            if crc_end > data.len() {
-                self.ancillary.idat_bytes = idat_bytes;
-                return;
-            }
-            if chunk_type != *b"IDAT" {
-                break;
-            }
-            idat_bytes = idat_bytes.saturating_add(length as u64);
-            pos = crc_end;
-        }
-
-        // Now collect post-IDAT chunks (and continue summing fdAT bytes
-        // for APNG so `compressed_data_size` matches `detect::probe`).
-        while pos + 12 <= data.len() {
-            let length = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-            let chunk_type: [u8; 4] = data[pos + 4..pos + 8].try_into().unwrap();
-            let data_start = pos + 8;
-            let Some(data_end) = data_start.checked_add(length) else {
-                break;
-            };
-            let Some(crc_end) = data_end.checked_add(4) else {
-                break;
-            };
-
-            if crc_end > data.len() {
-                break;
-            }
-
-            if chunk_type == *b"IEND" {
-                break;
-            }
-
-            if chunk_type == *b"fdAT" {
-                idat_bytes = idat_bytes.saturating_add(length as u64);
-            }
-
-            let chunk_data = &data[data_start..data_end];
-            self.ancillary.collect_late(&ChunkRef {
-                chunk_type,
-                data: chunk_data,
-            });
-            pos = crc_end;
-        }
-        self.ancillary.idat_bytes = idat_bytes;
+    /// Consume the reader and return its ancillary metadata (after `finish_metadata`).
+    pub(crate) fn into_ancillary(self) -> PngAncillary {
+        self.ancillary
     }
 
     /// Collect decode-related warnings (chunk CRC skips, decompression checksum).

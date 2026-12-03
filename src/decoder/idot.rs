@@ -34,7 +34,7 @@ use crate::error::PngError;
 
 use super::postprocess::RowExpander;
 #[cfg(not(target_arch = "wasm32"))]
-use super::row::{ChunkSource, unfilter_row};
+use super::row::{ChunkSource, unfilter_row_from};
 
 /// Upper bound on accepted segment counts. Apple writes 2; zenpng's encoder
 /// writes at most this many.
@@ -259,11 +259,13 @@ struct Geometry {
     raw_row_bytes: usize,
     bpp: usize,
     out_row_bytes: usize,
+    dst_stride: usize,
     capacity: usize,
     skip_crc: bool,
 }
 
-/// Decode `segs` in parallel into `out` (`height × out_row_bytes` bytes).
+/// Decode `segs` in parallel into `out`, where each row begins at
+/// `y * dst_stride` and holds `out_row_bytes` active bytes (`dst_stride >= out_row_bytes`).
 ///
 /// `out_row_bytes` must equal `raw_row_bytes` for [`Sink::Raw`].
 #[allow(clippy::too_many_arguments)]
@@ -275,6 +277,7 @@ pub(crate) fn decode_parallel(
     workers: usize,
     sink: Sink<'_>,
     out: &mut [u8],
+    dst_stride: usize,
     skip_crc: bool,
     pin: Option<&crate::affinity::Pin>,
     cancel: &dyn Stop,
@@ -290,17 +293,28 @@ pub(crate) fn decode_parallel(
         raw_row_bytes,
         bpp: ihdr.filter_bpp(),
         out_row_bytes,
+        dst_stride,
         capacity: crate::alloc_util::decode_buffer_capacity(stride, ihdr.height)?,
         skip_crc,
     };
-    debug_assert_eq!(out.len(), ihdr.height as usize * out_row_bytes);
+    debug_assert!(dst_stride >= out_row_bytes);
+    debug_assert!(
+        ihdr.height == 0 || out.len() >= (ihdr.height as usize - 1) * dst_stride + out_row_bytes
+    );
 
     // One work unit per segment, claimed dynamically: a worker on a fast
-    // core simply takes more segments.
+    // core simply takes more segments. The last segment takes the remainder
+    // of `out` because strided caller buffers need not include trailing
+    // padding after the final row.
     let mut units = Vec::with_capacity(segs.len());
     let mut rest = out;
+    let last_idx = segs.len().saturating_sub(1);
     for (i, seg) in segs.iter().enumerate() {
-        let (a, b) = rest.split_at_mut(seg.rows as usize * out_row_bytes);
+        if i == last_idx {
+            units.push((i, rest));
+            break;
+        }
+        let (a, b) = rest.split_at_mut(seg.rows as usize * dst_stride);
         units.push((i, a));
         rest = b;
     }
@@ -494,26 +508,32 @@ fn run_worker(
             }
             match sink {
                 Sink::Raw => {
-                    let at = out_row * geo.raw_row_bytes;
+                    let at = out_row * geo.dst_stride;
                     let (done, rest) = out.split_at_mut(at);
                     let dest = &mut rest[..geo.raw_row_bytes];
-                    dest.copy_from_slice(&peeked[1..geo.stride]);
                     let prev = if worker_first {
                         &zero_row[..]
                     } else {
-                        &done[at - geo.raw_row_bytes..]
+                        let prev_at = (out_row - 1) * geo.dst_stride;
+                        &done[prev_at..prev_at + geo.raw_row_bytes]
                     };
-                    unfilter_row(filter, dest, prev, geo.bpp).map_err(|_| WorkerErr::Fallback)?;
+                    unfilter_row_from(filter, &peeked[1..geo.stride], dest, prev, geo.bpp)
+                        .map_err(|_| WorkerErr::Fallback)?;
                 }
                 Sink::Post { expander } => {
-                    cur_raw.copy_from_slice(&peeked[1..geo.stride]);
                     if worker_first {
                         prev_raw.fill(0);
                     }
-                    unfilter_row(filter, &mut cur_raw, &prev_raw, geo.bpp)
-                        .map_err(|_| WorkerErr::Fallback)?;
-                    let n = geo.out_row_bytes;
-                    expander.expand(&cur_raw, &mut out[out_row * n..(out_row + 1) * n]);
+                    unfilter_row_from(
+                        filter,
+                        &peeked[1..geo.stride],
+                        &mut cur_raw,
+                        &prev_raw,
+                        geo.bpp,
+                    )
+                    .map_err(|_| WorkerErr::Fallback)?;
+                    let row_start = out_row * geo.dst_stride;
+                    expander.expand(&cur_raw, &mut out[row_start..row_start + geo.out_row_bytes]);
                     core::mem::swap(&mut prev_raw, &mut cur_raw);
                 }
             }

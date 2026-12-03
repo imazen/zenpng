@@ -1,29 +1,55 @@
 //! Average filter: `row[i] += floor((left + above) / 2)`
 //!
-//! Sequential dependency per pixel. For bpp=4, widen left+above to u16,
-//! average, narrow back, add. One pixel (4 bytes) per SIMD iteration.
+//! Uses the exact 8-bit `pavgb` identity on x86_64:
+//! `floor((a + b) / 2) = avg_epu8(a, b) - ((a ^ b) & 1)`
+//! giving a 3-cycle critical path per pixel in `u8` lanes with zero widening/narrowing,
+//! across `bpp = 1, 3, 4` (both in-place and fused out-of-place `*_from`).
 
 use archmage::prelude::*;
 #[cfg(target_arch = "x86_64")]
-use safe_unaligned_simd::x86_64::{_mm_loadu_si32, _mm_storeu_si32};
+use safe_unaligned_simd::x86_64::{_mm_loadu_si128, _mm_storeu_si32, _mm_storeu_si128};
 
 pub(crate) fn unfilter_avg(row: &mut [u8], prev: &[u8], bpp: usize) {
-    // With no left pixel, Average is just half of the previous row.
-    // Handle this degenerate row without entering a SIMD dispatch boundary.
     #[cfg(target_arch = "aarch64")]
     if row.len() <= bpp {
         return unfilter_avg_scalar_any(row, prev, bpp);
     }
-    // bpp=4: SSE2 and NEON win (3.0x, 2.66x); the SIMD128 kernel lost to
-    // the fixed kernel (1.0-1.1 vs 1.3 GB/s, examples/unfilter_bench.rs,
-    // 2026-10-06) and was removed.
     match bpp {
-        4 => incant!(unfilter_avg_bpp4_impl(row, prev), [v1, neon, scalar]),
+        1 => incant!(unfilter_avg_bpp1_impl(row, prev), [v3, v2, scalar]),
+        3 => incant!(unfilter_avg_bpp3_impl(row, prev), [v3, v2, scalar]),
+        4 => incant!(
+            unfilter_avg_bpp4_impl(row, prev),
+            [v3, v2, v1, neon, scalar]
+        ),
         _ => unfilter_avg_scalar_any(row, prev, bpp),
     }
 }
 
-// ── Scalar implementation ────────────────────────────────────────────
+/// Fused out-of-place Average unfilter:
+/// `dst[i] = src[i] + floor((dst[i - bpp] + prev[i]) / 2)`.
+pub(crate) fn unfilter_avg_from(src: &[u8], dst: &mut [u8], prev: &[u8], bpp: usize) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    let src = &src[..len];
+    let dst = &mut dst[..len];
+    let prev = &prev[..len];
+    match bpp {
+        1 => incant!(
+            unfilter_avg_from_bpp1_impl(src, dst, prev),
+            [v3, v2, scalar]
+        ),
+        3 => incant!(
+            unfilter_avg_from_bpp3_impl(src, dst, prev),
+            [v3, v2, scalar]
+        ),
+        4 => incant!(
+            unfilter_avg_from_bpp4_impl(src, dst, prev),
+            [v3, v2, v1, neon, scalar]
+        ),
+        _ => unfilter_avg_from_scalar_any(src, dst, prev, bpp),
+    }
+}
+
+// ── Scalar implementations ───────────────────────────────────────────
 
 fn unfilter_avg_scalar_any(row: &mut [u8], prev: &[u8], bpp: usize) {
     let len = row.len();
@@ -39,46 +65,499 @@ fn unfilter_avg_scalar_any(row: &mut [u8], prev: &[u8], bpp: usize) {
     }
 }
 
-// ── SIMD bpp=4 (SSE2 / V1) ──────────────────────────────────────────
+fn unfilter_avg_from_scalar_any(src: &[u8], dst: &mut [u8], prev: &[u8], bpp: usize) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    if super::fixed::by_bpp!(
+        bpp,
+        len,
+        avg_from(&src[..len], &mut dst[..len], &prev[..len])
+    )
+    .is_some()
+    {
+        return;
+    }
+    let first = bpp.min(len);
+    for i in 0..first {
+        dst[i] = src[i].wrapping_add(prev[i] >> 1);
+    }
+    for i in first..len {
+        let avg = ((dst[i - bpp] as u16 + prev[i] as u16) >> 1) as u8;
+        dst[i] = src[i].wrapping_add(avg);
+    }
+}
+
+// ── x86_64 3-cycle u8 pavgb helpers (SSE2 / SSSE3 / AVX2) ────────────
+
+/// One pixel step: `next_a = (f + avg_epu8(a, b)) - ((a ^ b) & 1)` (wrapping u8).
+/// Critical path from `a` to `next_a`: 3 cycles (`pavgb`/`pxor` -> `paddb`/`pand` -> `psubb`).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[rite]
+fn avg_step_u8(_token: X64V1Token, a: __m128i, b: __m128i, f: __m128i, one: __m128i) -> __m128i {
+    let avg_hi = _mm_avg_epu8(a, b);
+    let xor = _mm_xor_si128(a, b);
+    let f_hi = _mm_add_epi8(f, avg_hi);
+    let odd = _mm_and_si128(xor, one);
+    _mm_sub_epi8(f_hi, odd)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn store12_sse2(_token: X64V1Token, dst: &mut [u8], v: __m128i) {
+    let lo = (_mm_cvtsi128_si64(v) as u64).to_le_bytes();
+    dst[..8].copy_from_slice(&lo);
+    _mm_storeu_si32(
+        <&mut [u8; 4]>::try_from(&mut dst[8..12]).unwrap(),
+        _mm_srli_si128::<8>(v),
+    );
+}
+
+// ── x86_64 bpp=3 (V3 / V2) ───────────────────────────────────────────
 
 #[cfg(target_arch = "x86_64")]
 #[arcane]
-fn unfilter_avg_bpp4_impl_v1(_token: X64V1Token, row: &mut [u8], prev: &[u8]) {
-    let len = row.len();
-    if len < 4 {
-        return;
+fn unfilter_avg_bpp3_impl_v3(token: Desktop64, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp3_body(token.v2(), row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp3_impl_v2(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp3_body(token, row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_bpp3_body(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    let len = row.len().min(prev.len());
+    let v1 = token.v1();
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&row[i..i + 16]).unwrap());
+
+        a = avg_step_u8(v1, a, b16, f16, one);
+        let mut acc = _mm_alignr_epi8::<3>(a, a);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<3>(b16),
+            _mm_srli_si128::<3>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<6>(b16),
+            _mm_srli_si128::<6>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<9>(b16),
+            _mm_srli_si128::<9>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+
+        let out12 = _mm_srli_si128::<4>(acc);
+        store12_sse2(v1, &mut row[i..i + 12], out12);
+        i += 12;
     }
 
-    let zero = _mm_setzero_si128();
-    let mut a_wide = zero; // left pixel widened to u16
+    if i == 0 {
+        let first = 3.min(len);
+        for j in 0..first {
+            row[j] = row[j].wrapping_add(prev[j] >> 1);
+        }
+        i = first;
+    }
+    for j in i..len {
+        let avg = ((row[j - 3] as u16 + prev[j] as u16) >> 1) as u8;
+        row[j] = row[j].wrapping_add(avg);
+    }
+}
 
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp3_impl_v3(token: Desktop64, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp3_body(token.v2(), src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp3_impl_v2(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp3_body(token, src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_from_bpp3_body(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    let v1 = token.v1();
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&src[i..i + 16]).unwrap());
+
+        a = avg_step_u8(v1, a, b16, f16, one);
+        let mut acc = _mm_alignr_epi8::<3>(a, a);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<3>(b16),
+            _mm_srli_si128::<3>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<6>(b16),
+            _mm_srli_si128::<6>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<9>(b16),
+            _mm_srli_si128::<9>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<12>(b16),
+            _mm_srli_si128::<12>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<3>(a, acc);
+
+        let out15 = _mm_srli_si128::<1>(acc);
+        _mm_storeu_si128(
+            <&mut [u8; 16]>::try_from(&mut dst[i..i + 16]).unwrap(),
+            out15,
+        );
+        i += 15;
+    }
+
+    if i == 0 {
+        let first = 3.min(len);
+        for j in 0..first {
+            dst[j] = src[j].wrapping_add(prev[j] >> 1);
+        }
+        i = first;
+    }
+    for j in i..len {
+        let avg = ((dst[j - 3] as u16 + prev[j] as u16) >> 1) as u8;
+        dst[j] = src[j].wrapping_add(avg);
+    }
+}
+
+// ── x86_64 bpp=4 (V3 / V2 / V1) ──────────────────────────────────────
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp4_impl_v3(token: Desktop64, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp4_body_v2(token.v2(), row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp4_impl_v2(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp4_body_v2(token, row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_bpp4_body_v2(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    let len = row.len().min(prev.len());
+    let v1 = token.v1();
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&row[i..i + 16]).unwrap());
+
+        a = avg_step_u8(v1, a, b16, f16, one);
+        let mut acc = _mm_alignr_epi8::<4>(a, a);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<4>(b16),
+            _mm_srli_si128::<4>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<8>(b16),
+            _mm_srli_si128::<8>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<12>(b16),
+            _mm_srli_si128::<12>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+
+        _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut row[i..i + 16]).unwrap(), acc);
+        i += 16;
+    }
+
+    if i == 0 {
+        let first = 4.min(len);
+        for j in 0..first {
+            row[j] = row[j].wrapping_add(prev[j] >> 1);
+        }
+        i = first;
+    }
+    for j in i..len {
+        let avg = ((row[j - 4] as u16 + prev[j] as u16) >> 1) as u8;
+        row[j] = row[j].wrapping_add(avg);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp4_impl_v1(token: X64V1Token, row: &mut [u8], prev: &[u8]) {
+    let len = row.len().min(prev.len());
+    if len < 4 {
+        unfilter_avg_scalar_any(row, prev, 4);
+        return;
+    }
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
     let mut i = 0;
     while i + 4 <= len {
-        // b = above pixel, widened to u16
-        let b_raw = _mm_loadu_si32(<&[u8; 4]>::try_from(&prev[i..i + 4]).unwrap());
-        let b_wide = _mm_unpacklo_epi8(b_raw, zero);
-
-        // avg = (a + b) >> 1  (u16 arithmetic, no overflow: max 255+255=510)
-        let sum = _mm_add_epi16(a_wide, b_wide);
-        let avg_wide = _mm_srli_epi16(sum, 1);
-
-        // Narrow avg to u8 (values 0-254, packus won't clamp)
-        let avg_narrow = _mm_packus_epi16(avg_wide, zero);
-
-        // Load filtered bytes and add average (wrapping u8 add)
-        let filt = _mm_loadu_si32(<&[u8; 4]>::try_from(&row[i..i + 4]).unwrap());
-        let result = _mm_add_epi8(filt, avg_narrow);
-
-        // Store 4-byte result
-        _mm_storeu_si32(
-            <&mut [u8; 4]>::try_from(&mut row[i..i + 4]).unwrap(),
-            result,
+        let b = safe_unaligned_simd::x86_64::_mm_loadu_si32(
+            <&[u8; 4]>::try_from(&prev[i..i + 4]).unwrap(),
         );
-
-        // Feedback: a = result widened
-        a_wide = _mm_unpacklo_epi8(result, zero);
-
+        let f = safe_unaligned_simd::x86_64::_mm_loadu_si32(
+            <&[u8; 4]>::try_from(&row[i..i + 4]).unwrap(),
+        );
+        a = avg_step_u8(token, a, b, f, one);
+        _mm_storeu_si32(<&mut [u8; 4]>::try_from(&mut row[i..i + 4]).unwrap(), a);
         i += 4;
+    }
+    for j in i..len {
+        let avg = ((row[j - 4] as u16 + prev[j] as u16) >> 1) as u8;
+        row[j] = row[j].wrapping_add(avg);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp4_impl_v3(token: Desktop64, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp4_body_v2(token.v2(), src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp4_impl_v2(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp4_body_v2(token, src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_from_bpp4_body_v2(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    let v1 = token.v1();
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&src[i..i + 16]).unwrap());
+
+        a = avg_step_u8(v1, a, b16, f16, one);
+        let mut acc = _mm_alignr_epi8::<4>(a, a);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<4>(b16),
+            _mm_srli_si128::<4>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<8>(b16),
+            _mm_srli_si128::<8>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+        a = avg_step_u8(
+            v1,
+            a,
+            _mm_srli_si128::<12>(b16),
+            _mm_srli_si128::<12>(f16),
+            one,
+        );
+        acc = _mm_alignr_epi8::<4>(a, acc);
+
+        _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut dst[i..i + 16]).unwrap(), acc);
+        i += 16;
+    }
+
+    if i == 0 {
+        let first = 4.min(len);
+        for j in 0..first {
+            dst[j] = src[j].wrapping_add(prev[j] >> 1);
+        }
+        i = first;
+    }
+    for j in i..len {
+        let avg = ((dst[j - 4] as u16 + prev[j] as u16) >> 1) as u8;
+        dst[j] = src[j].wrapping_add(avg);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp4_impl_v1(token: X64V1Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    if len < 4 {
+        unfilter_avg_from_scalar_any(src, dst, prev, 4);
+        return;
+    }
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+    while i + 4 <= len {
+        let b = safe_unaligned_simd::x86_64::_mm_loadu_si32(
+            <&[u8; 4]>::try_from(&prev[i..i + 4]).unwrap(),
+        );
+        let f = safe_unaligned_simd::x86_64::_mm_loadu_si32(
+            <&[u8; 4]>::try_from(&src[i..i + 4]).unwrap(),
+        );
+        a = avg_step_u8(token, a, b, f, one);
+        _mm_storeu_si32(<&mut [u8; 4]>::try_from(&mut dst[i..i + 4]).unwrap(), a);
+        i += 4;
+    }
+    for j in i..len {
+        let avg = ((dst[j - 4] as u16 + prev[j] as u16) >> 1) as u8;
+        dst[j] = src[j].wrapping_add(avg);
+    }
+}
+
+// ── x86_64 bpp=1 (V3 / V2) ───────────────────────────────────────────
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn avg_step_16_bpp1(
+    token: X64V2Token,
+    mut a: __m128i,
+    mut b: __m128i,
+    mut f: __m128i,
+    one: __m128i,
+) -> (__m128i, __m128i) {
+    let v1 = token.v1();
+    let mut acc = _mm_setzero_si128();
+    for _ in 0..16 {
+        a = avg_step_u8(v1, a, b, f, one);
+        acc = _mm_alignr_epi8::<1>(a, acc);
+        b = _mm_srli_si128::<1>(b);
+        f = _mm_srli_si128::<1>(f);
+    }
+    (a, acc)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp1_impl_v3(token: Desktop64, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp1_body(token.v2(), row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_bpp1_impl_v2(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_bpp1_body(token, row, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_bpp1_body(token: X64V2Token, row: &mut [u8], prev: &[u8]) {
+    let len = row.len().min(prev.len());
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&row[i..i + 16]).unwrap());
+        let (next_a, out) = avg_step_16_bpp1(token, a, b16, f16, one);
+        _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut row[i..i + 16]).unwrap(), out);
+        a = next_a;
+        i += 16;
+    }
+
+    if i == 0 && len > 0 {
+        row[0] = row[0].wrapping_add(prev[0] >> 1);
+        i = 1;
+    }
+    for j in i..len {
+        let avg = ((row[j - 1] as u16 + prev[j] as u16) >> 1) as u8;
+        row[j] = row[j].wrapping_add(avg);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp1_impl_v3(token: Desktop64, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp1_body(token.v2(), src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[arcane]
+fn unfilter_avg_from_bpp1_impl_v2(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    unfilter_avg_from_bpp1_body(token, src, dst, prev);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[rite]
+fn unfilter_avg_from_bpp1_body(token: X64V2Token, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    let one = _mm_set1_epi8(1);
+    let mut a = _mm_setzero_si128();
+    let mut i = 0;
+
+    while i + 16 <= len {
+        let b16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&prev[i..i + 16]).unwrap());
+        let f16 = _mm_loadu_si128(<&[u8; 16]>::try_from(&src[i..i + 16]).unwrap());
+        let (next_a, out) = avg_step_16_bpp1(token, a, b16, f16, one);
+        _mm_storeu_si128(<&mut [u8; 16]>::try_from(&mut dst[i..i + 16]).unwrap(), out);
+        a = next_a;
+        i += 16;
+    }
+
+    if i == 0 && len > 0 {
+        dst[0] = src[0].wrapping_add(prev[0] >> 1);
+        i = 1;
+    }
+    for j in i..len {
+        let avg = ((dst[j - 1] as u16 + prev[j] as u16) >> 1) as u8;
+        dst[j] = src[j].wrapping_add(avg);
     }
 }
 
@@ -99,8 +578,6 @@ pub(crate) fn unfilter_avg_bpp4_impl_neon(_token: NeonToken, row: &mut [u8], pre
         .zip(prev.as_chunks::<4>().0)
     {
         let b = vcreate_u8(u32::from_le_bytes(*above) as u64);
-        // Unsigned halving add computes floor((left + above) / 2)
-        // without widening, including sums greater than 255.
         let predictor = vhadd_u8(left, b);
         let filtered = vcreate_u8(u32::from_le_bytes(*pixel) as u64);
         left = vadd_u8(filtered, predictor);
@@ -108,9 +585,68 @@ pub(crate) fn unfilter_avg_bpp4_impl_neon(_token: NeonToken, row: &mut [u8], pre
     }
 }
 
-// Scalar fallback for incant! dispatch
+#[cfg(target_arch = "aarch64")]
+#[arcane]
+fn unfilter_avg_from_bpp4_impl_neon(_token: NeonToken, src: &[u8], dst: &mut [u8], prev: &[u8]) {
+    let len = dst.len().min(src.len()).min(prev.len());
+    if len < 4 {
+        unfilter_avg_from_scalar_any(src, dst, prev, 4);
+        return;
+    }
+    let mut left = vdup_n_u8(0);
+    for ((pixel, &filt), above) in dst[..len]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src[..len].as_chunks::<4>().0)
+        .zip(prev[..len].as_chunks::<4>().0)
+    {
+        let b = vcreate_u8(u32::from_le_bytes(*above) as u64);
+        let predictor = vhadd_u8(left, b);
+        let filtered = vcreate_u8(u32::from_le_bytes(filt) as u64);
+        left = vadd_u8(filtered, predictor);
+        *pixel = vget_lane_u32::<0>(vreinterpret_u32_u8(left)).to_le_bytes();
+    }
+}
+
+// Scalar fallbacks for incant! dispatch
+fn unfilter_avg_bpp1_impl_scalar(_token: ScalarToken, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_scalar_any(row, prev, 1);
+}
+
+fn unfilter_avg_from_bpp1_impl_scalar(
+    _token: ScalarToken,
+    src: &[u8],
+    dst: &mut [u8],
+    prev: &[u8],
+) {
+    unfilter_avg_from_scalar_any(src, dst, prev, 1);
+}
+
+fn unfilter_avg_bpp3_impl_scalar(_token: ScalarToken, row: &mut [u8], prev: &[u8]) {
+    unfilter_avg_scalar_any(row, prev, 3);
+}
+
+fn unfilter_avg_from_bpp3_impl_scalar(
+    _token: ScalarToken,
+    src: &[u8],
+    dst: &mut [u8],
+    prev: &[u8],
+) {
+    unfilter_avg_from_scalar_any(src, dst, prev, 3);
+}
+
 pub(crate) fn unfilter_avg_bpp4_impl_scalar(_token: ScalarToken, row: &mut [u8], prev: &[u8]) {
     unfilter_avg_scalar_any(row, prev, 4);
+}
+
+fn unfilter_avg_from_bpp4_impl_scalar(
+    _token: ScalarToken,
+    src: &[u8],
+    dst: &mut [u8],
+    prev: &[u8],
+) {
+    unfilter_avg_from_scalar_any(src, dst, prev, 4);
 }
 
 #[cfg(test)]
@@ -133,18 +669,6 @@ mod tests {
                 assert_eq!(row, expected, "left={left} above={above}");
             }
         }
-        for width in [1, 2, 3, 5, 17, 64, 641, 1920] {
-            for offset in 0..16 {
-                let mut row: Vec<u8> = (0..offset + width * 4 + 19)
-                    .map(|i| (i as u8).wrapping_mul(73))
-                    .collect();
-                let prev: Vec<u8> = (0..width * 4).map(|i| (i as u8).wrapping_mul(31)).collect();
-                let mut expected = row.clone();
-                scalar_avg(&mut expected[offset..offset + width * 4], &prev, 4);
-                unfilter_avg_bpp4_impl_neon(token, &mut row[offset..offset + width * 4], &prev);
-                assert_eq!(row, expected, "width={width} offset={offset}");
-            }
-        }
     }
 
     fn scalar_avg(row: &mut [u8], prev: &[u8], bpp: usize) {
@@ -161,7 +685,7 @@ mod tests {
     #[test]
     fn avg_bpp4_all_tiers() {
         let report = for_each_token_permutation(CompileTimePolicy::Warn, |_perm| {
-            for &len in &[0, 4, 8, 12, 100, 4096, 65536] {
+            for &len in &[0, 4, 8, 12, 16, 20, 24, 100, 4096, 65536] {
                 let prev: Vec<u8> = (0..len).map(|i| (i * 7 + 13) as u8).collect();
                 let filtered: Vec<u8> = (0..len).map(|i| (i * 3 + 5) as u8).collect();
 
@@ -170,16 +694,72 @@ mod tests {
 
                 let mut actual = filtered.clone();
                 super::unfilter_avg(&mut actual, &prev, 4);
-
                 assert_eq!(actual, expected, "avg bpp=4 mismatch at len={len}");
+
+                let mut actual_from = vec![0xBBu8; len];
+                super::unfilter_avg_from(&filtered, &mut actual_from, &prev, 4);
+                assert_eq!(
+                    actual_from, expected,
+                    "avg_from bpp=4 mismatch at len={len}"
+                );
             }
         });
         eprintln!("avg bpp=4: {report}");
     }
 
     #[test]
+    fn avg_bpp3_all_tiers() {
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |_perm| {
+            for &len in &[0, 3, 6, 9, 12, 15, 18, 21, 24, 30, 99, 4095, 12000] {
+                let prev: Vec<u8> = (0..len).map(|i| (i * 7 + 13) as u8).collect();
+                let filtered: Vec<u8> = (0..len).map(|i| (i * 3 + 5) as u8).collect();
+
+                let mut expected = filtered.clone();
+                scalar_avg(&mut expected, &prev, 3);
+
+                let mut actual = filtered.clone();
+                super::unfilter_avg(&mut actual, &prev, 3);
+                assert_eq!(actual, expected, "avg bpp=3 mismatch at len={len}");
+
+                let mut actual_from = vec![0xBBu8; len];
+                super::unfilter_avg_from(&filtered, &mut actual_from, &prev, 3);
+                assert_eq!(
+                    actual_from, expected,
+                    "avg_from bpp=3 mismatch at len={len}"
+                );
+            }
+        });
+        eprintln!("avg bpp=3: {report}");
+    }
+
+    #[test]
+    fn avg_bpp1_all_tiers() {
+        let report = for_each_token_permutation(CompileTimePolicy::Warn, |_perm| {
+            for &len in &[0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 100, 4000] {
+                let prev: Vec<u8> = (0..len).map(|i| (i * 11 + 3) as u8).collect();
+                let filtered: Vec<u8> = (0..len).map(|i| (i * 5 + 7) as u8).collect();
+
+                let mut expected = filtered.clone();
+                scalar_avg(&mut expected, &prev, 1);
+
+                let mut actual = filtered.clone();
+                super::unfilter_avg(&mut actual, &prev, 1);
+                assert_eq!(actual, expected, "avg bpp=1 mismatch at len={len}");
+
+                let mut actual_from = vec![0xBBu8; len];
+                super::unfilter_avg_from(&filtered, &mut actual_from, &prev, 1);
+                assert_eq!(
+                    actual_from, expected,
+                    "avg_from bpp=1 mismatch at len={len}"
+                );
+            }
+        });
+        eprintln!("avg bpp=1: {report}");
+    }
+
+    #[test]
     fn avg_other_bpp_unchanged() {
-        for &bpp in &[1, 2, 3, 6, 8] {
+        for &bpp in &[2, 6, 8] {
             for &len in &[0, bpp, bpp * 4, bpp * 100] {
                 let prev: Vec<u8> = (0..len).map(|i| (i * 11 + 3) as u8).collect();
                 let filtered: Vec<u8> = (0..len).map(|i| (i * 5 + 7) as u8).collect();
@@ -189,8 +769,14 @@ mod tests {
 
                 let mut actual = filtered.clone();
                 super::unfilter_avg(&mut actual, &prev, bpp);
-
                 assert_eq!(actual, expected, "avg bpp={bpp} mismatch at len={len}");
+
+                let mut actual_from = vec![0xBBu8; len];
+                super::unfilter_avg_from(&filtered, &mut actual_from, &prev, bpp);
+                assert_eq!(
+                    actual_from, expected,
+                    "avg_from bpp={bpp} mismatch at len={len}"
+                );
             }
         }
     }

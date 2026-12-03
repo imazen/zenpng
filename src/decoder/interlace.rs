@@ -14,7 +14,7 @@ use crate::error::PngError;
 use whereat::at;
 
 use super::postprocess::{OutputFormat, RowExpander};
-use super::row::{ChunkSource, unfilter_row};
+use super::row::{ChunkSource, unfilter_row_from};
 
 // ── Adam7 interlacing ───────────────────────────────────────────────
 
@@ -177,15 +177,15 @@ pub(crate) fn decode_interlaced(
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
-            current_row[..raw_row_bytes].copy_from_slice(&peeked[1..pass_stride]);
-            decompressor.advance(pass_stride);
-
-            unfilter_row(
+            let res = unfilter_row_from(
                 filter_byte,
+                &peeked[1..pass_stride],
                 &mut current_row[..raw_row_bytes],
                 &prev_row,
                 bpp,
-            )?;
+            );
+            decompressor.advance(pass_stride);
+            res?;
 
             expander.expand(&current_row[..raw_row_bytes], &mut row_buf);
 
