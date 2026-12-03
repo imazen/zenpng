@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zenpng/latest?style=flat-square)](https://github.com/imazen/zenpng/releases)
+
 All notable changes to zenpng are documented here.
 
 ## [Unreleased]
