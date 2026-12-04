@@ -423,7 +423,9 @@ fn details_name_native_fields_and_reasons() {
     assert!(detail_of("zTXt", 0).contains("inflated text, 9 bytes: \"a comment\""));
     // Uncompressed iTXt text is in the file's bytes already: no quote.
     assert!(!detail_of("iTXt", 1).contains("inflated text"));
-    assert!(detail_of("fdAT", 0).contains("sequence numbers are not checked"));
+    assert!(
+        detail_of("fdAT", 0).contains("sequence numbers are validated by the animation decoder")
+    );
     // The IDAT run carries one remark: the zlib footer the default decode does not verify.
     assert!(detail_of("IDAT", 0).contains("Adler-32"));
 }
@@ -904,7 +906,7 @@ fn run_with(bytes: &[u8], policy: zencodec::decode::DecodePolicy) -> Inventory {
     inv
 }
 
-/// A strict policy makes ChunkIter skip a bad-CRC ancillary chunk silently; the
+/// A strict policy makes ChunkIter report and skip a bad-CRC ancillary chunk; the
 /// inventory says Dropped and the decode agrees (no EXIF in `ImageInfo`), while the
 /// default policy still reads the chunk.
 #[test]
@@ -954,11 +956,10 @@ fn strict_policy_drops_bad_crc_ancillary_chunks() {
     }
 }
 
-/// Critical-chunk CRCs are verified by the zencodec decode path's probe pre-check
-/// even though the decode config skips them; the inventory says so.
+/// Inventory reports a critical CRC mismatch regardless of decode policy.
 #[test]
-fn bad_critical_crc_is_flagged_and_decode_agrees() {
-    use zencodec::decode::Decode;
+fn bad_critical_crc_is_flagged_and_respects_decode_policy() {
+    use zencodec::decode::{Decode, DecodePolicy};
     let mut png = SIG.to_vec();
     png.extend(ihdr(2, 1, 8, 2));
     let mut idat = chunk(b"IDAT", &zlib_stored(&[0, 1, 2, 3, 4, 5, 6]));
@@ -976,6 +977,17 @@ fn bad_critical_crc_is_flagged_and_decode_agrees() {
     assert!(
         PngDecoderConfig::new()
             .job()
+            .decoder(png.as_slice().into(), &[])
+            .unwrap()
+            .decode()
+            .is_ok()
+    );
+    let strict = PngDecoderConfig::new()
+        .job()
+        .try_with_policy(DecodePolicy::none().with_strict(true))
+        .unwrap();
+    assert!(
+        strict
             .decoder(png.as_slice().into(), &[])
             .unwrap()
             .decode()

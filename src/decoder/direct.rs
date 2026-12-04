@@ -104,7 +104,13 @@ pub(crate) fn decode_native_into_strided<'a>(
     let is_copy = expander.is_copy();
 
     if h == 0 {
-        row::finish_metadata_from_data(&data, first_idat_pos, &mut parsed.ancillary);
+        row::finish_metadata_from_data(
+            &data,
+            first_idat_pos,
+            &mut parsed.ancillary,
+            config.skip_critical_chunk_crc,
+            &mut parsed.chunk_warnings,
+        );
         return Ok(parsed.ancillary);
     }
 
@@ -142,7 +148,13 @@ pub(crate) fn decode_native_into_strided<'a>(
         )
     {
         res?;
-        row::finish_metadata_from_data(&data, first_idat_pos, &mut parsed.ancillary);
+        row::finish_metadata_from_data(
+            &data,
+            first_idat_pos,
+            &mut parsed.ancillary,
+            config.skip_critical_chunk_crc,
+            &mut parsed.chunk_warnings,
+        );
         return Ok(parsed.ancillary);
     }
 
@@ -167,7 +179,13 @@ pub(crate) fn decode_native_into_strided<'a>(
         )?,
         idot::Outcome::Done
     ) {
-        row::finish_metadata_from_data(&data, first_idat_pos, &mut parsed.ancillary);
+        row::finish_metadata_from_data(
+            &data,
+            first_idat_pos,
+            &mut parsed.ancillary,
+            config.skip_critical_chunk_crc,
+            &mut parsed.chunk_warnings,
+        );
         return Ok(parsed.ancillary);
     }
 
@@ -207,7 +225,13 @@ pub(crate) fn decode_native_into_strided<'a>(
                 alloc_pref,
                 cancel,
             )?;
-            row::finish_metadata_from_data(&data, first_idat_pos, &mut parsed.ancillary);
+            row::finish_metadata_from_data(
+                &data,
+                first_idat_pos,
+                &mut parsed.ancillary,
+                config.skip_critical_chunk_crc,
+                &mut parsed.chunk_warnings,
+            );
             return Ok(parsed.ancillary);
         }
     }

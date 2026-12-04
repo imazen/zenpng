@@ -15,7 +15,7 @@
 #   free functions                             20
 #   inherent methods                           31
 #   struct fields                              16
-#   trait roster entries (type × trait)        40
+#   trait roster entries (type × trait)        46
 #   auto-trait-complete types                   3
 #
 # per-module pub lines:
@@ -120,12 +120,12 @@ PngChromaticities: TrivialClone
 PngTime: TrivialClone
 QualityGate: TrivialClone
 SignificantBits: TrivialClone
-__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
-__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
+__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
+__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
 detect::ColorType: TrivialClone
 heuristics::DecodeEstimate: TrivialClone
 heuristics::EncodeEstimate: TrivialClone
-internal_params::InternalParams: Clone, Debug, Default
+internal_params::InternalParams: Clone, Debug, Default, Forget, Move
 sweep::QuantBackend: TrivialClone
 sweep::QuantizeSpec: TrivialClone
 

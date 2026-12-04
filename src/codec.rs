@@ -4226,10 +4226,8 @@ impl PngDecodeJob {
     /// inherent `PngDecoderConfig::probe` convenience method.
     fn probe_inner(&self, data: &[u8]) -> Result<ImageInfo, At<PngError>> {
         let info = crate::decode::probe(data)?;
-        let mut image_info = convert_info(&info);
-        if let Ok(probe) = crate::detect::probe(data) {
-            image_info = image_info.with_source_encoding_details(probe);
-        }
+        let mut image_info = convert_info(&info)
+            .with_source_encoding_details(crate::detect::PngProbe::from_info(&info));
         apply_policy_to_info(&mut image_info, self.policy.as_ref());
         Ok(image_info)
     }
@@ -4287,11 +4285,12 @@ impl PngDecoder<'_> {
             .check_input_size(self.data.len() as u64)
             .map_err(|e| at!(PngError::LimitExceeded(e)))?;
         // Check max_width / max_height before decoding
-        let probe_info = crate::decode::probe(&self.data)?;
+        let png_config = self.effective_config();
+        let probe_info =
+            crate::decoder::probe_png_with(&self.data, png_config.skip_critical_chunk_crc)?;
         effective_limits
             .check_dimensions(probe_info.width, probe_info.height)
             .map_err(|e| at!(PngError::LimitExceeded(e)))?;
-        let png_config = self.effective_config();
         let result = crate::decoder::decode_png(&self.data, &png_config, cancel)?;
         // Build the probe from decoder state instead of a second full-file
         // chunk scan. Every PngProbe field is already present in PngInfo
@@ -4318,7 +4317,10 @@ impl PngDecoder<'_> {
             pixels.assume_claims(pixels.attached_claims().with_depth(exact));
         }
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        let output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
+        let mut output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
+        if !result.warnings.is_empty() {
+            output = output.with_extras(result.warnings);
+        }
         Ok(match result.info.significant_bits {
             Some(claim) => output.with_extras(claim),
             None => output,
@@ -5317,7 +5319,7 @@ fn decode_conversion_target(
         .filter(|target| target.layout() != source.layout())
 }
 
-fn convert_to(
+pub(crate) fn convert_to(
     pixels: &PixelBuf,
     spec: PixelFormat,
 ) -> Result<PixelBuf, At<zenpixels_convert::ConvertError>> {
@@ -8750,20 +8752,21 @@ mod tests {
         assert_eq!(icc, rt_icc);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn test_clic_0d154_roundtrip() {
-        // This 1024x1024 RGB image triggered a zenflate compression bug
-        // at L4 with adaptive MinSum filtering (corrupt deflate stream).
-        // The decompression verification in compress_filtered now catches this.
-        let corpus = std::env::var("CODEC_CORPUS_DIR")
-            .unwrap_or_else(|_| "/home/lilith/work/codec-corpus".to_string());
-        let path = format!(
-            "{corpus}/clic2025-1024/0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png"
-        );
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(_) => return, // skip if corpus not available
+        // Use the canonical CLIC source so CI exercises the round trip without
+        // depending on a machine-local thumbnail cache.
+        let corpus = match std::env::var_os("ZENPNG_CODEC_CORPUS") {
+            Some(root) => std::path::PathBuf::from(root).join("clic2025/final-test"),
+            None => codec_corpus::Corpus::new()
+                .expect("initialize codec corpus")
+                .github_repo("imazen/codec-corpus", "clic2025/final-test", "v1.1.0")
+                .expect("fetch pinned CLIC 2025 test set"),
         };
+        let path =
+            corpus.join("0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png");
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path:?}: {e}"));
         let decoded =
             crate::decode::decode(&data, &PngDecodeConfig::none(), &enough::Unstoppable).unwrap();
         let info = &decoded.info;
@@ -8796,10 +8799,27 @@ mod tests {
                 &enough::Unstoppable,
             )
             .unwrap();
-            match crate::decode::decode(&encoded, &PngDecodeConfig::none(), &enough::Unstoppable) {
-                Ok(_) => {}
-                Err(e) => panic!("{name}: full PNG re-decode failed: {e}"),
-            }
+            let mut oracle = png::Decoder::new(std::io::Cursor::new(&encoded));
+            oracle.set_transformations(png::Transformations::EXPAND);
+            let mut oracle = oracle.read_info().unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut pixels = vec![0; oracle.output_buffer_size().unwrap()];
+            let output = oracle
+                .next_frame(&mut pixels)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(output.color_type, png::ColorType::Rgb, "{name}");
+            assert_eq!(
+                (output.width, output.height),
+                (info.width, info.height),
+                "{name}"
+            );
+            let expected: Vec<_> = rgb_pixels
+                .pixels()
+                .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+                .collect();
+            assert!(
+                pixels[..output.buffer_size()] == expected,
+                "{name}: CLIC pixels changed"
+            );
         }
     }
 
