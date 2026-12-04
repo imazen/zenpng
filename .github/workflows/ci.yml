@@ -35,7 +35,7 @@ jobs:
           - windows-latest
           - windows-11-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -90,7 +90,7 @@ jobs:
     name: ImageIO iDOT compatibility (macOS)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -107,7 +107,7 @@ jobs:
     env:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -143,7 +143,7 @@ jobs:
     name: Test (wasm32)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -189,7 +189,7 @@ jobs:
     name: Feature permutations
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -225,7 +225,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -246,7 +246,7 @@ jobs:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -263,7 +263,7 @@ jobs:
     name: MSRV
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -280,7 +280,7 @@ jobs:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
