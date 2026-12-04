@@ -163,7 +163,9 @@ impl<'a> ApngDecoder<'a> {
                     pos = crc_end;
                 }
                 b"IEND" => break,
-                b"fdAT" => return Err(at!(PngError::Decode("APNG: fdAT before IDAT".into()))),
+                b"fdAT" if !config.skip_critical_chunk_crc => {
+                    return Err(at!(PngError::Decode("APNG: fdAT before IDAT".into())));
+                }
                 _ => {
                     let chunk = crate::chunk::ChunkRef {
                         chunk_type,
@@ -355,6 +357,11 @@ impl<'a> ApngDecoder<'a> {
         while let Some((length, chunk_type, data_start, crc_end)) = read_chunk_header(data, pos) {
             let body = &data[data_start..data_start + length];
             match &chunk_type {
+                b"IEND" if control.is_none() => {
+                    return Err(at!(PngError::Decode(
+                        "APNG: reached IEND before finding expected fcTL".into()
+                    )));
+                }
                 b"IEND" => break,
                 b"fcTL" if control.is_some() => break,
                 b"fcTL" => {
@@ -1090,11 +1097,7 @@ mod tests {
             Some(root) => std::path::PathBuf::from(root).join("apng-conformance"),
             None => codec_corpus::Corpus::new()
                 .expect("initialize codec corpus")
-                .github_repo(
-                    "imazen/codec-corpus",
-                    "apng-conformance",
-                    "27a8373bcacb314a30b42e81d380ee7385e7d56d",
-                )
+                .github_repo("imazen/codec-corpus", "apng-conformance", "v1.1.0")
                 .expect("fetch pinned APNG conformance set"),
         }
     }

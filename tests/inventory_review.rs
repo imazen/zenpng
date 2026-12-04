@@ -731,6 +731,16 @@ fn pre_idat_fdat_is_skipped() {
     let pre = &parts_of(&inv, b"fdAT")[0];
     eprintln!("pre-IDAT fdAT {:?} at {:?}", pre.disposition(), pre.range());
     assert_eq!(frames(&with), frames(&base));
+    assert!(
+        zenpng::decode_apng(
+            &with,
+            &zenpng::PngDecodeConfig::strict(),
+            &enough::Unstoppable
+        )
+        .expect_err("strict APNG should reject pre-IDAT frame data")
+        .to_string()
+        .contains("fdAT before IDAT")
+    );
     assert_eq!(pre.disposition(), D::Skipped);
     assert_unconsumed(&inv, &with, SECRET);
 }

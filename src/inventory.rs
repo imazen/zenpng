@@ -390,7 +390,7 @@ type Placed = (Option<usize>, Vec<String>, u64, &'static str);
 /// Past the rows the decoder keeps inflating (`drain_stream`, output discarded, errors
 /// ignored), but a data error in the stretch `fill()` decodes ahead with the last rows fails
 /// the decode. Not modelled byte by byte.
-const AFTER_ROWS_NOTE: &str = "after the last row: inflated and discarded (drain_stream); a data error in the part decoded ahead with the last rows fails the decode";
+const AFTER_ROWS_NOTE: &str = "after the last row: inflated and discarded (drain_stream); a DEFLATE data error fails the decode regardless of read-ahead";
 
 /// `PngDecodeConfig::validate` with the decoder's limits: pixel count, then estimated memory.
 fn pixel_limits(lim: &zencodec::ResourceLimits, w: u32, h: u32, bpp: u32) -> Result<(), String> {

@@ -416,20 +416,26 @@ fn r2_plte_entries_beyond_bit_depth_are_not_consumed() {
 }
 
 #[test]
-fn r2_post_idat_bad_crc_detail_does_not_claim_strict_skips_it() {
+fn r2_post_idat_bad_crc_detail_reports_the_policy() {
     let mut png = SIG.to_vec();
     png.extend(ihdr(2, 1, 8, 2));
     png.extend(rgb_idat());
     png.extend(bad_crc(chunk(b"eXIf", b"II*\0\x08\0\0\0\0\0")));
     png.extend(chunk(b"IEND", &[]));
     let inv = inv_with(&png, Some(DecodePolicy::none().with_strict(true)));
-    let d = parts_of(&inv, b"eXIf")[0].detail().unwrap().to_string();
-    assert!(d.contains("decode() reads it unchecked"), "{d}");
+    let parts = parts_of(&inv, b"eXIf");
+    assert_eq!(parts[0].disposition(), D::Dropped);
+    let detail = parts[0].detail().unwrap();
     assert!(
-        d.contains("probe() and the animation decoder skip it"),
-        "{d}"
+        detail.contains("strict policy: bad-CRC ancillary chunk discarded"),
+        "{detail}"
     );
-    // probe() checks the CRC, so it drops the chunk the still decode reads.
+    let permissive = inv_with(&png, None);
+    assert_eq!(
+        parts_of(&permissive, b"eXIf")[0].disposition(),
+        D::Metadata(zencodec::inventory::MetadataKind::Exif)
+    );
+
     assert!(
         PngDecoderConfig::new()
             .job()
@@ -439,7 +445,6 @@ fn r2_post_idat_bad_crc_detail_does_not_claim_strict_skips_it() {
             .exif
             .is_none()
     );
-    assert!(!d.contains("strict policy skips"), "{d}");
 }
 
 /// Excess data inside a *compressed* stream (not stored blocks).

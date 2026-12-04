@@ -110,10 +110,13 @@ jobs:
       # The cross container may lack git for codec-corpus downloads; fetch the
       # iDOT fixtures on the host into the mounted workspace (not target/, which
       # cross mounts separately) instead.
-      - name: Fetch png-idot corpus
+      - name: Fetch pinned PNG fixtures
         run: |
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/imazen/codec-corpus .ci-corpus
+          git clone --depth 1 --filter=blob:none --sparse --branch v1.1.0 https://github.com/imazen/codec-corpus .ci-corpus
           git -C .ci-corpus sparse-checkout set png-idot pngsuite png-conformance apng-conformance
+          fixture=clic2025/final-test/0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png
+          mkdir -p "$(dirname ".ci-corpus/$fixture")"
+          git -C .ci-corpus show "HEAD:$fixture" > ".ci-corpus/$fixture"
           # Relative: cross mounts the project at a different path inside the
           # container, and cargo runs tests from the package root.
           echo "ZENPNG_IDOT_CORPUS=.ci-corpus/png-idot" >> "$GITHUB_ENV"

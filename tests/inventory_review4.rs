@@ -370,10 +370,7 @@ fn r4_short_untyped_chunk_keeps_the_frame_fdat_read() {
     );
     assert_eq!(fb, fw, "decoder reads the fdAT after the short chunk");
     assert_eq!(fd.disposition(), D::ImageData, "{inv}");
-    assert!(
-        tx.detail().unwrap().contains("contributes no frame data"),
-        "{inv}"
-    );
+    assert_ne!(tx.disposition(), D::ImageData, "{inv}");
 }
 
 /// R4: an IDAT-typed chunk right after a post-IDAT fcTL.
@@ -381,18 +378,15 @@ fn r4_short_untyped_chunk_keeps_the_frame_fdat_read() {
 fn r4_idat_typed_frame_chunk() {
     let base = apng_with_after_fctl(Vec::new(), b"fdAT");
     let with = apng_with_after_fctl(Vec::new(), b"IDAT");
-    let fb = frames(&base);
-    let fw = frames(&with);
+    assert_eq!(frames(&base).len(), 2);
+    let error = frames_or_err(&with).expect_err("IDAT cannot supply a later APNG frame");
+    assert!(
+        error.contains("unexpected critical chunk in APNG"),
+        "{error}"
+    );
     let inv = inv_with(&with, None);
     let late_idat = parts_of(&inv, b"IDAT").last().cloned().unwrap();
-    eprintln!(
-        "frames equal={} ; late IDAT {:?} {:?}",
-        fb == fw,
-        late_idat.disposition(),
-        late_idat.detail()
-    );
-    assert_eq!(fb, fw, "decoder reads the IDAT-typed chunk as frame data");
-    assert_eq!(late_idat.disposition(), D::ImageData, "{inv}");
+    assert_ne!(late_idat.disposition(), D::ImageData, "{inv}");
 }
 
 /// Pitfalls "Tails the caller still receives": uncompressed XMP with bytes after the xpacket
@@ -744,7 +738,7 @@ fn r4_stream_break_after_rows_is_named_in_the_detail() {
     s.push(0xFF); // invalid block type
     s.extend_from_slice(b"tail after the break");
     let v = png_rgb(&[chunk(b"IDAT", &s)]);
-    assert!(decode_with(&v, None).is_ok());
+    assert!(decode_with(&v, None).is_err());
     let inv = inv_with(&v, None);
     let d = parts_of(&inv, b"IDAT")[0].detail().unwrap().to_string();
     assert!(d.contains("breaks after the last row"), "{d}");
@@ -826,8 +820,14 @@ fn cut_edges(name: &str, file: &[u8], bad: &mut Vec<String>) -> usize {
         }
         let top = p.range();
         let data = top.start + 8..top.end - 4;
-        let tail =
-            |d: Option<&str>| d.map(|d| (d.contains("never read"), d.contains("decoded ahead")));
+        let tail = |d: Option<&str>| {
+            d.map(|d| {
+                (
+                    d.contains("never read"),
+                    d.contains("a DEFLATE data error fails"),
+                )
+            })
+        };
         let unread: Vec<_> =
             if p.disposition() == D::Skipped && tail(p.detail()).is_some_and(|(n, a)| n || a) {
                 vec![(data.clone(), tail(p.detail()).unwrap().1)]

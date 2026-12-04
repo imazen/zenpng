@@ -8761,11 +8761,7 @@ mod tests {
             Some(root) => std::path::PathBuf::from(root).join("clic2025/final-test"),
             None => codec_corpus::Corpus::new()
                 .expect("initialize codec corpus")
-                .github_repo(
-                    "imazen/codec-corpus",
-                    "clic2025/final-test",
-                    "27a8373bcacb314a30b42e81d380ee7385e7d56d",
-                )
+                .github_repo("imazen/codec-corpus", "clic2025/final-test", "v1.1.0")
                 .expect("fetch pinned CLIC 2025 test set"),
         };
         let path =
