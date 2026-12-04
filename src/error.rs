@@ -209,8 +209,8 @@ impl zencodec::errors::CategorizedError for PngError {
 
     fn category(&self) -> zencodec::ErrorCategory {
         use zencodec::errors::{
-            CodecIoKind, ErrorCategory as C, ImageError, InternalKind, InvalidKind, RequestError,
-            ResourceError, UnsupportedImageKind,
+            CodecIoKind, ErrorCategory as C, ImageError, InvalidKind, RequestError, ResourceError,
+            UnsupportedImageKind,
         };
         match self {
             // Image-bytes-origin: corrupt / truncated / unrecognized / an
@@ -266,7 +266,7 @@ impl zencodec::errors::CategorizedError for PngError {
                 // top-level PNG API caller did wrong: an unclassified
                 // sub-component failure, not a permanent home (see
                 // `InternalKind::Dependency`'s docs).
-                _ => C::Internal(InternalKind::Dependency),
+                _ => C::Internal(zencodec::errors::InternalKind::Dependency),
             },
         }
     }
