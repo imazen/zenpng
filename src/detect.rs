@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 
 /// Result of probing a PNG file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PngProbe {
     /// Image width in pixels.
     pub width: u32,

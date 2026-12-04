@@ -52,7 +52,7 @@ pub detect::Recommendation::ConvertToIndexed::estimated_colors: u32
 pub detect::Recommendation::DropUnusedAlpha
 pub detect::Recommendation::ReduceBitDepth
 pub detect::Recommendation::RemoveInterlacing
-pub struct detect::PngProbe
+#[non_exhaustive] pub struct detect::PngProbe
 pub detect::PngProbe::bit_depth: u8
 pub detect::PngProbe::chromaticities: core::option::Option<PngChromaticities>
 pub detect::PngProbe::color_type: detect::ColorType

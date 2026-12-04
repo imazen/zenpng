@@ -25,12 +25,17 @@ All notable changes to zenpng are documented here.
 
 - Follow the shared optional Pulse contract in metadata services and controlled/row-driver callers. `None` adds no call control; job cancellation and admission remain active. Pair all root/fuzz core patches at `feb09f9f` with pixels `283655c5`. Qualification is recorded in the controlled-decoding guide.
 
-### QUEUED BREAKING CHANGES
+### Breaking changes for 0.2.0
 
 - Native decode returns zenpixels 0.5 `PixelBuf`. The zencodec adapters
   accept `PixelView` and declare `ImageSpec`. Use `as_view().try_as_imgref()`
   for a typed borrow and keep `PngInfo` for exact color chunk values.
 
+- Construct `PngProbe` with `probe` or `PngProbe::from_info`. The type is
+  now non-exhaustive and carries the original gAMA/cHRM values.
+
+- Removed `Sync` from `PngEncoder` and `UnwindSafe` and `RefUnwindSafe` from
+  `PngDecodeOutput`, `ApngFrame`, `ApngDecodeOutput`, and `PngAnimationFrameEncoder`.
 
 - The zencodec adapter implements zencodec's Pulse controls (review revision
   `f73a7e0e`): jobs implement `with_pulse` and retain a `SharedPulse`, the
@@ -45,8 +50,8 @@ All notable changes to zenpng are documented here.
 
 ### Changed
 
-- Align the root, fuzz, and benchmark input packages with zencodec 0.3
-  (`093211c2`) and zenpixels 0.5 (`e0dba005`). Push decodes honor the
+- Align the root and fuzz packages with the zencodec 0.2 family and
+  zenpixels 0.5. Push decodes honor the
   sink's maximum row loan and carry HDR and color origin on the delivered
   rows. APNG sink completion includes the encoded frame duration and index.
 
