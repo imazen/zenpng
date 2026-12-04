@@ -3,7 +3,7 @@ name: CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -23,6 +23,7 @@ env:
 
 jobs:
   test:
+    if: github.repository_owner == 'imazen'
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -79,6 +80,7 @@ jobs:
         run: cargo test --features _dev --test idot --test idot_encode --test idot_tiny --test decode_pipeline
 
   imageio:
+    if: github.repository_owner == 'imazen'
     # zenpng's iDOT output must decode in Apple ImageIO exactly as ImageIO's
     # own serial decoder (and zenpng) decode it. ImageIO's iDOT path has known
     # bugs on inputs zenpng never writes; see docs/IDOT_PARALLEL_PNG.md.
@@ -92,6 +94,7 @@ jobs:
         run: tests/fixtures/idot/mac/check_imageio.sh
 
   i686:
+    if: github.repository_owner == 'imazen'
     name: Test (i686)
     runs-on: ubuntu-latest
     env:
@@ -125,6 +128,7 @@ jobs:
         run: cross test --features inventory --target i686-unknown-linux-gnu --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_feature --test fuzz_regression
 
   wasm:
+    if: github.repository_owner == 'imazen'
     name: Test (wasm32)
     runs-on: ubuntu-latest
     steps:
@@ -166,6 +170,7 @@ jobs:
         run: cargo test --lib --target wasm32-wasip1
 
   feature-permutations:
+    if: github.repository_owner == 'imazen'
     name: Feature permutations
     runs-on: ubuntu-latest
     steps:
@@ -197,6 +202,7 @@ jobs:
         run: cargo test --features "quantize,imagequant,quantette,joint,unchecked,zopfli"
 
   clippy:
+    if: github.repository_owner == 'imazen'
     name: Clippy
     runs-on: ubuntu-latest
     steps:
@@ -213,6 +219,7 @@ jobs:
         run: cargo clippy --all-targets --no-default-features -- -D warnings
 
   fmt:
+    if: github.repository_owner == 'imazen'
     name: Format
     runs-on: ubuntu-latest
     steps:
@@ -225,6 +232,7 @@ jobs:
         run: cargo fmt --all -- --check
 
   msrv:
+    if: github.repository_owner == 'imazen'
     name: MSRV
     runs-on: ubuntu-latest
     steps:
@@ -237,6 +245,7 @@ jobs:
         run: cargo hack check --rust-version
 
   coverage:
+    if: github.repository_owner == 'imazen'
     name: Coverage
     runs-on: ubuntu-latest
     steps:
