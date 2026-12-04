@@ -19,7 +19,7 @@ pub enum PngError {
     /// [`ErrorCategory::Image`]`(`[`ImageError::Malformed`]`)`.
     ///
     /// [`ErrorCategory::Image`]: zencodec::ErrorCategory::Image
-    /// [`ImageError::Malformed`]: zencodec::ImageError::Malformed
+    /// [`ImageError::Malformed`]: zencodec::errors::ImageError::Malformed
     #[error("PNG decode error: {0}")]
     Decode(alloc::string::String),
 
@@ -28,7 +28,7 @@ pub enum PngError {
     /// [`ErrorCategory::Image`]`(`[`ImageError::UnexpectedEof`]`)`.
     ///
     /// [`ErrorCategory::Image`]: zencodec::ErrorCategory::Image
-    /// [`ImageError::UnexpectedEof`]: zencodec::ImageError::UnexpectedEof
+    /// [`ImageError::UnexpectedEof`]: zencodec::errors::ImageError::UnexpectedEof
     #[error("unexpected end of PNG data: {0}")]
     Truncated(alloc::string::String),
 
@@ -38,7 +38,7 @@ pub enum PngError {
     /// [`ErrorCategory::Image`]`(ImageError::Unsupported(`[`UnsupportedImageKind::Type`]`))`.
     ///
     /// [`ErrorCategory::Image`]: zencodec::ErrorCategory::Image
-    /// [`UnsupportedImageKind::Type`]: zencodec::UnsupportedImageKind::Type
+    /// [`UnsupportedImageKind::Type`]: zencodec::errors::UnsupportedImageKind::Type
     #[error("not a PNG file: {0}")]
     NotPng(alloc::string::String),
 
@@ -48,7 +48,7 @@ pub enum PngError {
     /// [`ErrorCategory::Image`]`(ImageError::Unsupported(`[`UnsupportedImageKind::Feature`]`))`.
     ///
     /// [`ErrorCategory::Image`]: zencodec::ErrorCategory::Image
-    /// [`UnsupportedImageKind::Feature`]: zencodec::UnsupportedImageKind::Feature
+    /// [`UnsupportedImageKind::Feature`]: zencodec::errors::UnsupportedImageKind::Feature
     #[error("unsupported PNG feature: {0}")]
     UnsupportedFeature(alloc::string::String),
 
@@ -58,7 +58,7 @@ pub enum PngError {
     /// [`ErrorCategory::Request`]`(RequestError::Invalid(`[`InvalidKind::Parameters`]`))`.
     ///
     /// [`ErrorCategory::Request`]: zencodec::ErrorCategory::Request
-    /// [`InvalidKind::Parameters`]: zencodec::InvalidKind::Parameters
+    /// [`InvalidKind::Parameters`]: zencodec::errors::InvalidKind::Parameters
     #[error("invalid input: {0}")]
     InvalidInput(alloc::string::String),
 
@@ -68,7 +68,7 @@ pub enum PngError {
     /// [`ErrorCategory::Request`]`(RequestError::Invalid(`[`InvalidKind::Buffer`]`))`.
     ///
     /// [`ErrorCategory::Request`]: zencodec::ErrorCategory::Request
-    /// [`InvalidKind::Buffer`]: zencodec::InvalidKind::Buffer
+    /// [`InvalidKind::Buffer`]: zencodec::errors::InvalidKind::Buffer
     #[error("invalid pixel buffer: {0}")]
     InvalidBuffer(alloc::string::String),
 
@@ -80,7 +80,7 @@ pub enum PngError {
     /// [`ErrorCategory::Request`]`(RequestError::Invalid(`[`InvalidKind::State`]`))`.
     ///
     /// [`ErrorCategory::Request`]: zencodec::ErrorCategory::Request
-    /// [`InvalidKind::State`]: zencodec::InvalidKind::State
+    /// [`InvalidKind::State`]: zencodec::errors::InvalidKind::State
     #[error("invalid state: {0}")]
     InvalidState(alloc::string::String),
 
@@ -112,7 +112,7 @@ pub enum PngError {
 
     /// A configured resource limit was (or would be) exceeded. Wraps the
     /// typed [`zencodec::LimitExceeded`] so the
-    /// [`LimitKind`](zencodec::LimitKind) is preserved; delegates its
+    /// [`LimitKind`](zencodec::errors::LimitKind) is preserved; delegates its
     /// category to
     /// [`ErrorCategory::Resource`]`(ResourceError::Limits(kind))`. Distinct
     /// from [`OutOfMemory`](Self::OutOfMemory) — this is a configured cap the
