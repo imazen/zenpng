@@ -6,6 +6,15 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Validate APNG frame sequence numbers and frame-data chunk types. Qualify composed
+  frames against an independent decoder on a pinned corpus.
+- Apply the decode CRC policy during preflight, stop metadata and pixel reads at IEND,
+  and report discarded ancillary metadata and unparseable ICC profiles. Treat
+  malformed DEFLATE consistently before and after the final row.
+- Add `PngDecodeConfig::decode_rgba8` for packed sRGB RGBA8 output. Preserve source
+  gAMA and cHRM values in `PngProbe` alongside the pixel format's color interpretation.
+- Use published zenflate 0.5.0 for compression and inflate.
+
 - Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
 
 - Advertise RGBA forms of the PQ and HLG descriptors for BT.2100 and Display-P3. Negotiation took translucent HDR to the RGB form and discarded alpha, lossless or not (#53). Read back through the `png` crate.

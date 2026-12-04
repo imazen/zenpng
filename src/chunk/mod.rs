@@ -266,8 +266,13 @@ impl<'a> Iterator for ChunkIter<'a> {
                     // Ancillary chunks with bad CRC should be skipped, not fatal.
                     let is_ancillary = chunk_type[0] & 0x20 != 0;
                     if is_ancillary {
+                        self.warnings
+                            .push(crate::decode::PngWarning::AncillaryCrcMismatch {
+                                chunk_type,
+                                offset: self.pos,
+                            });
                         self.pos = crc_end;
-                        continue; // skip this chunk, try next
+                        continue;
                     }
                     return Some(Err(PngError::Decode(alloc::format!(
                         "CRC mismatch in {:?} chunk at offset {}",

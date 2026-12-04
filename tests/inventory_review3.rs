@@ -500,10 +500,9 @@ fn r3_small_frame_excess_is_cut() {
     assert!(!consumed_over(&inv, &v, SECRET));
 }
 
-/// The chunk after an fcTL is frame data whatever its type, so junk after its zlib stream gets
-/// the same end placement as an fdAT.
+/// An unrelated ancillary chunk never contributes APNG frame data.
 #[test]
-fn r3_untyped_frame_chunk_gets_zlib_end_placement() {
+fn r3_untyped_frame_chunk_is_not_frame_data() {
     let fctl = {
         let mut d = 1u32.to_be_bytes().to_vec();
         d.extend_from_slice(&2u32.to_be_bytes());
@@ -524,7 +523,10 @@ fn r3_untyped_frame_chunk_gets_zlib_end_placement() {
     v.extend(chunk(b"zzZz", &fd));
     v.extend(chunk(b"IEND", &[]));
     let inv = inv_with(&v, None);
-    assert_eq!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
+    assert_ne!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
+    assert!(
+        zenpng::decode_apng(&v, &zenpng::PngDecodeConfig::strict(), &enough::Unstoppable).is_err()
+    );
     assert!(!consumed_over(&inv, &v, SECRET), "{inv}");
 }
 

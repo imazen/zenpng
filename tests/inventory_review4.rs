@@ -563,7 +563,7 @@ fn r4_bad_crc_exif_names_the_other_readers() {
     assert!(
         p.detail()
             .unwrap_or("")
-            .contains("probe() and the animation decoder skip it")
+            .contains("strict decode and probe skip bad ancillary metadata")
     );
 }
 

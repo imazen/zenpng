@@ -211,6 +211,15 @@ pub enum PngWarning {
     SrgbChrmMismatch,
     /// The zlib decompression checksum (Adler-32) mismatched but was tolerated.
     DecompressionChecksumSkipped,
+    /// An ancillary chunk was discarded because its CRC did not match.
+    AncillaryCrcMismatch {
+        /// The four-byte PNG chunk type.
+        chunk_type: [u8; 4],
+        /// Offset of the chunk's length field, measured from the PNG signature.
+        offset: usize,
+    },
+    /// The iCCP chunk could not be parsed or its profile could not be inflated.
+    InvalidIccProfile,
 }
 
 /// PNG decode output.
@@ -288,6 +297,27 @@ pub struct PngDecodeConfig {
 }
 
 impl PngDecodeConfig {
+    /// Decode a PNG to packed, straight-alpha sRGB RGBA8 pixels.
+    ///
+    /// This applies the source color interpretation and converts to sRGB.
+    /// For native samples and exact source color metadata, use [`decode`].
+    pub fn decode_rgba8(
+        &self,
+        data: &[u8],
+        cancel: &dyn enough::Stop,
+    ) -> crate::error::Result<imgref::ImgVec<rgb::Rgba<u8>>> {
+        let decoded = decode(data, self, cancel)?;
+        let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
+            .map_err(|error| {
+                whereat::at!(crate::error::PngError::InvalidBuffer(error.to_string()))
+            })?;
+        cancel
+            .check()
+            .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
+        rgba.into_imgvec()
+            .map_err(|error| whereat::at!(crate::error::PngError::InvalidBuffer(error.to_string())))
+    }
+
     /// Default maximum pixel count: 120 million.
     ///
     /// Covers all displays through 8K and current camera sensors — 108 MP phone
