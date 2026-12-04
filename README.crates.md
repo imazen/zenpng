@@ -27,7 +27,7 @@ zenpixels-convert = { version = "0.5", features = ["imgref"] }
 imgref = "1"     # ImgRef for encode input
 rgb = "0.8"      # rgb::Rgba<u8> + FromSlice::as_rgba
 enough = "0.4"   # Unstoppable / cancellation tokens
-zencodec = "0.3" # zencodec::Metadata, for the `metadata` encode arg (see "Metadata")
+zencodec = "0.2" # zencodec::Metadata, for the `metadata` encode arg (see "Metadata")
 ```
 
 ```rust
@@ -444,7 +444,7 @@ if probe.is_improvable() {
 | `zopfli` | no | Zenzop recompression for Crush/Maniac and effort 31+ (enhanced zopfli fork) |
 | `joint` | no | Joint quantization (requires `quantize`) |
 | `cms` | no | ICC synthesis for the zencodec color-emit path (bundled profile blob + pure-Rust LZ4; covers the full H.273 CICP grid incl. PQ/HLG) |
-| `unchecked` | no | Forward `zenflate/unchecked` (drops some decompression checksum verification for speed) |
+| `unchecked` | no | Forward the deprecated `zenflate/unchecked` feature for unchecked hot-path accesses |
 
 The zencodec trait integration (`PngEncoder` / `PngDecoder` / `PngEncoderConfig` /
 `PngDecoderConfig`) is always compiled in — no feature flag required.
