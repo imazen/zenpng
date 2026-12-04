@@ -29,7 +29,7 @@ jobs:
           - fuzz_decode_strict
           - fuzz_probe
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
@@ -82,7 +82,7 @@ jobs:
     name: Fuzz regression
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
       # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
       - name: Check out zenflate main at ../zenflate
