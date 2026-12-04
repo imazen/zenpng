@@ -121,13 +121,18 @@ jobs:
       - name: Fetch pinned PNG fixtures
         run: |
           git clone --depth 1 --filter=blob:none --sparse --branch v1.1.0 https://github.com/imazen/codec-corpus .ci-corpus
-          git -C .ci-corpus sparse-checkout set png-idot pngsuite png-conformance apng-conformance
+          git -C .ci-corpus sparse-checkout set pngsuite png-conformance apng-conformance
+          # The iDOT dataset landed after v1.1.0. Fetch it alongside the
+          # released conformance sets from the commit that added it.
+          idot_corpus_rev=f3f70c386b620f07a8ecac25466c67617b4b0e4c
+          git clone --depth 1 --filter=blob:none --sparse --revision="$idot_corpus_rev" https://github.com/imazen/codec-corpus .ci-idot
+          git -C .ci-idot sparse-checkout set png-idot
           fixture=clic2025/final-test/0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png
           mkdir -p "$(dirname ".ci-corpus/$fixture")"
           git -C .ci-corpus show "HEAD:$fixture" > ".ci-corpus/$fixture"
           # Relative: cross mounts the project at a different path inside the
           # container, and cargo runs tests from the package root.
-          echo "ZENPNG_IDOT_CORPUS=.ci-corpus/png-idot" >> "$GITHUB_ENV"
+          echo "ZENPNG_IDOT_CORPUS=.ci-idot/png-idot" >> "$GITHUB_ENV"
           echo "ZENPNG_CODEC_CORPUS=.ci-corpus" >> "$GITHUB_ENV"
 
       - name: Test (i686)
