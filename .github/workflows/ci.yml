@@ -26,6 +26,11 @@ jobs:
     if: github.repository_owner == 'imazen'
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      # The libdeflate benchmark dependency builds C through cc-rs. Match
+      # upstream libdeflate's CMake C11 mode on both MSVC targets.
+      CFLAGS_x86_64_pc_windows_msvc: /std:c11
+      CFLAGS_aarch64_pc_windows_msvc: /std:c11
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +104,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
+      # Use the Ubuntu 24.04 cross image. The stable 0.2.5 image's GCC 5
+      # fails to build the libdeflate benchmark dependency's BMI2 path.
+      CROSS_TARGET_I686_UNKNOWN_LINUX_GNU_IMAGE: ghcr.io/cross-rs/i686-unknown-linux-gnu@sha256:6f627bf8336675ebd87de98d490208b7f4d062165d6f10c43642352208161140
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
