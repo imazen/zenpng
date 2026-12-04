@@ -30,11 +30,6 @@ jobs:
           - fuzz_probe
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -83,11 +78,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
