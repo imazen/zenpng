@@ -6,6 +6,8 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Keep the standalone fuzz and benchmark-input graphs on the root's 0.6 pixel/core pins; their independent patch tables do not inherit the parent's patches.
+
 - Align the native adapter with zenpixels/zenpixels-convert 0.6 (`15c63d81`) and the zencodec family (`c01e2aa8`), retaining ICC companion support and all decode/encode policies.
 
 - Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
