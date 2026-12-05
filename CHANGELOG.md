@@ -6,6 +6,21 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Sweep cells and zencodec operating points share a fingerprint for the same
+  resolved PNG settings. This changes existing sweep digests. Forced palette
+  options and explicit expert parallel choices retain separate identities.
+
+- Add zencodec operating points for PNG. Choose a fixed or image-size-adaptive
+  effort, select stored DEFLATE with `DecodeComplexity::Fastest`, or pass native
+  compression, downcast, iDOT and ancillary settings in `PngCustomParams`.
+  The resolved point reports conflicts and snaps and can be replayed through
+  concrete and type-erased jobs.
+- Explicit `Fidelity::Lossless` retains RGB behind transparent pixels and
+  refuses float inputs that PNG would round. Opt-in lossy fidelity uses the
+  quality-gated palette encoder for 8-bit RGBA and BGRA stills and buffered
+  rows when `quantize` is enabled. Shared encode jobs run deterministic
+  compression searches and honor caller cancellation.
+
 - Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
 
 - Advertise RGBA forms of the PQ and HLG descriptors for BT.2100 and Display-P3. Negotiation took translucent HDR to the RGB form and discarded alpha, lossless or not (#53). Read back through the `png` crate.

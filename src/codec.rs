@@ -8,13 +8,20 @@ extern crate std;
 
 #[cfg(feature = "controlled-decode")]
 mod controlled;
+mod operating;
+pub use operating::PngCustomParams;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use whereat::{At, at};
 use zencodec::decode::{AnimationFrame, DecodeCapabilities, DecodeOutput, OutputInfo};
-use zencodec::encode::{EncodeCapabilities, EncodeOutput};
+use zencodec::encode::{
+    DecodeComplexity, DecodeComplexityError, DecodeComplexityOption, Effort, EffortError,
+    EffortSupport, EncodeCapabilities, EncodeOutput, EncodeParams, EncodeParamsError, Fidelity,
+    FidelityTargetError, OperatingPoint,
+};
+use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, ImageInfo, Metadata, ResourceLimits};
 use zenpixels::{
     AlphaMode, Cicp, ColorSpace, HlgMode, PixelFormat, PixelView, PixelViewMut, Primaries,
@@ -24,27 +31,6 @@ use zenpixels::{
 use crate::decode::PngDecodeConfig;
 use crate::encode::{DowncastFlags, EncodeConfig};
 use crate::error::PngError;
-
-/// Default encode timeout: 120 seconds.
-const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-
-/// Create a default encode deadline.
-///
-/// On native targets, returns a `WithTimeout` that expires after `DEFAULT_TIMEOUT_MS`.
-/// On `wasm32`, `Instant::now()` panics (no system clock), so we return `Unstoppable`.
-fn default_deadline() -> impl enough::Stop {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        almost_enough::time::WithTimeout::new(
-            enough::Unstoppable,
-            std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS),
-        )
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        enough::Unstoppable
-    }
-}
 
 // ── Supported descriptors ────────────────────────────────────────────
 
@@ -172,9 +158,16 @@ static DECODE_DESCRIPTORS: &[PixelFormat] = &[
 /// When the `quantize` feature is enabled, setting quality < 100 enables
 /// auto-indexed encoding via [`encode_auto`](crate::encode_auto),
 /// which quantizes RGBA8 images to ≤256 colors when quality is acceptable.
+///
+/// Shared [`EncodeParams`] can combine a PNG [`Effort`] with
+/// [`DecodeComplexity`] and [`PngCustomParams`]. The fastest decode tier
+/// uses filter None and stored DEFLATE. Normal and Unconstrained share PNG's
+/// compressed path. Explicit [`Fidelity::Lossless`] preserves native sample
+/// values, including RGB behind zero alpha, and requires integer input.
 #[derive(Clone, Debug)]
 pub struct PngEncoderConfig {
     config: EncodeConfig,
+    operating: operating::OperatingParams,
     effort: Option<i32>,
     quality: Option<f32>,
     lossless: bool,
@@ -190,6 +183,7 @@ impl PngEncoderConfig {
     pub fn new() -> Self {
         Self {
             config: EncodeConfig::default(),
+            operating: operating::OperatingParams::default(),
             effort: None,
             quality: None,
             lossless: true,
@@ -202,6 +196,7 @@ impl PngEncoderConfig {
     #[must_use]
     pub fn with_compression(mut self, compression: crate::Compression) -> Self {
         self.config.compression = compression;
+        self.operating.set_native_compression();
         self
     }
 
@@ -261,6 +256,7 @@ impl PngEncoderConfig {
     #[must_use]
     pub fn with_preserve_transparent_rgb(mut self, preserve: bool) -> Self {
         self.config = self.config.with_preserve_transparent_rgb(preserve);
+        self.operating.preserve_pinned = true;
         self
     }
 
@@ -627,6 +623,7 @@ impl PngEncoderConfig {
     /// Values `< 100.0` implicitly disable lossless mode (enabling auto-indexed
     /// lossy encoding when a quantizer feature is enabled).
     pub fn with_generic_quality(mut self, quality: f32) -> Self {
+        self.operating.clear_fidelity();
         self.quality = Some(quality);
         if quality < 100.0 {
             self.lossless = false;
@@ -646,6 +643,7 @@ impl PngEncoderConfig {
     /// `alpha == 0` are zeroed for compression (visible pixels are exact; see
     /// [`encode_rgba8`](crate::encode_rgba8) for details).
     pub fn with_lossless(mut self, lossless: bool) -> Self {
+        self.operating.clear_fidelity();
         self.lossless = lossless;
         self
     }
@@ -695,12 +693,64 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
 
     fn with_generic_effort(mut self, effort: i32) -> Self {
         self.effort = Some(effort);
+        self.operating.set_native_compression();
+        self.operating.compression_pinned = false;
         self.config.compression = effort_to_compression(effort);
         self
     }
 
     fn generic_effort(&self) -> Option<i32> {
         self.effort
+    }
+
+    fn try_with_effort(self, effort: Effort) -> Result<Self, EffortError> {
+        self.checked_effort(effort)
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        self.operating.effort
+    }
+
+    fn supported_efforts(&self) -> EffortSupport {
+        self.effort_support()
+    }
+
+    fn try_with_decode_complexity(
+        self,
+        tier: DecodeComplexity,
+    ) -> Result<Self, DecodeComplexityError> {
+        self.checked_complexity(tier)
+    }
+
+    fn decode_complexity(&self) -> Option<DecodeComplexity> {
+        self.operating.complexity
+    }
+
+    fn supported_decode_complexities(&self) -> Cow<'static, [DecodeComplexityOption]> {
+        self.complexity_options()
+    }
+
+    fn try_with_fidelity(self, target: Fidelity) -> Result<Self, FidelityTargetError> {
+        self.checked_fidelity(target)
+    }
+
+    fn try_with_params(self, params: &EncodeParams) -> Result<Self, EncodeParamsError> {
+        self.apply_params(params)
+    }
+
+    fn try_resolve_operating_point(
+        &self,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.operating_point(image)
+    }
+
+    fn try_resolve_operating_point_with(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.clone().apply_params(params)?.operating_point(image)
     }
 
     /// Honor a [`Fidelity`](zencodec::encode::Fidelity) target as natively as
@@ -720,7 +770,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
     fn with_fidelity(self, fidelity: zencodec::encode::Fidelity) -> Self {
         use zencodec::encode::{Fidelity, LossyTarget};
         match fidelity {
-            Fidelity::Lossless => self.with_lossless(true),
+            Fidelity::Lossless => self.checked_fidelity(fidelity).expect("lossless PNG"),
             Fidelity::Lossy(LossyTarget::CodecSpecificQuality(q)) => {
                 self.with_lossless(false).with_generic_quality(q)
             }
@@ -749,7 +799,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::ResourceEstimate;
-        let effort = self.config.compression.effort();
+        let effort = self.native_effort(image);
         let bpp = image.pixel_format().layout().bytes_per_pixel() as u8;
         match crate::heuristics::estimate_encode(image.width(), image.height(), bpp, effort) {
             Some(e) => ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
@@ -1066,7 +1116,16 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
             self.config.config.cicp,
         )
         .map_err(CodecError::of)?;
+        self.config
+            .validate_fidelity_layout(SampleLayout::RGBA8, true)
+            .map_err(CodecError::of)?;
         let mut config = self.config.config.clone();
+        let image = ImageCharacteristics::new(
+            self.canvas_width,
+            self.canvas_height,
+            PixelFormat::RGBA8_SRGB,
+        );
+        config.compression = crate::Compression::Effort(self.config.native_effort(&image));
         if let Some(ref limits) = self.limits {
             apply_threading(&mut config, limits.threading());
         }
@@ -1076,6 +1135,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
             self.canvas_height,
             effective_meta,
         );
+        enc.adaptive_effort = self.config.operating.adaptive_base();
         enc.loop_count = self.loop_count.unwrap_or(0);
         enc.limits = self.limits;
         enc.stop = self.stop;
@@ -1337,7 +1397,7 @@ impl PngEncoder {
         };
         self.check_encode_limits(w, h, channels * depth_bytes)?;
         let config = self.config_with_threading();
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
         // Apply encode policy to filter metadata and resolve color emission.
         let effective_meta = apply_encode_policy(
             self.metadata.as_ref(),
@@ -1346,6 +1406,25 @@ impl PngEncoder {
             self.config.config.cicp,
         )?;
         let meta_ref = effective_meta.as_ref();
+        #[cfg(feature = "quantize")]
+        if self.config.has_checked_palette() {
+            debug_assert_eq!(color_type, crate::encode::ColorType::Rgba);
+            debug_assert_eq!(bit_depth, crate::encode::BitDepth::Eight);
+            let rgba: &[Rgba<u8>] = bytemuck::cast_slice(bytes);
+            let result = crate::encode_auto(
+                imgref::Img::new(rgba, w as usize, h as usize),
+                &config,
+                &*crate::default_quantizer(),
+                crate::QualityGate::MaxMpe(quality_to_mpe(
+                    self.config.quality.expect("palette quality"),
+                )),
+                meta_ref,
+                cancel,
+                &deadline,
+            )?;
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            return self.finish_output(result.data);
+        }
         let data = crate::encode::encode_raw(
             bytes, w, h, color_type, bit_depth, meta_ref, &config, cancel, &deadline,
         )?;
@@ -1805,6 +1884,7 @@ impl PngEncoder {
             ))));
         }
 
+        self.resolve_still(pixels.width(), pixels.height(), pixels.format(), true)?;
         self.describe_stored_f32(pixels.format());
         self.bind_color(pixels.format())?;
         self.check_retained_color(Some(pixels.format().layout().channels() as u8))?;
@@ -1831,6 +1911,7 @@ impl PngEncoder {
                 // Auto-indexed path when not lossless and quality < 100
                 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
                 if !self.config.lossless
+                    && !self.config.has_checked_palette()
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
@@ -1842,7 +1923,7 @@ impl PngEncoder {
                         Some(ref s) => s as &dyn enough::Stop,
                         None => &enough::Unstoppable,
                     };
-                    let deadline = default_deadline();
+                    let deadline = enough::Unstoppable;
                     let quantizer = crate::default_quantizer();
                     let config = self.config_with_threading();
                     let result = crate::encode_auto(
@@ -1928,6 +2009,7 @@ impl PngEncoder {
                 // Auto-indexed path when not lossless and quality < 100
                 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
                 if !self.config.lossless
+                    && !self.config.has_checked_palette()
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
@@ -1938,7 +2020,7 @@ impl PngEncoder {
                         Some(ref s) => s as &dyn enough::Stop,
                         None => &enough::Unstoppable,
                     };
-                    let deadline = default_deadline();
+                    let deadline = enough::Unstoppable;
                     let quantizer = crate::default_quantizer();
                     let config = self.config_with_threading();
                     let result = crate::encode_auto(
@@ -2000,6 +2082,33 @@ impl PngEncoder {
         }
     }
 
+    fn resolve_still(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: &PixelFormat,
+        known_height: bool,
+    ) -> Result<(), At<PngError>> {
+        self.config
+            .validate_fidelity_layout(format.layout(), false)?;
+        if known_height || !self.config.operating.is_adaptive() {
+            let image = ImageCharacteristics::new(width, height, format.clone());
+            self.config.config.compression =
+                crate::Compression::Effort(self.config.native_effort(&image));
+        }
+        Ok(())
+    }
+
+    fn requires_buffered_rows(&self) -> bool {
+        let config = &self.config.config;
+        self.config.has_checked_palette()
+            || config.near_lossless_bits != 0
+            || (self.canvas_height == 0 && self.config.operating.is_adaptive())
+            || (config.decode_segments > 1 && config.compression.effort() != 0)
+            || (config.downcast != DowncastFlags::default()
+                && config.downcast != DowncastFlags::none())
+    }
+
     /// The strip-streaming state when this encode qualifies for it (see
     /// `StripStreamingState`), with the PNG header already written.
     /// The row format strip streaming would compress, or `None` when this
@@ -2011,9 +2120,8 @@ impl PngEncoder {
     ) -> Option<crate::encoder::RowFormat> {
         let config = &self.config.config;
         if self.canvas_height == 0
+            || self.requires_buffered_rows()
             || config.downcast != crate::encode::DowncastFlags::none()
-            || config.near_lossless_bits != 0
-            || config.decode_segments != 0
         {
             return None;
         }
@@ -2182,6 +2290,7 @@ impl PngEncoder {
             self.config.config.cicp,
             self.config.config.source_gamma,
             self.config.config.chromaticities,
+            self.config.config.compression,
             self.metadata.clone(),
         );
         let planned = self.plan_declared(width, height, descriptor);
@@ -2192,6 +2301,7 @@ impl PngEncoder {
                 self.config.config.cicp,
                 self.config.config.source_gamma,
                 self.config.config.chromaticities,
+                self.config.config.compression,
                 self.metadata,
             ) = saved;
         }
@@ -2208,6 +2318,7 @@ impl PngEncoder {
         use zencodec::encode::OutputTiming;
         self.canvas_width = width;
         self.canvas_height = height;
+        self.resolve_still(width, height, &descriptor, true)?;
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
         self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
@@ -2229,7 +2340,9 @@ impl PngEncoder {
         )?;
         crate::encode::png_write_meta(effective_meta.as_ref(), &self.config.config)?;
         let row_bytes = width as usize * bpp;
-        Ok(if self.config.config.compression.effort() == 0 {
+        Ok(if self.requires_buffered_rows() {
+            OutputTiming::AT_FINISH
+        } else if self.config.config.compression.effort() == 0 {
             OutputTiming::streaming(0)
         } else {
             match self.strip_plan(
@@ -2329,6 +2442,7 @@ impl PngEncoder {
         h: u32,
         framing: crate::encoder::compress::StripFraming,
     ) -> Result<(), At<PngError>> {
+        self.resolve_still(w, self.canvas_height, &descriptor, self.canvas_height > 0)?;
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
         self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
@@ -2354,7 +2468,8 @@ impl PngEncoder {
         let effort = self.config.config.compression.effort();
 
         let bpp = channels * depth_bytes;
-        if effort == 0 && self.canvas_height > 0 {
+        let buffered = self.requires_buffered_rows();
+        if !buffered && effort == 0 && self.canvas_height > 0 {
             // True streaming: write PNG header and IDAT incrementally.
             // `begin` streams the output (one chunk per strip for strip
             // modes); rows pushed without it produce the file at `finish`.
@@ -2374,7 +2489,7 @@ impl PngEncoder {
             self.strip_streaming_state(color_type, bit_depth, row_bytes, bpp, framing)?
         {
             self.streaming = Some(StreamingMode::Strips(Box::new(state)));
-        } else if effort == 1 && self.canvas_height > 0 {
+        } else if !buffered && effort == 1 && self.canvas_height > 0 {
             // Pre-filtered streaming: filter rows on arrival, compress in finish().
             self.streaming = Some(StreamingMode::PreFiltered(PreFilteredState::new(
                 self.canvas_width,
@@ -2692,6 +2807,10 @@ impl PngEncoder {
                     )));
                 }
 
+                if self.config.operating.is_adaptive() {
+                    let descriptor = self.declared.clone().expect("started with a descriptor");
+                    self.resolve_still(w, h, &descriptor, true)?;
+                }
                 self.do_encode_with_depth(
                     &state.pixel_data,
                     w,
@@ -2784,6 +2903,7 @@ pub struct PngAnimationFrameEncoder {
     canvas_width: u32,
     canvas_height: u32,
     config: crate::encode::EncodeConfig,
+    adaptive_effort: Option<f32>,
     metadata: Option<Metadata>,
     loop_count: u32,
     /// In-progress frame being built row-by-row.
@@ -2894,6 +3014,7 @@ impl PngAnimationFrameEncoder {
             canvas_width,
             canvas_height,
             config,
+            adaptive_effort: None,
             metadata,
             loop_count: 0,
             building_frame: None,
@@ -3011,7 +3132,7 @@ impl PngAnimationFrameEncoder {
             )?);
             st.metadata = metadata;
         }
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
         let st = self.streaming.as_mut().expect("streaming");
         let writer = st.writer.as_mut().expect("started above");
         writer.push_frame(
@@ -3503,6 +3624,11 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         } else {
             8
         };
+        if let Some((base, count)) = self.adaptive_effort.zip(frame_count) {
+            let image = ImageCharacteristics::new(width, height, descriptor.clone())
+                .with_frame_count(count);
+            self.config.compression = operating::adaptive_compression(base, &image);
+        }
         let rgb_reduction = self.config.downcast.rgba_to_rgb;
         let streams = frame_count.is_some_and(|n| {
             !crate::encoder::apng::apng_uses_optimizer(
@@ -3583,6 +3709,7 @@ impl PngAnimationFrameEncoder {
             canvas_width,
             canvas_height,
             config,
+            adaptive_effort,
             metadata,
             loop_count,
             limits,
@@ -3610,10 +3737,19 @@ impl PngAnimationFrameEncoder {
             encode: config,
             num_plays: loop_count,
         };
+        if let Some(base) = adaptive_effort {
+            let image = ImageCharacteristics::new(
+                canvas_width,
+                canvas_height,
+                frame_descriptor.clone().unwrap_or(PixelFormat::RGBA8_SRGB),
+            )
+            .with_frame_count(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+            apng_config.encode.compression = operating::adaptive_compression(base, &image);
+        }
         // Frames with no alpha channel are written as RGB: not a downcast.
         apng_config.encode.downcast.rgba_to_rgb |= !transparent_input;
 
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
 
         let metadata = apply_encode_policy(
             metadata.as_ref(),

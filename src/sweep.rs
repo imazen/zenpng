@@ -30,10 +30,8 @@
 //! - `Filter` — single variant (`Auto`); not an axis.
 //! - metadata chunks (gamma/CICP/text/…) — orthogonal container bytes,
 //!   not rate-distortion knobs.
-//! - `parallel` — pinned `false` in every cell (playbook pattern 9:
-//!   thread-dependent chunking would make bytes machine-dependent and
-//!   poison content-addressed ledgers); hashed so the pin is part of
-//!   the identity.
+//! - `parallel` — pinned `false` for sweep execution. The shared fingerprint
+//!   normalizes ordinary worker settings, which preserve completed output.
 //!
 //! Step provenance: the named presets ARE the ship-derived steps
 //! (each maps to a documented effort via [`Compression::effort`]).
@@ -49,7 +47,8 @@ use rgb::{Rgb, Rgba};
 #[allow(unused_imports)]
 use whereat::at;
 
-use crate::Compression;
+use crate::resolved_state::{PaletteBackend, PaletteMode, ResolvedState};
+use crate::{Compression, EncodeConfig};
 
 /// Palette quantizer backend for the quantize axis. Each backend is a
 /// different palette-reduction algorithm gated behind its own cargo
@@ -297,43 +296,46 @@ fn parse_quantize_suffix<'a>(
     }
 }
 
-/// Byte-identity fingerprint over RESOLVED state: the effort value
-/// ([`Compression::effort`] — so `Effort(13)` ≡ `Balanced`), the pinned
-/// `parallel = false`, and the quantize stratum (backend discriminant +
-/// `max_colors`). Equal fingerprints produce identical bytes for the
-/// same input — so the truecolor cells and the palette cells fingerprint
-/// distinctly, and two quantize cells differing only in backend or
-/// color count never collide.
+/// Fingerprint the resolved encoder settings for this sweep variant.
+///
+/// A native encode and a sweep with the same settings share an identity.
+/// Forced palettes retain their backend and color cap. Compression aliases
+/// use the same resolved rung.
 #[must_use]
 pub fn fingerprint(variant: &SweepVariant) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let mut write = |b: u8| {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    for b in variant.compression.effort().to_le_bytes() {
-        write(b);
+    variant.resolved_state(&variant.build()).fingerprint()
+}
+
+impl SweepVariant {
+    fn resolved_state<'a>(&self, config: &'a EncodeConfig) -> ResolvedState<'a> {
+        let palette = match self.quantize {
+            None => PaletteMode::Native,
+            Some(spec) => PaletteMode::Forced {
+                backend: match spec.backend {
+                    QuantBackend::Imagequant => PaletteBackend::Imagequant,
+                    QuantBackend::Zenquant => PaletteBackend::Zenquant,
+                },
+                max_colors: spec.max_colors,
+            },
+        };
+        ResolvedState::new(config, config.compression.effort(), palette)
     }
-    write(0); // parallel pinned false
-    // Quantize stratum. Tag 0 = truecolor (no quantize); 1 = Imagequant,
-    // 2 = Zenquant, each followed by the 2-byte color count. Distinct
-    // backends/counts therefore hash distinctly.
-    match variant.quantize {
-        None => write(0),
-        Some(QuantizeSpec {
-            backend,
-            max_colors,
-        }) => {
-            write(match backend {
-                QuantBackend::Imagequant => 1,
-                QuantBackend::Zenquant => 2,
-            });
-            for b in max_colors.to_le_bytes() {
-                write(b);
-            }
+
+    /// Fingerprint the encoder settings after applying the expert bundle
+    /// to [`Self::build`]. An explicit parallel choice marks an experimental
+    /// sweep configuration. Compression aliases share the ordinary resolved
+    /// identity.
+    #[cfg(feature = "__expert")]
+    #[must_use]
+    pub fn fingerprint_with_internal_params(&self, params: crate::InternalParams) -> u64 {
+        let parallel = params.parallel;
+        let config = self.build().with_internal_params(params);
+        let resolved = self.resolved_state(&config);
+        match parallel {
+            Some(enabled) => resolved.fingerprint_with(("sweep parallel override", enabled)),
+            None => resolved.fingerprint(),
         }
     }
-    h
 }
 
 /// Coarse compute-cost tier of a variant (`0` = cheapest). Higher tiers
@@ -824,5 +826,107 @@ mod tests {
         assert!(variant_from_cell_id("png-balanced-iq1").is_err());
         assert!(variant_from_cell_id("png-balanced-iq257").is_err());
         assert!(variant_from_cell_id("png-balanced-iqxy").is_err());
+    }
+
+    #[test]
+    fn resolved_fingerprints_match_the_native_settings() {
+        use zencodec::encode::{
+            ConflictPolicy, DecodeComplexity, Effort, EncodeParams, EncoderConfig,
+        };
+        use zencodec::estimate::ImageCharacteristics;
+        use zenpixels::PixelFormat;
+
+        use crate::{
+            AncillaryPosition, DowncastFlags, OwnedAncillaryChunk, PngCustomParams,
+            PngEncoderConfig, TextChunk,
+        };
+
+        let image = ImageCharacteristics::new(1000, 1000, PixelFormat::RGBA8_SRGB);
+        let text = TextChunk {
+            keyword: "Title".into(),
+            text: "Test".into(),
+            compressed: true,
+        };
+        let chunk = OwnedAncillaryChunk {
+            tag: *b"vpAg",
+            data: vec![1, 2, 3],
+            position: AncillaryPosition::AfterIdat,
+        };
+        let custom = [
+            (PngCustomParams::new(), EncodeConfig::default()),
+            (
+                PngCustomParams::new().with_downcast(DowncastFlags::none()),
+                EncodeConfig::default().with_downcast(DowncastFlags::none()),
+            ),
+            (
+                PngCustomParams::new().with_preserve_transparent_rgb(true),
+                EncodeConfig::default().with_preserve_transparent_rgb(true),
+            ),
+            (
+                PngCustomParams::new().with_near_lossless_bits(2),
+                EncodeConfig::default().with_near_lossless_bits(2),
+            ),
+            (
+                PngCustomParams::new().with_decode_segments(2),
+                EncodeConfig::default().with_decode_segments(2),
+            ),
+            (
+                PngCustomParams::new()
+                    .with_text_chunks(vec![text.clone()])
+                    .with_unknown_chunks(vec![chunk.clone()]),
+                EncodeConfig {
+                    text_chunks: vec![text],
+                    unknown_chunks: vec![chunk],
+                    ..EncodeConfig::default()
+                },
+            ),
+        ];
+        for (request, native) in [
+            (None, 13),
+            (Some(Effort::FASTEST), 0),
+            (Some(Effort::FAST), 7),
+            (Some(Effort::Adaptive(0.25)), 7),
+            (Some(Effort::CodecSpecific(17)), 17),
+            (Some(Effort::ARCHIVAL), 115),
+        ] {
+            for tier in [
+                DecodeComplexity::Fastest,
+                DecodeComplexity::Fast,
+                DecodeComplexity::Normal,
+                DecodeComplexity::Unconstrained,
+            ] {
+                let effort = if request.is_none() && tier == DecodeComplexity::Fastest {
+                    0
+                } else {
+                    native
+                };
+                let variant = SweepVariant {
+                    compression: Compression::Effort(effort),
+                    quantize: None,
+                };
+                let base = fingerprint(&variant);
+                for (index, (custom, config)) in custom.iter().enumerate() {
+                    let mut params = EncodeParams::new()
+                        .with_decode_complexity(tier)
+                        .with_conflict_policy(ConflictPolicy::SnapToSupported)
+                        .with_custom(custom.clone());
+                    if let Some(request) = request {
+                        params = params.with_effort(request);
+                    }
+                    let point = PngEncoderConfig::new()
+                        .try_resolve_operating_point_with(&params, &image)
+                        .unwrap();
+                    let config = config.clone().with_compression(variant.compression);
+                    let digest = variant.resolved_state(&config).fingerprint();
+                    assert_eq!(
+                        point.resolved_fingerprint(),
+                        Some(digest),
+                        "{request:?}, {tier:?}, {custom:?}"
+                    );
+                    // Stored DEFLATE collapses the dormant iDOT hint.
+                    assert_eq!(digest == base, index == 0 || (index == 4 && effort == 0));
+                }
+            }
+        }
     }
 }
