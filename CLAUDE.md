@@ -489,6 +489,12 @@ use `/usr/bin/log`).
 
 ## Known Bugs
 
+- The zenpixels 0.5 PNG dependency cannot share the zenpixels 0.6 zencodec
+  family: raster and HDR metadata types differ even when their names match.
+  The root now requires pixel/convert 0.6 and pins the complete core family
+  together. Keep independent image-png sample/carrier checks and controlled
+  decoding, row planning, cancellation and storage-budget controls enabled.
+
 - Native one-shot decode discarded sBIT when constructing shared decode details.
   The source claim now survives as the existing `SignificantBits` typed extension
   (`output.extras::<SignificantBits>()`). Coded depth stays unchanged, and the
