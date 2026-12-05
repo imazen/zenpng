@@ -66,6 +66,7 @@ mod inventory;
 mod optimize;
 mod pixel;
 mod quantize;
+mod resolved_state;
 mod simd;
 mod types;
 

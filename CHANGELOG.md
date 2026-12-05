@@ -6,6 +6,10 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Sweep cells and zencodec operating points share a fingerprint for the same
+  resolved PNG settings. This changes existing sweep digests. Forced palette
+  options and explicit expert parallel choices retain separate identities.
+
 - Add zencodec operating points for PNG. Choose a fixed or image-size-adaptive
   effort, select stored DEFLATE with `DecodeComplexity::Fastest`, or pass native
   compression, downcast, iDOT and ancillary settings in `PngCustomParams`.

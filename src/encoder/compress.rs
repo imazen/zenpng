@@ -107,6 +107,10 @@ struct EffortParams {
     zopfli: bool,
 }
 
+pub(crate) fn uses_zopfli(effort: u32) -> bool {
+    cfg!(feature = "zopfli") && EffortParams::from_effort(effort).zopfli
+}
+
 impl EffortParams {
     /// Whether [`compress_strips`] can run this effort: screening and refine
     /// only, no brute-force, recompress or FullOptimal phases (those search

@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)         6
 #   pub consts/statics                          1
 #   free functions                             20
-#   inherent methods                           32
+#   inherent methods                           33
 #   struct fields                              16
 #   trait roster entries (type × trait)        40
 #   auto-trait-complete types                   3
@@ -23,9 +23,9 @@
 #   __bench_scan                     31
 #   detect                            1
 #   internal_params                   6
-#   sweep                             1
+#   sweep                             2
 
-## items (76 lines)
+## items (77 lines)
 
 #[non_exhaustive] pub struct InternalParams [also: internal_params]
 pub const fn __bench_scan::FusedRequest::all() -> Self
@@ -81,6 +81,7 @@ pub fn internal_params::InternalParams::clone(&self) -> Self
 pub fn internal_params::InternalParams::default() -> Self
 pub fn internal_params::InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn sweep::QuantizeSpec::assert_fields_are_eq(&self)
+pub fn sweep::SweepVariant::fingerprint_with_internal_params(&self, internal_params::InternalParams) -> u64
 pub mod __bench_scan
 pub mod internal_params
 pub struct PhaseStat

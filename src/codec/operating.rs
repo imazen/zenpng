@@ -1,10 +1,9 @@
 //! Resolve shared encode parameters before the native still, row or animation writer.
 
-use super::{PngEncoderConfig, effort_to_compression};
+use super::{PngEncoderConfig, effort_to_compression, quality_to_mpe};
+use crate::resolved_state::{PaletteBackend, PaletteMode, ResolvedState};
 use crate::{Compression, DowncastFlags, Filter, OwnedAncillaryChunk, PngError, TextChunk};
 use alloc::borrow::Cow;
-use core::hash::{Hash, Hasher};
-use std::collections::hash_map::DefaultHasher;
 use whereat::{At, at};
 use zencodec::encode::{
     ConflictPolicy, ConflictResolution, CustomCodecParams, CustomParamsError, DecodeComplexity,
@@ -751,11 +750,8 @@ impl PngEncoderConfig {
         let effective = effective_effort(native, requested);
         let profile = if native == 0 { FASTEST } else { NORMAL };
         let config = &self.config;
-        let segments = if native == 0 || config.decode_segments <= 1 {
-            0
-        } else {
-            config.decode_segments.min(16)
-        };
+        let resolved = ResolvedState::new(config, native as u32, self.palette_mode());
+        let segments = resolved.decode_segments();
         let custom = PngCustomParams::new()
             .with_compression(Compression::Effort(native as u32))
             .with_filter(config.filter)
@@ -771,7 +767,7 @@ impl PngEncoderConfig {
             .with_effective_decode_level(profile.native_level().expect("PNG decode level"))
             .with_decode_cost(profile.decode_cost().expect("PNG decode cost"))
             .with_relative_file_size(relative_size(native, image.content_class(), layout))
-            .with_resolved_fingerprint(self.fingerprint(native, segments))
+            .with_resolved_fingerprint(resolved.fingerprint())
             .with_resolved_custom(custom)
             .with_adjustments(self.operating.adjustments.clone());
         if native == 0 && config.decode_segments > 1 {
@@ -804,68 +800,19 @@ impl PngEncoderConfig {
         Ok(point)
     }
 
-    fn fingerprint(&self, native: i32, segments: u32) -> u64 {
-        let c = &self.config;
-        let mut hash = DefaultHasher::new();
-        native.hash(&mut hash);
-        c.filter.hash(&mut hash);
-        c.downcast.hash(&mut hash);
-        c.preserve_transparent_rgb.hash(&mut hash);
-        c.near_lossless_bits.hash(&mut hash);
-        segments.hash(&mut hash);
-        // Threading is byte-neutral. The comparison scope supplies the pixels
-        // and per-job metadata.
-        self.has_checked_palette().hash(&mut hash);
-        self.quality
-            .filter(|q| {
-                !self.lossless
-                    && *q < 100.0
-                    && cfg!(any(
-                        feature = "quantize",
-                        feature = "imagequant",
-                        feature = "quantette"
-                    ))
-            })
-            .map(f32::to_bits)
-            .hash(&mut hash);
-        c.source_gamma.hash(&mut hash);
-        c.srgb_intent.hash(&mut hash);
-        c.chromaticities.hash(&mut hash);
-        c.cicp
-            .map(|c| {
-                (
-                    c.color_primaries,
-                    c.transfer_characteristics,
-                    c.matrix_coefficients,
-                    c.full_range,
-                )
-            })
-            .hash(&mut hash);
-        c.content_light_level.hash(&mut hash);
-        c.content_light_level_raw.hash(&mut hash);
-        c.mastering_display
-            .map(|m| {
-                (
-                    m.primaries_xy.map(|xy| xy.map(f32::to_bits)),
-                    m.white_point_xy.map(f32::to_bits),
-                    m.max_luminance.to_bits(),
-                    m.min_luminance.to_bits(),
-                )
-            })
-            .hash(&mut hash);
-        c.mastering_display_raw.hash(&mut hash);
-        c.pixels_per_unit_x.hash(&mut hash);
-        c.pixels_per_unit_y.hash(&mut hash);
-        c.phys_unit.hash(&mut hash);
-        c.last_modified.hash(&mut hash);
-        c.text_chunks.hash(&mut hash);
-        c.unknown_chunks.len().hash(&mut hash);
-        for chunk in &c.unknown_chunks {
-            chunk.tag.hash(&mut hash);
-            chunk.data.hash(&mut hash);
-            core::mem::discriminant(&chunk.position).hash(&mut hash);
+    fn palette_mode(&self) -> PaletteMode {
+        match (
+            self.quality
+                .filter(|&quality| !self.lossless && quality < 100.0),
+            PaletteBackend::for_quality_gate(),
+        ) {
+            (Some(quality), Some(backend)) => PaletteMode::QualityGated {
+                backend,
+                mpe_bits: quality_to_mpe(quality).to_bits(),
+                buffered_rows: self.has_checked_palette(),
+            },
+            _ => PaletteMode::Native,
         }
-        hash.finish()
     }
 }
 
