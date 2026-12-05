@@ -6,6 +6,12 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Pin the development-only libdeflate comparison wrapper and C implementation together at 1.25.2 for the existing Windows and i686 test toolchains. Shipped PNG dependencies and algorithms are unchanged.
+
+- Keep the standalone fuzz and benchmark-input graphs on the root's 0.6 pixel/core pins; their independent patch tables do not inherit the parent's patches.
+
+- Align the native adapter with zenpixels/zenpixels-convert 0.6 (`15c63d81`) and the zencodec family (`c01e2aa8`), retaining ICC companion support and all decode/encode policies.
+
 - Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
 
 - Advertise RGBA forms of the PQ and HLG descriptors for BT.2100 and Display-P3. Negotiation took translucent HDR to the RGB form and discarded alpha, lossless or not (#53). Read back through the `png` crate.
@@ -18,7 +24,7 @@ All notable changes to zenpng are documented here.
 
 ### QUEUED BREAKING CHANGES
 
-- Native decode returns zenpixels 0.5 `PixelBuf`. The zencodec adapters
+- Native decode returns zenpixels 0.6 `PixelBuf`. The zencodec adapters
   accept `PixelView` and declare `ImageSpec`. Use `as_view().try_as_imgref()`
   for a typed borrow and keep `PngInfo` for exact color chunk values.
 
