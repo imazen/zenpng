@@ -489,6 +489,12 @@ use `/usr/bin/log`).
 
 ## Known Bugs
 
+- The non-WASM development comparison oracle must pin both libdeflater and
+  libdeflate-sys to 1.25.2. A wrapper-only pin still admits sys 1.27, whose C11
+  atomics fail MSVC without a C standard flag and whose BMI2 fastloop fails
+  cross i686 GCC 5. Keep the original examples, test matrix and assertions;
+  requalify both platforms before advancing this development-only pair.
+
 - The zenpixels 0.5 PNG dependency cannot share the zenpixels 0.6 zencodec
   family: raster and HDR metadata types differ even when their names match.
   The root now requires pixel/convert 0.6 and pins the complete core family
