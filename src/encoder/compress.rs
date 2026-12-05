@@ -4249,9 +4249,34 @@ fn zopfli_adaptive(
 ) -> crate::error::Result<Option<Vec<u8>>> {
     use std::time::Instant;
 
-    // Combine cancel + deadline for zenzop — when deadline expires, zenzop
-    // gracefully returns best-so-far instead of erroring.
-    let combined = almost_enough::OrStop::new(cancel, deadline);
+    // Zenzop may return a valid partial search on timeout. Preserve a
+    // caller's stop reason even when its token only reports it once.
+    struct ZopfliCancel<'a> {
+        stop: &'a dyn Stop,
+        observed: std::sync::OnceLock<enough::StopReason>,
+    }
+
+    impl Stop for ZopfliCancel<'_> {
+        fn check(&self) -> Result<(), enough::StopReason> {
+            if let Some(reason) = self.observed.get() {
+                return Err(*reason);
+            }
+            self.stop
+                .check()
+                .map_err(|reason| *self.observed.get_or_init(|| reason))
+        }
+
+        fn may_stop(&self) -> bool {
+            self.stop.may_stop()
+        }
+    }
+
+    let cancel = ZopfliCancel {
+        stop: cancel,
+        observed: std::sync::OnceLock::new(),
+    };
+    // The native deadline can still return the best candidate so far.
+    let combined = almost_enough::OrStop::new(&cancel, deadline);
 
     let mut best: Option<Vec<u8>> = None;
     let mut update_best = |compressed: Vec<u8>| {
@@ -4264,13 +4289,12 @@ fn zopfli_adaptive(
 
     // Phase 1: Calibration — compress best candidate with 5 iterations.
     let calibration_iters = 5u64;
-    let cal_start = Instant::now();
+    let cal_start = remaining_ns.map(|_| Instant::now());
     let cal_result = compress_with_zopfli_n(&candidates[0].1, calibration_iters, &combined)?;
-    let cal_elapsed = cal_start.elapsed();
+    if let Some(reason) = cancel.observed.get() {
+        return Err(at!(PngError::Stopped(*reason)));
+    }
     update_best(cal_result);
-
-    // Estimate time per iteration from calibration.
-    let ms_per_iter = cal_elapsed.as_secs_f64() * 1000.0 / calibration_iters as f64;
 
     // Phase 2: Determine max affordable iterations.
     // Calibration gives us a target, but the combined stop provides a hard backstop —
@@ -4282,6 +4306,8 @@ fn zopfli_adaptive(
     };
     let max_iters = match remaining_ns.and_then(|f| f()) {
         Some(ns) => {
+            let cal_elapsed = cal_start.expect("budget requires calibration").elapsed();
+            let ms_per_iter = cal_elapsed.as_secs_f64() * 1000.0 / calibration_iters as f64;
             let remaining_ms = ns as f64 / 1_000_000.0;
             if remaining_ms < ms_per_iter * 2.0 {
                 // Not enough time for even a meaningful run — skip
@@ -4327,6 +4353,9 @@ fn zopfli_adaptive(
             }
         };
 
+    if let Some(reason) = cancel.observed.get() {
+        return Err(at!(PngError::Stopped(*reason)));
+    }
     for result in zopfli_results {
         update_best(result?);
     }
@@ -4945,6 +4974,39 @@ mod tests {
 mod zopfli_tests {
     use super::*;
     use core::sync::atomic::{AtomicI64, Ordering};
+
+    #[cfg(feature = "zopfli")]
+    #[test]
+    fn zopfli_does_not_return_a_partial_encode_after_caller_timeout() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+
+        struct TimeoutOnce(AtomicBool);
+
+        impl Stop for TimeoutOnce {
+            fn check(&self) -> Result<(), enough::StopReason> {
+                if self.0.swap(true, Ordering::Relaxed) {
+                    Ok(())
+                } else {
+                    Err(enough::StopReason::TimedOut)
+                }
+            }
+        }
+
+        let candidates = [(32, vec![1u8; 4096])];
+        let err = zopfli_adaptive(
+            &candidates,
+            &TimeoutOnce(AtomicBool::new(false)),
+            &enough::Unstoppable,
+            None,
+            None,
+            1,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err.error(),
+            PngError::Stopped(enough::StopReason::TimedOut)
+        ));
+    }
 
     /// Deadline stop that fires `TimedOut` after a fixed number of `check()` calls.
     /// Deterministic — no wall-clock dependency.

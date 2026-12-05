@@ -190,7 +190,7 @@ impl Default for EncodeConfig {
 ///
 /// These predicates run once over the input. Most early-exit on the first
 /// disqualifying pixel — on photographic content they bail in row 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DowncastFlags {
     /// Detect all-opaque RGBA and emit RGB (drops the alpha channel).

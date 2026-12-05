@@ -6,28 +6,28 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 483 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 99 lines (119 hidden + 34 excluded-feature)
+# files: zenpng.txt 502 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 100 lines (120 hidden + 34 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        54
-#   pub consts/statics                         11
+#   pub types (struct/enum/trait/alias)        55
+#   pub consts/statics                         24
 #   free functions                             28
-#   inherent methods                           86
+#   inherent methods                           90
 #   struct fields                             167
 #   enum variants                              69
-#   trait roster entries (type × trait)       180
-#   auto-trait-complete types                  41
+#   trait roster entries (type × trait)       187
+#   auto-trait-complete types                  42
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          332
+#   (root)                          350
 #   detect                           41
 #   heuristics                       13
 #   sweep                            33
 
-## items (419 lines)
+## items (437 lines)
 
 pub mod zenpng
 pub mod detect
@@ -301,6 +301,24 @@ pub PngChromaticities::red_x: i32
 pub PngChromaticities::red_y: i32
 pub PngChromaticities::white_x: i32
 pub PngChromaticities::white_y: i32
+#[non_exhaustive] pub struct PngCustomParams
+pub const fn PngCustomParams::compression(&self) -> core::option::Option<Compression>
+pub const fn PngCustomParams::decode_segments(&self) -> core::option::Option<u32>
+pub const fn PngCustomParams::downcast(&self) -> core::option::Option<DowncastFlags>
+pub const fn PngCustomParams::filter(&self) -> core::option::Option<Filter>
+pub const fn PngCustomParams::near_lossless_bits(&self) -> core::option::Option<u8>
+pub const fn PngCustomParams::new() -> Self
+pub const fn PngCustomParams::preserve_transparent_rgb(&self) -> core::option::Option<bool>
+pub fn PngCustomParams::text_chunks(&self) -> core::option::Option<&[TextChunk]>
+pub fn PngCustomParams::unknown_chunks(&self) -> core::option::Option<&[OwnedAncillaryChunk]>
+pub const fn PngCustomParams::with_compression(self, Compression) -> Self
+pub const fn PngCustomParams::with_decode_segments(self, u32) -> Self
+pub const fn PngCustomParams::with_downcast(self, DowncastFlags) -> Self
+pub const fn PngCustomParams::with_filter(self, Filter) -> Self
+pub const fn PngCustomParams::with_near_lossless_bits(self, u8) -> Self
+pub const fn PngCustomParams::with_preserve_transparent_rgb(self, bool) -> Self
+pub fn PngCustomParams::with_text_chunks(self, alloc::vec::Vec<TextChunk>) -> Self
+pub fn PngCustomParams::with_unknown_chunks(self, alloc::vec::Vec<OwnedAncillaryChunk>) -> Self
 #[non_exhaustive] pub struct PngDecodeConfig
 pub PngDecodeConfig::collect_unknown_chunks: bool
 pub PngDecodeConfig::max_memory_bytes: core::option::Option<u64>
@@ -449,7 +467,7 @@ pub fn probe(&[u8]) -> core::result::Result<PngInfo, whereat::at::At<PngError>>
 pub fn quantizer_by_name(&str) -> core::result::Result<alloc::boxed::Box<dyn Quantizer>, whereat::at::At<PngError>>
 pub type PngLimits = PngDecodeConfig
 
-## trait impls (52 types)
+## trait impls (53 types)
 
 AncillaryChunk<'a>: Clone, Copy, Debug
 AncillaryChunks<'a>: Iterator
@@ -461,7 +479,7 @@ ApngFrameInfo: Clone, Copy, Debug, Eq, PartialEq
 ApngFrameInput<'a>: Clone, Copy, Debug
 AutoEncodeResult: Debug
 Compression: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
-DowncastFlags: Clone, Copy, Debug, Default, Eq, PartialEq
+DowncastFlags: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 EncodeConfig: Clone, Debug, Default
 Filter: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 MultiFrameOutput: Clone, Debug
@@ -471,6 +489,7 @@ PngAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
 PngAnimationFrameEncoder: zencodec::traits::encoder::AnimationFrameEncoder
 PngBackground: Clone, Copy, Debug, Eq, Hash, PartialEq
 PngChromaticities: Clone, Copy, Debug, Eq, Hash, PartialEq
+PngCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
 PngDecodeConfig: Clone, Debug, Default
 PngDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
 PngDecodeOutput: Debug
@@ -506,7 +525,7 @@ whereat::at::At<zencodec::error::CodecError>: From<PngError>
 
 ## auto traits
 
-41 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+42 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 ApngDecodeOutput: !RefUnwindSafe !UnwindSafe
 ApngEncodeParams<'a>: !RefUnwindSafe !UnwindSafe
 ApngFrame: !RefUnwindSafe !UnwindSafe

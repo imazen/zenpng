@@ -13,19 +13,19 @@
 #   pub types (struct/enum/trait/alias)         6
 #   pub consts/statics                          1
 #   free functions                             20
-#   inherent methods                           31
+#   inherent methods                           32
 #   struct fields                              16
 #   trait roster entries (type × trait)        40
 #   auto-trait-complete types                   3
 #
 # per-module pub lines:
-#   (root)                           37
+#   (root)                           38
 #   __bench_scan                     31
 #   detect                            1
 #   internal_params                   6
 #   sweep                             1
 
-## items (75 lines)
+## items (76 lines)
 
 #[non_exhaustive] pub struct InternalParams [also: internal_params]
 pub const fn __bench_scan::FusedRequest::all() -> Self
@@ -41,6 +41,7 @@ pub fn PhaseStats::default() -> Self
 pub fn PhaseStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn PngBackground::assert_fields_are_eq(&self)
 pub fn PngChromaticities::assert_fields_are_eq(&self)
+pub fn PngCustomParams::assert_fields_are_eq(&self)
 pub fn PngTime::assert_fields_are_eq(&self)
 pub fn PngWarning::assert_fields_are_eq(&self)
 pub fn SignificantBits::assert_fields_are_eq(&self)

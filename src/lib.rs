@@ -80,8 +80,8 @@ pub use crate::chunk::{
     AncillaryChunk, AncillaryChunks, AncillaryPosition, OwnedAncillaryChunk, ancillary_chunks,
 };
 pub use codec::{
-    PngAnimationFrameDecoder, PngAnimationFrameEncoder, PngDecodeJob, PngDecoder, PngDecoderConfig,
-    PngEncodeJob, PngEncoder, PngEncoderConfig, PngRowEncoder,
+    PngAnimationFrameDecoder, PngAnimationFrameEncoder, PngCustomParams, PngDecodeJob, PngDecoder,
+    PngDecoderConfig, PngEncodeJob, PngEncoder, PngEncoderConfig, PngRowEncoder,
 };
 #[allow(deprecated)]
 pub use decode::PngLimits;
