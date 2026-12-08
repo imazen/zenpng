@@ -46,12 +46,12 @@ impl Raster {
     }
 
     fn slice(&self, descriptor: PixelFormat) -> PixelView<'_> {
-        PixelView::new_with_format_cow(
+        PixelView::new(
             &self.buf[self.start..],
             W,
             H,
             self.stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            descriptor.clone(),
         )
         .unwrap()
     }

@@ -132,14 +132,14 @@ fn assert_unconsumed(inv: &Inventory, file: &[u8], needle: &[u8]) {
     }
 }
 
-// ── 1. Strict policy: post-IDAT bad-CRC chunks are still collected ──────────
+// ── 1. Strict policy: discard damaged post-IDAT metadata ──────────
 
 fn strict_crc_only() -> DecodePolicy {
     DecodePolicy::none().with_strict(true)
 }
 
 #[test]
-fn strict_post_idat_bad_crc_exif_is_consumed() {
+fn strict_post_idat_bad_crc_exif_is_reported_and_discarded() {
     let exif = b"II*\0\x08\0\0\0\0\0";
     let mut png = SIG.to_vec();
     png.extend(ihdr(2, 1, 8, 2));
@@ -155,18 +155,14 @@ fn strict_post_idat_bad_crc_exif_is_consumed() {
         p.detail()
     );
     let out = decode_with(&png, Some(strict_crc_only())).expect("strict decode ok");
-    let got = out.info().metadata().exif;
-    eprintln!("strict-crc decode exif: {:?}", got.as_deref());
-    assert_eq!(
-        p.disposition(),
-        D::Metadata(M::Exif),
-        "post-IDAT chunks are read unchecked"
-    );
-    assert_eq!(
-        got.as_deref(),
-        Some(&exif[..]),
-        "decode surfaces the bad-CRC eXIf"
-    );
+    assert_eq!(p.disposition(), D::Dropped);
+    assert!(out.info().metadata().exif.is_none());
+    let warnings = out
+        .extras::<Vec<zenpng::PngWarning>>()
+        .expect("decode warnings");
+    assert!(warnings.iter().any(|warning| matches!(
+        warning, zenpng::PngWarning::AncillaryCrcMismatch { chunk_type, .. } if chunk_type == b"eXIf"
+    )));
 }
 
 /// `DecodePolicy::strict()` also sets allow_exif=false, which hid CRC handling in the
@@ -735,6 +731,16 @@ fn pre_idat_fdat_is_skipped() {
     let pre = &parts_of(&inv, b"fdAT")[0];
     eprintln!("pre-IDAT fdAT {:?} at {:?}", pre.disposition(), pre.range());
     assert_eq!(frames(&with), frames(&base));
+    assert!(
+        zenpng::decode_apng(
+            &with,
+            &zenpng::PngDecodeConfig::strict(),
+            &enough::Unstoppable
+        )
+        .expect_err("strict APNG should reject pre-IDAT frame data")
+        .to_string()
+        .contains("fdAT before IDAT")
+    );
     assert_eq!(pre.disposition(), D::Skipped);
     assert_unconsumed(&inv, &with, SECRET);
 }

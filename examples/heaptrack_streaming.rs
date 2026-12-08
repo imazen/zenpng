@@ -173,12 +173,12 @@ impl DecodeRowSink for VecSink {
     ) -> Result<PixelViewMut<'_>, SinkError> {
         let stride = strip.width as usize * descriptor.layout().bytes_per_pixel();
         self.0.resize(strip.height as usize * stride, 0);
-        Ok(PixelViewMut::new_with_format_cow(
+        Ok(PixelViewMut::new(
             &mut self.0,
             strip.width,
             strip.height,
             stride,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
+            descriptor.clone(),
         )
         .expect("sized"))
     }

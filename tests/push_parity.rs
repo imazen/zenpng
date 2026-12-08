@@ -48,12 +48,12 @@ impl DecodeRowSink for Rows {
         self.strip.clear();
         self.strip.resize(row * strip.height as usize, 0);
         self.strip_rows = strip.height;
-        Ok(PixelViewMut::new_with_format_cow(
+        Ok(PixelViewMut::new(
             &mut self.strip,
             strip.width,
             strip.height,
             row,
-            zenpixels::FormatCow::from_owned(descriptor.clone()),
+            descriptor.clone(),
         )
         .unwrap())
     }

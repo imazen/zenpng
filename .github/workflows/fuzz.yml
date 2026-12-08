@@ -2,7 +2,7 @@ name: Fuzz
 
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   fuzz:
+    if: github.repository_owner == 'imazen'
     name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
@@ -30,11 +31,6 @@ jobs:
           - fuzz_probe
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -79,15 +75,11 @@ jobs:
           retention-days: 30
 
   regression:
+    if: github.repository_owner == 'imazen'
     name: Fuzz regression
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build

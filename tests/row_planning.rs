@@ -321,12 +321,12 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
     let icc = icc_color();
     let contradiction = ColorSpace::SRGB;
     let pixels = |color: &ColorSpace| {
-        PixelView::new_with_format_cow(
+        PixelView::new(
             &data,
             w,
             h,
             stride,
-            zenpixels::FormatCow::from_owned(PixelFormat::new(p3.layout(), color.clone()).unwrap()),
+            PixelFormat::new(p3.layout(), color.clone()).unwrap(),
         )
         .unwrap()
     };

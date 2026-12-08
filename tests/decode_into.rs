@@ -141,14 +141,14 @@ fn ref_convert_srgb(pixels: &PixelBuf, target: PixelFormat) -> PixelBuf {
     let src_fmt = PixelFormat::new(layout, nominal).unwrap();
     let src_view = pixels.as_view();
     let view = zenpixels::PixelView::new(
-        src_view.as_strided_bytes(),
+        src_view.as_strided().unwrap().0,
         src_view.width(),
         src_view.height(),
-        src_view.stride_bytes(),
+        src_view.as_strided().unwrap().1,
         &src_fmt,
     )
     .unwrap();
-    zenpixels_convert::ImagePlan::convert_with_peak(
+    zenpixels_convert::PixelPlan::convert_with_peak(
         &view,
         &target,
         &zenpixels_convert::ConvertPolicy::permissive(),
@@ -792,12 +792,12 @@ fn push_decoder_and_streaming_strided_parity() {
             let start = strip.y as usize * self.stride;
             let len = (strip.height as usize - 1) * self.stride
                 + strip.width as usize * descriptor.layout().bytes_per_pixel();
-            PixelViewMut::new_with_format_cow(
+            PixelViewMut::new(
                 &mut self.buf[start..start + len],
                 strip.width,
                 strip.height,
                 self.stride,
-                zenpixels::FormatCow::from_owned(descriptor.clone()),
+                descriptor.clone(),
             )
             .map_err(|e| SinkError::from(format!("{e}")))
         }

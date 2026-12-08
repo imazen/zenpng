@@ -126,6 +126,8 @@ pub(crate) struct PngAncillary {
     pub trns: Option<Vec<u8>>,
     /// Decompressed ICC profile from iCCP chunk.
     pub icc_profile: Option<Vec<u8>>,
+    /// At least one iCCP chunk did not yield a profile.
+    pub invalid_icc_profile: bool,
     /// gAMA value (scaled by 100000).
     pub gamma: Option<u32>,
     /// sRGB rendering intent (0-3).
@@ -213,8 +215,9 @@ impl PngAncillary {
                 }
             }
             b"iCCP" => {
-                // iCCP is ancillary — ignore parse failures (e.g., broken profiles)
-                let _ = self.parse_iccp(chunk.data);
+                if self.parse_iccp(chunk.data).is_err() {
+                    self.invalid_icc_profile = true;
+                }
             }
             b"gAMA" if chunk.data.len() == 4 => {
                 self.gamma = Some(u32::from_be_bytes(chunk.data[..4].try_into().unwrap()));

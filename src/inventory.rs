@@ -278,7 +278,6 @@ struct Walker<'a> {
     /// Post-IDAT frames accepted so far, and how the fdATs after the last fcTL are treated.
     late_frames: u32,
     /// The next chunk is the first after an accepted fcTL (read as frame data whatever its type).
-    fd_first: bool,
     fd_mode: FdMode,
     fd_run: Vec<IdatChunk>,
     fd_notes: BTreeMap<usize, String>,
@@ -369,7 +368,6 @@ pub(crate) fn walk(data: &[u8], stop: &dyn Stop, opts: Options) -> Result<Invent
         pre_fctl_dims: None,
         frame0_alt: None,
         late_frames: 0,
-        fd_first: false,
         fd_mode: FdMode::Skip("fdAT not directly after an fcTL"),
         fd_run: Vec::new(),
         fd_notes: BTreeMap::new(),
@@ -392,7 +390,7 @@ type Placed = (Option<usize>, Vec<String>, u64, &'static str);
 /// Past the rows the decoder keeps inflating (`drain_stream`, output discarded, errors
 /// ignored), but a data error in the stretch `fill()` decodes ahead with the last rows fails
 /// the decode. Not modelled byte by byte.
-const AFTER_ROWS_NOTE: &str = "after the last row: inflated and discarded (drain_stream); a data error in the part decoded ahead with the last rows fails the decode";
+const AFTER_ROWS_NOTE: &str = "after the last row: inflated and discarded (drain_stream); a DEFLATE data error fails the decode regardless of read-ahead";
 
 /// `PngDecodeConfig::validate` with the decoder's limits: pixel count, then estimated memory.
 fn pixel_limits(lim: &zencodec::ResourceLimits, w: u32, h: u32, bpp: u32) -> Result<(), String> {
@@ -681,15 +679,11 @@ impl Walker<'_> {
             let crc_bad = crc32(crc32(0, &ty), body) != stored;
             // Ancillary = bit 5 of the first type byte (ChunkIter).
             let ancillary = ty[0] & 0x20 != 0;
-            let after_idat = phase == Phase::Late || (phase == Phase::Idat && &ty != b"IDAT");
             if crc_bad {
-                entry.note(if ancillary && after_idat {
-                    "crc mismatch (decode() reads it unchecked: finish_metadata does not check CRCs after the IDAT run, under any policy; probe() and the animation decoder skip it for ImageInfo: their probe checks CRCs)"
-                } else if ancillary {
-                    "crc mismatch (the default decode does not check it; a strict policy skips the chunk; probe() and the animation decoder skip it for ImageInfo: their probe checks CRCs)"
+                entry.note(if ancillary {
+                    "crc mismatch (permissive decode reads it; strict decode and probe skip bad ancillary metadata)"
                 } else {
-                    "crc mismatch in a critical chunk: DecodeJob::decode rejects the file \
-                     (its probe pre-check verifies critical CRCs even when decode skips them)"
+                    "crc mismatch in a critical chunk: strict decode rejects the file; permissive decode skips CRC validation"
                 });
             }
             if !ty.iter().all(|&b| is_letter(b)) {
@@ -701,15 +695,11 @@ impl Walker<'_> {
                 self.end_idat_run()?;
                 phase = Phase::Late;
             }
-            // Only ChunkIter (up to the first IDAT) skips bad-CRC ancillary chunks;
-            // finish_metadata reads the later ones without checking.
-            let strict_skip = crc_bad && ancillary && self.opts.strict_crc && phase == Phase::Pre;
+            let strict_skip = crc_bad && ancillary && self.opts.strict_crc;
             let mut done = false;
             if strict_skip {
                 entry.disp = Disposition::Dropped;
-                entry.note(
-                    "strict policy: bad-CRC ancillary chunk skipped silently (no PngWarning)",
-                );
+                entry.note("strict policy: bad-CRC ancillary chunk discarded");
                 self.commit(entry)?;
             } else if first {
                 first = false;
@@ -730,6 +720,10 @@ impl Walker<'_> {
                         });
                         self.note_crc(pos, &entry);
                     }
+                    Phase::Pre if &ty == b"IEND" => {
+                        done = self.classify_late(&ty, body, body_start, &mut entry);
+                        self.commit(entry)?;
+                    }
                     Phase::Pre => {
                         self.classify_pre(&ty, body, body_start, &mut entry);
                         self.commit_pre(&ty, body_start, body.len(), entry)?;
@@ -745,47 +739,11 @@ impl Walker<'_> {
                         self.note_crc(pos, &entry);
                     }
                     Phase::Late => {
-                        // `ChunkSource::fdat` never checks the type of the chunk after an fcTL:
-                        // whatever it is, its data is the frame's zlib stream.
-                        let first_frame_chunk = self.fd_first
-                            && matches!(self.fd_mode, FdMode::Read { .. })
-                            && !matches!(&ty, b"fdAT" | b"fcTL" | b"IEND");
-                        let as_frame = first_frame_chunk && body.len() >= 4;
-                        if &ty != b"fdAT" && !first_frame_chunk {
+                        if matches!(&ty, b"fcTL" | b"IEND") {
                             self.end_fd_run()?;
                         }
-                        if first_frame_chunk && !as_frame {
-                            // Shorter than a sequence number: `ChunkSource::fdat` takes it as the
-                            // frame's first chunk, gets no deflate data from it, and goes on
-                            // into the fdATs that follow, so the frame stays readable.
-                            self.fd_first = false;
-                            done = self.classify_late(&ty, body, body_start, &mut entry);
-                            entry.note(
-                                "taken as the frame's first fdAT by the animation decoder (ChunkSource::fdat does not check the chunk type); shorter than a sequence number, it contributes no frame data",
-                            );
-                            self.commit(entry)?;
-                        } else if as_frame {
-                            self.fd_first = false;
-                            let c = IdatChunk {
-                                ty,
-                                start: pos,
-                                data_start: body_start + 4,
-                                data_end: crc_end - 4,
-                                end: crc_end,
-                            };
-                            let mut note = entry.detail.join("; ");
-                            if !note.is_empty() {
-                                note.push_str("; ");
-                            }
-                            note.push_str(
-                                "read as the frame's zlib data although it is not an fdAT: ChunkSource::fdat does not check the chunk type",
-                            );
-                            self.fd_notes.insert(c.start, note);
-                            self.fd_run.push(c);
-                        } else {
-                            done = self.classify_late(&ty, body, body_start, &mut entry);
-                            self.commit_late(&ty, body, body_start, entry)?;
-                        }
+                        done = self.classify_late(&ty, body, body_start, &mut entry);
+                        self.commit_late(&ty, body, body_start, entry)?;
                     }
                 }
             }
@@ -886,15 +844,13 @@ impl Walker<'_> {
         body_start: usize,
         mut entry: Entry,
     ) -> Result<(), Failed> {
-        self.fd_first = false;
         match ty {
             b"fcTL" => {
                 self.fd_mode = FdMode::Skip("fdAT after an fcTL that is not read");
                 let allowed = self
                     .actl_frames
                     .map(|n| n.saturating_sub(u32::from(self.pre_fctl)));
-                // Sequence numbers are never compared with anything (issue #30).
-                entry.note("sequence number not checked");
+                entry.note("sequence numbers are validated by the animation decoder");
                 let parsed = self.ihdr.map(|i| {
                     crate::chunk::ancillary::FrameControl::parse(body, i.width, i.height)
                         .map_err(|e| e.error().to_string())
@@ -929,7 +885,6 @@ impl Walker<'_> {
                         w: be32(&body[4..]),
                         h: be32(&body[8..]),
                     };
-                    self.fd_first = true;
                 }
                 self.commit(entry)?;
             }
@@ -959,7 +914,6 @@ impl Walker<'_> {
                 }
             },
             _ => {
-                self.fd_mode = FdMode::Skip("fdAT not directly after an fcTL");
                 self.commit(entry)?;
             }
         }
@@ -1077,7 +1031,9 @@ impl Walker<'_> {
                 e.note(n.clone());
             }
             if tag == *b"fdAT" {
-                e.note("animation frame data; sequence numbers are not checked");
+                e.note(
+                    "animation frame data; sequence numbers are validated by the animation decoder",
+                );
             }
             if i == carrier {
                 for n in &extra {
@@ -1452,7 +1408,7 @@ impl Walker<'_> {
     fn iccp(&mut self, body: &[u8], body_start: usize, e: &mut Entry) {
         let Some(nul) = body.iter().position(|&b| b == 0) else {
             e.disp = Disposition::Malformed;
-            e.note("iCCP has no profile-name terminator; profile silently dropped");
+            e.note("iCCP has no profile-name terminator; profile discarded with a decode warning");
             return;
         };
         if nul <= MAX_KEYWORD {
@@ -1466,13 +1422,13 @@ impl Walker<'_> {
         }
         if nul + 2 > body.len() {
             e.disp = Disposition::Malformed;
-            e.note("iCCP ends after the profile name; profile silently dropped");
+            e.note("iCCP ends after the profile name; profile discarded with a decode warning");
             return;
         }
         if body[nul + 1] != 0 {
             e.disp = Disposition::Malformed;
             e.note(format!(
-                "iCCP compression method {}; profile silently dropped",
+                "iCCP compression method {}; profile discarded with a decode warning",
                 body[nul + 1]
             ));
             return;
@@ -1521,7 +1477,7 @@ impl Walker<'_> {
             Err(why) => {
                 e.disp = Disposition::Malformed;
                 e.note(format!(
-                    "iCCP inflate failed ({why}); profile silently dropped (PngAncillary::collect ignores the error)"
+                    "iCCP inflate failed ({why}); profile discarded with a decode warning"
                 ));
             }
         }
@@ -1915,7 +1871,7 @@ impl Walker<'_> {
                     self.demote(
                         id,
                         md(MetadataKind::Animation),
-                        "sequence number not checked",
+                        "sequence numbers are validated by the animation decoder",
                     );
                 }
             } else if pre {
@@ -1928,7 +1884,7 @@ impl Walker<'_> {
                 self.demote(
                     id,
                     Disposition::ImageData,
-                    "animation frame data; sequence numbers are not checked",
+                    "animation frame data; sequence numbers are validated by the animation decoder",
                 );
             }
         }

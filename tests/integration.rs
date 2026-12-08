@@ -49,6 +49,8 @@ mod checked_policy;
 
 #[path = "integration/decode_policy.rs"]
 mod decode_policy;
+#[path = "integration/decoder_contract.rs"]
+mod decoder_contract;
 
 #[path = "integration/encode_carrier_policy.rs"]
 mod encode_carrier_policy;

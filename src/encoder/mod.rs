@@ -95,6 +95,9 @@ fn finish_idat(
     effort: u32,
     (requested, max_threads, cancel): (u32, usize, &dyn Stop),
 ) -> crate::error::Result<segments::Idat> {
+    if effort == 0 {
+        return Ok(segments::Idat::Single(compressed));
+    }
     let n = segments::plan(requested, row_bytes, height);
     segments::segment(
         compressed,

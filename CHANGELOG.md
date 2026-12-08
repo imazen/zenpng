@@ -11,6 +11,28 @@ All notable changes to zenpng are documented here.
 - Keep the standalone fuzz and benchmark-input graphs on the root's 0.6 pixel/core pins; their independent patch tables do not inherit the parent's patches.
 
 - Align the native adapter with zenpixels/zenpixels-convert 0.6 (`15c63d81`) and the zencodec family (`c01e2aa8`), retaining ICC companion support and all decode/encode policies.
+- Sweep cells and zencodec operating points share a fingerprint for the same
+  resolved PNG settings. This changes existing sweep digests. Forced palette
+  options and explicit expert parallel choices retain separate identities.
+
+- Add zencodec operating points for PNG. Choose a fixed or image-size-adaptive
+  effort, select stored DEFLATE with `DecodeComplexity::Fastest`, or pass native
+  compression, downcast, iDOT and ancillary settings in `PngCustomParams`.
+  The resolved point reports conflicts and snaps and can be replayed through
+  concrete and type-erased jobs.
+- Explicit `Fidelity::Lossless` retains RGB behind transparent pixels and
+  refuses float inputs that PNG would round. Opt-in lossy fidelity uses the
+  quality-gated palette encoder for 8-bit RGBA and BGRA stills and buffered
+  rows when `quantize` is enabled. Shared encode jobs run deterministic
+  compression searches and honor caller cancellation.
+- Validate APNG frame sequence numbers and frame-data chunk types. Qualify composed
+  frames against an independent decoder on a pinned corpus.
+- Apply the decode CRC policy during preflight, stop metadata and pixel reads at IEND,
+  and report discarded ancillary metadata and unparseable ICC profiles. Treat
+  malformed DEFLATE consistently before and after the final row.
+- Add `PngDecodeConfig::decode_rgba8` for packed sRGB RGBA8 output. Preserve source
+  gAMA and cHRM values in `PngProbe` alongside the pixel format's color interpretation.
+- Use published zenflate 0.5.0 for compression and inflate.
 
 - Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
 
@@ -22,12 +44,17 @@ All notable changes to zenpng are documented here.
 
 - Follow the shared optional Pulse contract in metadata services and controlled/row-driver callers. `None` adds no call control; job cancellation and admission remain active. Pair all root/fuzz core patches at `feb09f9f` with pixels `283655c5`. Qualification is recorded in the controlled-decoding guide.
 
-### QUEUED BREAKING CHANGES
+### Breaking changes for 0.2.0
 
 - Native decode returns zenpixels 0.6 `PixelBuf`. The zencodec adapters
   accept `PixelView` and declare `ImageSpec`. Use `as_view().try_as_imgref()`
   for a typed borrow and keep `PngInfo` for exact color chunk values.
 
+- Construct `PngProbe` with `probe` or `PngProbe::from_info`. The type is
+  now non-exhaustive and carries the original gAMA/cHRM values.
+
+- Removed `Sync` from `PngEncoder` and `UnwindSafe` and `RefUnwindSafe` from
+  `PngDecodeOutput`, `ApngFrame`, `ApngDecodeOutput`, and `PngAnimationFrameEncoder`.
 
 - The zencodec adapter implements zencodec's Pulse controls (review revision
   `f73a7e0e`): jobs implement `with_pulse` and retain a `SharedPulse`, the
@@ -42,8 +69,8 @@ All notable changes to zenpng are documented here.
 
 ### Changed
 
-- Align the root, fuzz, and benchmark input packages with zencodec 0.3
-  (`093211c2`) and zenpixels 0.5 (`e0dba005`). Push decodes honor the
+- Align the root and fuzz packages with the zencodec 0.2 family and
+  zenpixels 0.5. Push decodes honor the
   sink's maximum row loan and carry HDR and color origin on the delivered
   rows. APNG sink completion includes the encoded frame duration and index.
 

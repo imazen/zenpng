@@ -8,13 +8,20 @@ extern crate std;
 
 #[cfg(feature = "controlled-decode")]
 mod controlled;
+mod operating;
+pub use operating::PngCustomParams;
 
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 use whereat::{At, at};
 use zencodec::decode::{AnimationFrame, DecodeCapabilities, DecodeOutput, OutputInfo};
-use zencodec::encode::{EncodeCapabilities, EncodeOutput};
+use zencodec::encode::{
+    DecodeComplexity, DecodeComplexityError, DecodeComplexityOption, Effort, EffortError,
+    EffortSupport, EncodeCapabilities, EncodeOutput, EncodeParams, EncodeParamsError, Fidelity,
+    FidelityTargetError, OperatingPoint,
+};
+use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, ImageInfo, Metadata, ResourceLimits};
 use zenpixels::{
     AlphaMode, Cicp, ColorSpace, HlgMode, PixelFormat, PixelView, PixelViewMut, Primaries,
@@ -24,27 +31,6 @@ use zenpixels::{
 use crate::decode::PngDecodeConfig;
 use crate::encode::{DowncastFlags, EncodeConfig};
 use crate::error::PngError;
-
-/// Default encode timeout: 120 seconds.
-const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-
-/// Create a default encode deadline.
-///
-/// On native targets, returns a `WithTimeout` that expires after `DEFAULT_TIMEOUT_MS`.
-/// On `wasm32`, `Instant::now()` panics (no system clock), so we return `Unstoppable`.
-fn default_deadline() -> impl enough::Stop {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        almost_enough::time::WithTimeout::new(
-            enough::Unstoppable,
-            std::time::Duration::from_millis(DEFAULT_TIMEOUT_MS),
-        )
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        enough::Unstoppable
-    }
-}
 
 // ── Supported descriptors ────────────────────────────────────────────
 
@@ -172,9 +158,16 @@ static DECODE_DESCRIPTORS: &[PixelFormat] = &[
 /// When the `quantize` feature is enabled, setting quality < 100 enables
 /// auto-indexed encoding via [`encode_auto`](crate::encode_auto),
 /// which quantizes RGBA8 images to ≤256 colors when quality is acceptable.
+///
+/// Shared [`EncodeParams`] can combine a PNG [`Effort`] with
+/// [`DecodeComplexity`] and [`PngCustomParams`]. The fastest decode tier
+/// uses filter None and stored DEFLATE. Normal and Unconstrained share PNG's
+/// compressed path. Explicit [`Fidelity::Lossless`] preserves native sample
+/// values, including RGB behind zero alpha, and requires integer input.
 #[derive(Clone, Debug)]
 pub struct PngEncoderConfig {
     config: EncodeConfig,
+    operating: operating::OperatingParams,
     effort: Option<i32>,
     quality: Option<f32>,
     lossless: bool,
@@ -190,6 +183,7 @@ impl PngEncoderConfig {
     pub fn new() -> Self {
         Self {
             config: EncodeConfig::default(),
+            operating: operating::OperatingParams::default(),
             effort: None,
             quality: None,
             lossless: true,
@@ -202,6 +196,7 @@ impl PngEncoderConfig {
     #[must_use]
     pub fn with_compression(mut self, compression: crate::Compression) -> Self {
         self.config.compression = compression;
+        self.operating.set_native_compression();
         self
     }
 
@@ -261,6 +256,7 @@ impl PngEncoderConfig {
     #[must_use]
     pub fn with_preserve_transparent_rgb(mut self, preserve: bool) -> Self {
         self.config = self.config.with_preserve_transparent_rgb(preserve);
+        self.operating.preserve_pinned = true;
         self
     }
 
@@ -627,6 +623,7 @@ impl PngEncoderConfig {
     /// Values `< 100.0` implicitly disable lossless mode (enabling auto-indexed
     /// lossy encoding when a quantizer feature is enabled).
     pub fn with_generic_quality(mut self, quality: f32) -> Self {
+        self.operating.clear_fidelity();
         self.quality = Some(quality);
         if quality < 100.0 {
             self.lossless = false;
@@ -646,6 +643,7 @@ impl PngEncoderConfig {
     /// `alpha == 0` are zeroed for compression (visible pixels are exact; see
     /// [`encode_rgba8`](crate::encode_rgba8) for details).
     pub fn with_lossless(mut self, lossless: bool) -> Self {
+        self.operating.clear_fidelity();
         self.lossless = lossless;
         self
     }
@@ -695,12 +693,64 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
 
     fn with_generic_effort(mut self, effort: i32) -> Self {
         self.effort = Some(effort);
+        self.operating.set_native_compression();
+        self.operating.compression_pinned = false;
         self.config.compression = effort_to_compression(effort);
         self
     }
 
     fn generic_effort(&self) -> Option<i32> {
         self.effort
+    }
+
+    fn try_with_effort(self, effort: Effort) -> Result<Self, EffortError> {
+        self.checked_effort(effort)
+    }
+
+    fn effort(&self) -> Option<Effort> {
+        self.operating.effort
+    }
+
+    fn supported_efforts(&self) -> EffortSupport {
+        self.effort_support()
+    }
+
+    fn try_with_decode_complexity(
+        self,
+        tier: DecodeComplexity,
+    ) -> Result<Self, DecodeComplexityError> {
+        self.checked_complexity(tier)
+    }
+
+    fn decode_complexity(&self) -> Option<DecodeComplexity> {
+        self.operating.complexity
+    }
+
+    fn supported_decode_complexities(&self) -> Cow<'static, [DecodeComplexityOption]> {
+        self.complexity_options()
+    }
+
+    fn try_with_fidelity(self, target: Fidelity) -> Result<Self, FidelityTargetError> {
+        self.checked_fidelity(target)
+    }
+
+    fn try_with_params(self, params: &EncodeParams) -> Result<Self, EncodeParamsError> {
+        self.apply_params(params)
+    }
+
+    fn try_resolve_operating_point(
+        &self,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.operating_point(image)
+    }
+
+    fn try_resolve_operating_point_with(
+        &self,
+        params: &EncodeParams,
+        image: &ImageCharacteristics,
+    ) -> Result<OperatingPoint, EncodeParamsError> {
+        self.clone().apply_params(params)?.operating_point(image)
     }
 
     /// Honor a [`Fidelity`](zencodec::encode::Fidelity) target as natively as
@@ -720,7 +770,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
     fn with_fidelity(self, fidelity: zencodec::encode::Fidelity) -> Self {
         use zencodec::encode::{Fidelity, LossyTarget};
         match fidelity {
-            Fidelity::Lossless => self.with_lossless(true),
+            Fidelity::Lossless => self.checked_fidelity(fidelity).expect("lossless PNG"),
             Fidelity::Lossy(LossyTarget::CodecSpecificQuality(q)) => {
                 self.with_lossless(false).with_generic_quality(q)
             }
@@ -749,7 +799,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::ResourceEstimate;
-        let effort = self.config.compression.effort();
+        let effort = self.native_effort(image);
         let bpp = image.pixel_format().layout().bytes_per_pixel() as u8;
         match crate::heuristics::estimate_encode(image.width(), image.height(), bpp, effort) {
             Some(e) => ResourceEstimate::new(e.peak_memory_bytes, e.time_ms as u64)
@@ -1066,7 +1116,16 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
             self.config.config.cicp,
         )
         .map_err(CodecError::of)?;
+        self.config
+            .validate_fidelity_layout(SampleLayout::RGBA8, true)
+            .map_err(CodecError::of)?;
         let mut config = self.config.config.clone();
+        let image = ImageCharacteristics::new(
+            self.canvas_width,
+            self.canvas_height,
+            PixelFormat::RGBA8_SRGB,
+        );
+        config.compression = crate::Compression::Effort(self.config.native_effort(&image));
         if let Some(ref limits) = self.limits {
             apply_threading(&mut config, limits.threading());
         }
@@ -1076,6 +1135,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
             self.canvas_height,
             effective_meta,
         );
+        enc.adaptive_effort = self.config.operating.adaptive_base();
         enc.loop_count = self.loop_count.unwrap_or(0);
         enc.limits = self.limits;
         enc.stop = self.stop;
@@ -1337,7 +1397,7 @@ impl PngEncoder {
         };
         self.check_encode_limits(w, h, channels * depth_bytes)?;
         let config = self.config_with_threading();
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
         // Apply encode policy to filter metadata and resolve color emission.
         let effective_meta = apply_encode_policy(
             self.metadata.as_ref(),
@@ -1346,6 +1406,39 @@ impl PngEncoder {
             self.config.config.cicp,
         )?;
         let meta_ref = effective_meta.as_ref();
+        #[cfg(feature = "quantize")]
+        if self.config.has_checked_palette() {
+            debug_assert!(matches!(
+                color_type,
+                crate::encode::ColorType::Rgb | crate::encode::ColorType::Rgba
+            ));
+            debug_assert_eq!(bit_depth, crate::encode::BitDepth::Eight);
+            let expanded;
+            let rgba_bytes: &[u8] = if color_type == crate::encode::ColorType::Rgb {
+                let mut buf = Vec::with_capacity((w as usize) * (h as usize) * 4);
+                for rgb in bytes.as_chunks::<3>().0 {
+                    buf.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+                expanded = buf;
+                &expanded
+            } else {
+                bytes
+            };
+            let rgba: &[Rgba<u8>] = bytemuck::cast_slice(rgba_bytes);
+            let result = crate::encode_auto(
+                imgref::Img::new(rgba, w as usize, h as usize),
+                &config,
+                &*crate::default_quantizer(),
+                crate::QualityGate::MaxMpe(quality_to_mpe(
+                    self.config.quality.expect("palette quality"),
+                )),
+                meta_ref,
+                cancel,
+                &deadline,
+            )?;
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            return self.finish_output(result.data);
+        }
         let data = crate::encode::encode_raw(
             bytes, w, h, color_type, bit_depth, meta_ref, &config, cancel, &deadline,
         )?;
@@ -1805,6 +1898,7 @@ impl PngEncoder {
             ))));
         }
 
+        self.resolve_still(pixels.width(), pixels.height(), pixels.format(), true)?;
         self.describe_stored_f32(pixels.format());
         self.bind_color(pixels.format())?;
         self.check_retained_color(Some(pixels.format().layout().channels() as u8))?;
@@ -1831,6 +1925,7 @@ impl PngEncoder {
                 // Auto-indexed path when not lossless and quality < 100
                 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
                 if !self.config.lossless
+                    && !self.config.has_checked_palette()
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
@@ -1842,7 +1937,7 @@ impl PngEncoder {
                         Some(ref s) => s as &dyn enough::Stop,
                         None => &enough::Unstoppable,
                     };
-                    let deadline = default_deadline();
+                    let deadline = enough::Unstoppable;
                     let quantizer = crate::default_quantizer();
                     let config = self.config_with_threading();
                     let result = crate::encode_auto(
@@ -1928,6 +2023,7 @@ impl PngEncoder {
                 // Auto-indexed path when not lossless and quality < 100
                 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
                 if !self.config.lossless
+                    && !self.config.has_checked_palette()
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
@@ -1938,7 +2034,7 @@ impl PngEncoder {
                         Some(ref s) => s as &dyn enough::Stop,
                         None => &enough::Unstoppable,
                     };
-                    let deadline = default_deadline();
+                    let deadline = enough::Unstoppable;
                     let quantizer = crate::default_quantizer();
                     let config = self.config_with_threading();
                     let result = crate::encode_auto(
@@ -2000,6 +2096,33 @@ impl PngEncoder {
         }
     }
 
+    fn resolve_still(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: &PixelFormat,
+        known_height: bool,
+    ) -> Result<(), At<PngError>> {
+        self.config
+            .validate_fidelity_layout(format.layout(), false)?;
+        if known_height || !self.config.operating.is_adaptive() {
+            let image = ImageCharacteristics::new(width, height, format.clone());
+            self.config.config.compression =
+                crate::Compression::Effort(self.config.native_effort(&image));
+        }
+        Ok(())
+    }
+
+    fn requires_buffered_rows(&self) -> bool {
+        let config = &self.config.config;
+        self.config.has_checked_palette()
+            || config.near_lossless_bits != 0
+            || (self.canvas_height == 0 && self.config.operating.is_adaptive())
+            || (config.decode_segments > 1 && config.compression.effort() != 0)
+            || (config.downcast != DowncastFlags::default()
+                && config.downcast != DowncastFlags::none())
+    }
+
     /// The strip-streaming state when this encode qualifies for it (see
     /// `StripStreamingState`), with the PNG header already written.
     /// The row format strip streaming would compress, or `None` when this
@@ -2011,9 +2134,8 @@ impl PngEncoder {
     ) -> Option<crate::encoder::RowFormat> {
         let config = &self.config.config;
         if self.canvas_height == 0
+            || self.requires_buffered_rows()
             || config.downcast != crate::encode::DowncastFlags::none()
-            || config.near_lossless_bits != 0
-            || config.decode_segments != 0
         {
             return None;
         }
@@ -2182,6 +2304,7 @@ impl PngEncoder {
             self.config.config.cicp,
             self.config.config.source_gamma,
             self.config.config.chromaticities,
+            self.config.config.compression,
             self.metadata.clone(),
         );
         let planned = self.plan_declared(width, height, descriptor);
@@ -2192,6 +2315,7 @@ impl PngEncoder {
                 self.config.config.cicp,
                 self.config.config.source_gamma,
                 self.config.config.chromaticities,
+                self.config.config.compression,
                 self.metadata,
             ) = saved;
         }
@@ -2208,6 +2332,7 @@ impl PngEncoder {
         use zencodec::encode::OutputTiming;
         self.canvas_width = width;
         self.canvas_height = height;
+        self.resolve_still(width, height, &descriptor, true)?;
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
         self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
@@ -2229,7 +2354,9 @@ impl PngEncoder {
         )?;
         crate::encode::png_write_meta(effective_meta.as_ref(), &self.config.config)?;
         let row_bytes = width as usize * bpp;
-        Ok(if self.config.config.compression.effort() == 0 {
+        Ok(if self.requires_buffered_rows() {
+            OutputTiming::AT_FINISH
+        } else if self.config.config.compression.effort() == 0 {
             OutputTiming::streaming(0)
         } else {
             match self.strip_plan(
@@ -2329,6 +2456,7 @@ impl PngEncoder {
         h: u32,
         framing: crate::encoder::compress::StripFraming,
     ) -> Result<(), At<PngError>> {
+        self.resolve_still(w, self.canvas_height, &descriptor, self.canvas_height > 0)?;
         self.describe_stored_f32(&descriptor);
         self.bind_color(&descriptor)?;
         self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
@@ -2354,7 +2482,8 @@ impl PngEncoder {
         let effort = self.config.config.compression.effort();
 
         let bpp = channels * depth_bytes;
-        if effort == 0 && self.canvas_height > 0 {
+        let buffered = self.requires_buffered_rows();
+        if !buffered && effort == 0 && self.canvas_height > 0 {
             // True streaming: write PNG header and IDAT incrementally.
             // `begin` streams the output (one chunk per strip for strip
             // modes); rows pushed without it produce the file at `finish`.
@@ -2374,7 +2503,7 @@ impl PngEncoder {
             self.strip_streaming_state(color_type, bit_depth, row_bytes, bpp, framing)?
         {
             self.streaming = Some(StreamingMode::Strips(Box::new(state)));
-        } else if effort == 1 && self.canvas_height > 0 {
+        } else if !buffered && effort == 1 && self.canvas_height > 0 {
             // Pre-filtered streaming: filter rows on arrival, compress in finish().
             self.streaming = Some(StreamingMode::PreFiltered(PreFilteredState::new(
                 self.canvas_width,
@@ -2692,6 +2821,10 @@ impl PngEncoder {
                     )));
                 }
 
+                if self.config.operating.is_adaptive() {
+                    let descriptor = self.declared.clone().expect("started with a descriptor");
+                    self.resolve_still(w, h, &descriptor, true)?;
+                }
                 self.do_encode_with_depth(
                     &state.pixel_data,
                     w,
@@ -2784,6 +2917,7 @@ pub struct PngAnimationFrameEncoder {
     canvas_width: u32,
     canvas_height: u32,
     config: crate::encode::EncodeConfig,
+    adaptive_effort: Option<f32>,
     metadata: Option<Metadata>,
     loop_count: u32,
     /// In-progress frame being built row-by-row.
@@ -2894,6 +3028,7 @@ impl PngAnimationFrameEncoder {
             canvas_width,
             canvas_height,
             config,
+            adaptive_effort: None,
             metadata,
             loop_count: 0,
             building_frame: None,
@@ -3011,7 +3146,7 @@ impl PngAnimationFrameEncoder {
             )?);
             st.metadata = metadata;
         }
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
         let st = self.streaming.as_mut().expect("streaming");
         let writer = st.writer.as_mut().expect("started above");
         writer.push_frame(
@@ -3503,6 +3638,11 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         } else {
             8
         };
+        if let Some((base, count)) = self.adaptive_effort.zip(frame_count) {
+            let image = ImageCharacteristics::new(width, height, descriptor.clone())
+                .with_frame_count(count);
+            self.config.compression = operating::adaptive_compression(base, &image);
+        }
         let rgb_reduction = self.config.downcast.rgba_to_rgb;
         let streams = frame_count.is_some_and(|n| {
             !crate::encoder::apng::apng_uses_optimizer(
@@ -3583,6 +3723,7 @@ impl PngAnimationFrameEncoder {
             canvas_width,
             canvas_height,
             config,
+            adaptive_effort,
             metadata,
             loop_count,
             limits,
@@ -3610,10 +3751,19 @@ impl PngAnimationFrameEncoder {
             encode: config,
             num_plays: loop_count,
         };
+        if let Some(base) = adaptive_effort {
+            let image = ImageCharacteristics::new(
+                canvas_width,
+                canvas_height,
+                frame_descriptor.clone().unwrap_or(PixelFormat::RGBA8_SRGB),
+            )
+            .with_frame_count(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+            apng_config.encode.compression = operating::adaptive_compression(base, &image);
+        }
         // Frames with no alpha channel are written as RGB: not a downcast.
         apng_config.encode.downcast.rgba_to_rgb |= !transparent_input;
 
-        let deadline = default_deadline();
+        let deadline = enough::Unstoppable;
 
         let metadata = apply_encode_policy(
             metadata.as_ref(),
@@ -3788,8 +3938,9 @@ impl PngDecoderConfig {
         let cfg = self.direct_decode_config();
         let dst_w = dst.width() as usize;
         let dst_h = dst.height() as usize;
-        let dst_stride = dst.stride_bytes();
-        let dst_bytes = dst.as_strided_bytes_mut();
+        let Some((dst_bytes, dst_stride)) = dst.as_strided_mut() else {
+            return Ok(None);
+        };
         match crate::decoder::direct::decode_into_target_strided(
             data,
             dst_bytes,
@@ -4226,10 +4377,8 @@ impl PngDecodeJob {
     /// inherent `PngDecoderConfig::probe` convenience method.
     fn probe_inner(&self, data: &[u8]) -> Result<ImageInfo, At<PngError>> {
         let info = crate::decode::probe(data)?;
-        let mut image_info = convert_info(&info);
-        if let Ok(probe) = crate::detect::probe(data) {
-            image_info = image_info.with_source_encoding_details(probe);
-        }
+        let mut image_info = convert_info(&info)
+            .with_source_encoding_details(crate::detect::PngProbe::from_info(&info));
         apply_policy_to_info(&mut image_info, self.policy.as_ref());
         Ok(image_info)
     }
@@ -4287,11 +4436,12 @@ impl PngDecoder<'_> {
             .check_input_size(self.data.len() as u64)
             .map_err(|e| at!(PngError::LimitExceeded(e)))?;
         // Check max_width / max_height before decoding
-        let probe_info = crate::decode::probe(&self.data)?;
+        let png_config = self.effective_config();
+        let probe_info =
+            crate::decoder::probe_png_with(&self.data, png_config.skip_critical_chunk_crc)?;
         effective_limits
             .check_dimensions(probe_info.width, probe_info.height)
             .map_err(|e| at!(PngError::LimitExceeded(e)))?;
-        let png_config = self.effective_config();
         let result = crate::decoder::decode_png(&self.data, &png_config, cancel)?;
         // Build the probe from decoder state instead of a second full-file
         // chunk scan. Every PngProbe field is already present in PngInfo
@@ -4318,7 +4468,10 @@ impl PngDecoder<'_> {
             pixels.assume_claims(pixels.attached_claims().with_depth(exact));
         }
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        let output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
+        let mut output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
+        if !result.warnings.is_empty() {
+            output = output.with_extras(result.warnings);
+        }
         Ok(match result.info.significant_bits {
             Some(claim) => output.with_extras(claim),
             None => output,
@@ -4516,7 +4669,12 @@ fn push_decoder_native<'a>(
     let interlaced = data.len() >= 29 && data[..8] == crate::chunk::PNG_SIGNATURE && data[28] == 1;
     let convert = if !interlaced && !preferred.is_empty() {
         let output = zencodec::decode::DecodeJob::output_info(&job, &data)?;
-        decode_conversion_target(&output.native_format, preferred).is_some()
+        decode_conversion_target(
+            &output.native_format,
+            preferred,
+            zenpixels::SampleClaims::NONE,
+        )
+        .is_some()
     } else {
         false
     };
@@ -4609,10 +4767,14 @@ fn push_decoder_native_noninterlaced<'a>(
         };
     }
 
-    if max_rows >= h {
-        let mut dst = lend_rows!(0, h)?;
-        let dst_stride = dst.stride_bytes();
-        let dst_bytes = dst.as_strided_bytes_mut();
+    let direct_slot = if max_rows >= h {
+        Some(lend_rows!(0, h)?)
+    } else {
+        None
+    };
+    if let Some(mut dst) = direct_slot
+        && let Some((dst_bytes, dst_stride)) = dst.as_strided_mut()
+    {
         let _ancillary = crate::decoder::direct::decode_native_into_strided(
             data,
             parsed,
@@ -5072,6 +5234,7 @@ pub struct PngAnimationFrameDecoder {
     preferred: Vec<PixelFormat>,
     /// Internal canvas buffer holding the last rendered frame's pixels.
     canvas: Option<PixelBuf>,
+    frame_spec: Option<PixelFormat>,
     /// Cooperative cancellation token from the decode job.
     stop: Option<zencodec::SharedPulse>,
     /// First frame index to yield (skip earlier frames, but still decode them
@@ -5144,6 +5307,7 @@ impl PngAnimationFrameDecoder {
             decoder_state,
             preferred: preferred.to_vec(),
             canvas: None,
+            frame_spec: None,
             stop,
             start_frame_index,
             frames_decoded: 0,
@@ -5243,29 +5407,43 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
                     .expect("APNG denominator normalized to a positive value");
 
             let icc = self.info.source_color.icc_profile.clone();
-            let canvas = self.compositor.canvas();
-            let spec = decoded_spec(canvas.format().clone(), &self.native_info, icc.as_ref())
-                .map_err(CodecError::of)?;
-            self.canvas = if self.preferred.is_empty() || self.preferred.contains(&spec) {
-                None
-            } else {
-                let pixels = self.compositor.copy_canvas().map_err(CodecError::of)?;
-                let pixels =
-                    tag_decoded_pixels(pixels, &self.native_info, icc).map_err(CodecError::of)?;
-                Some(negotiate_and_convert(pixels, &self.preferred))
-            };
+            let spec = decoded_spec(
+                self.compositor.canvas().format().clone(),
+                &self.native_info,
+                icc.as_ref(),
+            )
+            .map_err(CodecError::of)?;
+            let mut canvas_claims = zenpixels::SampleClaims::NONE;
+            if !self.preferred.is_empty()
+                && self
+                    .preferred
+                    .iter()
+                    .all(|f| !f.layout().order().has_alpha_slot())
+                && view_is_all_opaque(&self.compositor.canvas().as_view())
+            {
+                canvas_claims = canvas_claims.with_all_opaque(true);
+            }
+            self.canvas =
+                if decode_conversion_target(&spec, &self.preferred, canvas_claims).is_none() {
+                    None
+                } else {
+                    let pixels = self.compositor.copy_canvas().map_err(CodecError::of)?;
+                    let mut pixels = tag_decoded_pixels(pixels, &self.native_info, icc)
+                        .map_err(CodecError::of)?;
+                    if canvas_claims.all_opaque {
+                        pixels.assume_claims(pixels.attached_claims().with_all_opaque(true));
+                    }
+                    Some(negotiate_and_convert(pixels, &self.preferred))
+                };
+            self.frame_spec = Some(spec);
             let pixel_slice = if let Some(canvas) = &self.canvas {
                 canvas.as_view()
             } else {
-                let view = canvas.as_view();
-                let view = PixelView::new_with_format_cow(
-                    view.as_strided_bytes(),
-                    view.width(),
-                    view.height(),
-                    view.stride_bytes(),
-                    zenpixels::FormatCow::from_owned(spec),
-                )
-                .map_err(|e| CodecError::of(at!(PngError::InvalidBuffer(e.to_string()))))?;
+                let view = self.compositor.canvas().as_view();
+                let (bytes, stride) = view.as_strided().expect("tight APNG canvas");
+                let spec_ref = self.frame_spec.as_ref().expect("set above");
+                let view = PixelView::new(bytes, view.width(), view.height(), stride, spec_ref)
+                    .map_err(|e| CodecError::of(at!(PngError::InvalidBuffer(e.to_string()))))?;
                 self.row_metadata.attach(view)
             };
             self.failed = false;
@@ -5281,8 +5459,51 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
 use rgb::{Gray, Rgb, Rgba};
 use zenpixels::GrayAlpha16;
 use zenpixels::{ChannelOrder, PixelBuf, SampleType};
-fn negotiate_and_convert(pixels: PixelBuf, preferred: &[PixelFormat]) -> PixelBuf {
-    let Some(target) = decode_conversion_target(pixels.format(), preferred) else {
+fn view_is_all_opaque(view: &PixelView<'_>) -> bool {
+    let layout = view.format().layout();
+    if !layout.order().has_alpha_slot()
+        || view.format().color().alpha() == AlphaMode::Opaque
+        || view.attached_claims().all_opaque
+    {
+        return true;
+    }
+    if !layout.packing().is_full() {
+        return false;
+    }
+    let channels = layout.channels();
+    let alpha_idx = match layout.order() {
+        ChannelOrder::Rgba | ChannelOrder::Bgra | ChannelOrder::GrayAlpha => channels - 1,
+        _ => return false,
+    };
+    let w = view.width() as usize;
+    match layout.sample() {
+        SampleType::U8 => (0..view.height()).all(|y| {
+            view.row(y)[..w * channels]
+                .chunks_exact(channels)
+                .all(|px| px[alpha_idx] == u8::MAX)
+        }),
+        SampleType::U16 => (0..view.height()).all(|y| {
+            bytemuck::cast_slice::<u8, u16>(&view.row(y)[..w * channels * 2])
+                .chunks_exact(channels)
+                .all(|px| px[alpha_idx] == u16::MAX)
+        }),
+        _ => false,
+    }
+}
+
+fn negotiate_and_convert(mut pixels: PixelBuf, preferred: &[PixelFormat]) -> PixelBuf {
+    if !pixels.attached_claims().all_opaque
+        && !preferred.is_empty()
+        && preferred
+            .iter()
+            .all(|f| !f.layout().order().has_alpha_slot())
+        && view_is_all_opaque(&pixels.as_view())
+    {
+        pixels.assume_claims(pixels.attached_claims().with_all_opaque(true));
+    }
+    let Some(target) =
+        decode_conversion_target(pixels.format(), preferred, pixels.attached_claims())
+    else {
         return pixels;
     };
     let source = pixels.format();
@@ -5303,30 +5524,49 @@ fn negotiate_and_convert(pixels: PixelBuf, preferred: &[PixelFormat]) -> PixelBu
     let Ok(target) = PixelFormat::new(target.layout(), color) else {
         return pixels;
     };
-    convert_to(&pixels, target).unwrap_or(pixels)
+    convert_to_with_policy(
+        &pixels,
+        target,
+        &zenpixels_convert::ConvertPolicy::codec_fit().with_source_claims(pixels.attached_claims()),
+    )
+    .unwrap_or(pixels)
 }
 
 fn decode_conversion_target(
     source: &PixelFormat,
     preferred: &[PixelFormat],
+    claims: zenpixels::SampleClaims,
 ) -> Option<PixelFormat> {
-    if preferred.is_empty() || preferred.contains(source) {
-        return None;
-    }
-    zencodec::decode::negotiate_pixel_format(preferred, DECODE_DESCRIPTORS)
-        .filter(|target| target.layout() != source.layout())
+    zencodec::decode::negotiate_decode_target(
+        source,
+        preferred,
+        DECODE_DESCRIPTORS,
+        claims,
+        zencodec::decode::DecodeNegotiationPolicy::PreferLosslessThenRequested,
+    )
 }
 
-fn convert_to(
+fn convert_to_with_policy(
+    pixels: &PixelBuf,
+    spec: PixelFormat,
+    policy: &zenpixels_convert::ConvertPolicy,
+) -> Result<PixelBuf, At<zenpixels_convert::ConvertError>> {
+    zenpixels_convert::PixelPlan::convert_with_peak(
+        &pixels.as_view(),
+        &spec,
+        policy,
+        zenpixels::PeakSource::Declared,
+    )
+}
+
+pub(crate) fn convert_to(
     pixels: &PixelBuf,
     spec: PixelFormat,
 ) -> Result<PixelBuf, At<zenpixels_convert::ConvertError>> {
-    let policy = zenpixels_convert::ConvertPolicy::permissive();
-    zenpixels_convert::ImagePlan::convert_with_peak(
-        &pixels.as_view(),
-        &spec,
-        &policy,
-        zenpixels::PeakSource::Declared,
+    convert_to_with_policy(
+        pixels,
+        spec,
+        &zenpixels_convert::ConvertPolicy::permissive(),
     )
 }
 
@@ -5346,7 +5586,7 @@ fn to_bgra8(pixels: PixelBuf) -> imgref::ImgVec<rgb::alt::BGRA<u8>> {
     to_imgvec(pixels, PixelFormat::BGRA8_SRGB)
 }
 
-fn to_imgvec<P: zenpixels::PixelType>(pixels: PixelBuf, spec: PixelFormat) -> imgref::ImgVec<P> {
+fn to_imgvec<P: zenpixels::PixelElement>(pixels: PixelBuf, spec: PixelFormat) -> imgref::ImgVec<P> {
     let pixels = if pixels.format().layout() == spec.layout() {
         pixels
     } else {
@@ -7130,7 +7370,7 @@ mod tests {
             let got = out.into_buffer();
             assert_eq!(got.format().color(), desc.color(), "{name}: color changed");
             assert_eq!(
-                got.as_view().as_strided_bytes(),
+                got.as_strided().unwrap().0,
                 &bytes[..],
                 "{name}: pixels changed — the encoder converted them"
             );
@@ -8750,20 +8990,21 @@ mod tests {
         assert_eq!(icc, rt_icc);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn test_clic_0d154_roundtrip() {
-        // This 1024x1024 RGB image triggered a zenflate compression bug
-        // at L4 with adaptive MinSum filtering (corrupt deflate stream).
-        // The decompression verification in compress_filtered now catches this.
-        let corpus = std::env::var("CODEC_CORPUS_DIR")
-            .unwrap_or_else(|_| "/home/lilith/work/codec-corpus".to_string());
-        let path = format!(
-            "{corpus}/clic2025-1024/0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png"
-        );
-        let data = match std::fs::read(&path) {
-            Ok(d) => d,
-            Err(_) => return, // skip if corpus not available
+        // Use the canonical CLIC source so CI exercises the round trip without
+        // depending on a machine-local thumbnail cache.
+        let corpus = match std::env::var_os("ZENPNG_CODEC_CORPUS") {
+            Some(root) => std::path::PathBuf::from(root).join("clic2025/final-test"),
+            None => codec_corpus::Corpus::new()
+                .expect("initialize codec corpus")
+                .github_repo("imazen/codec-corpus", "clic2025/final-test", "v1.1.0")
+                .expect("fetch pinned CLIC 2025 test set"),
         };
+        let path =
+            corpus.join("0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png");
+        let data = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path:?}: {e}"));
         let decoded =
             crate::decode::decode(&data, &PngDecodeConfig::none(), &enough::Unstoppable).unwrap();
         let info = &decoded.info;
@@ -8796,10 +9037,27 @@ mod tests {
                 &enough::Unstoppable,
             )
             .unwrap();
-            match crate::decode::decode(&encoded, &PngDecodeConfig::none(), &enough::Unstoppable) {
-                Ok(_) => {}
-                Err(e) => panic!("{name}: full PNG re-decode failed: {e}"),
-            }
+            let mut oracle = png::Decoder::new(std::io::Cursor::new(&encoded));
+            oracle.set_transformations(png::Transformations::EXPAND);
+            let mut oracle = oracle.read_info().unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut pixels = vec![0; oracle.output_buffer_size().unwrap()];
+            let output = oracle
+                .next_frame(&mut pixels)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(output.color_type, png::ColorType::Rgb, "{name}");
+            assert_eq!(
+                (output.width, output.height),
+                (info.width, info.height),
+                "{name}"
+            );
+            let expected: Vec<_> = rgb_pixels
+                .pixels()
+                .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+                .collect();
+            assert!(
+                pixels[..output.buffer_size()] == expected,
+                "{name}: CLIC pixels changed"
+            );
         }
     }
 
@@ -11616,5 +11874,55 @@ mod strip_stream_tests {
                 "{threads} threads: cancelled encode succeeded"
             );
         }
+    }
+
+    #[test]
+    fn decode_negotiation_preserves_16bit_and_hdr_pq_and_handles_explicit_sdr_narrow() {
+        use crate::codec::{decode_conversion_target, negotiate_and_convert};
+        use zenpixels::PixelBuf;
+        // 1. Unmatched preferred must NOT flatten 16-bit RGBA to DECODE_DESCRIPTORS[0] (RGB8_SRGB).
+        assert_eq!(
+            decode_conversion_target(
+                &PixelFormat::RGBA16_SRGB,
+                &[PixelFormat::RGBX8_SRGB],
+                zenpixels::SampleClaims::NONE,
+            ),
+            None
+        );
+
+        // 2. [RGBA8_SRGB, RGBA16_SRGB] on 16-bit RGBA preserves 16-bit (no conversion).
+        assert_eq!(
+            decode_conversion_target(
+                &PixelFormat::RGBA16_SRGB,
+                &[PixelFormat::RGBA8_SRGB, PixelFormat::RGBA16_SRGB],
+                zenpixels::SampleClaims::NONE,
+            ),
+            None
+        );
+
+        // 3. HDR PQ 16-bit refuses explicit 8-bit SDR flattening.
+        assert_eq!(
+            decode_conversion_target(
+                &PixelFormat::RGB16_BT2100_PQ,
+                &[PixelFormat::RGB8_SRGB],
+                zenpixels::SampleClaims::NONE,
+            ),
+            None
+        );
+
+        // 4. SDR 16-bit RGB with ONLY RGB8_SRGB requested narrows cleanly with rounding.
+        assert_eq!(
+            decode_conversion_target(
+                &PixelFormat::RGB16_SRGB,
+                &[PixelFormat::RGB8_SRGB],
+                zenpixels::SampleClaims::NONE,
+            ),
+            Some(PixelFormat::RGB8_SRGB)
+        );
+        let src =
+            PixelBuf::from_typed(vec![32896u16, 0, 65535], 1, 1, PixelFormat::RGB16_SRGB).unwrap();
+        let out = negotiate_and_convert(src, &[PixelFormat::RGB8_SRGB]);
+        assert_eq!(out.format(), &PixelFormat::RGB8_SRGB);
+        assert_eq!(out.row(0), &[128, 0, 255]);
     }
 }

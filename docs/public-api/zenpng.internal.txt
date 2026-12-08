@@ -13,19 +13,19 @@
 #   pub types (struct/enum/trait/alias)         6
 #   pub consts/statics                          1
 #   free functions                             20
-#   inherent methods                           31
+#   inherent methods                           33
 #   struct fields                              16
-#   trait roster entries (type × trait)        40
+#   trait roster entries (type × trait)        46
 #   auto-trait-complete types                   3
 #
 # per-module pub lines:
-#   (root)                           37
+#   (root)                           38
 #   __bench_scan                     31
 #   detect                            1
 #   internal_params                   6
-#   sweep                             1
+#   sweep                             2
 
-## items (75 lines)
+## items (77 lines)
 
 #[non_exhaustive] pub struct InternalParams [also: internal_params]
 pub const fn __bench_scan::FusedRequest::all() -> Self
@@ -41,6 +41,7 @@ pub fn PhaseStats::default() -> Self
 pub fn PhaseStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn PngBackground::assert_fields_are_eq(&self)
 pub fn PngChromaticities::assert_fields_are_eq(&self)
+pub fn PngCustomParams::assert_fields_are_eq(&self)
 pub fn PngTime::assert_fields_are_eq(&self)
 pub fn PngWarning::assert_fields_are_eq(&self)
 pub fn SignificantBits::assert_fields_are_eq(&self)
@@ -80,6 +81,7 @@ pub fn internal_params::InternalParams::clone(&self) -> Self
 pub fn internal_params::InternalParams::default() -> Self
 pub fn internal_params::InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn sweep::QuantizeSpec::assert_fields_are_eq(&self)
+pub fn sweep::SweepVariant::fingerprint_with_internal_params(&self, internal_params::InternalParams) -> u64
 pub mod __bench_scan
 pub mod internal_params
 pub struct PhaseStat
@@ -120,12 +122,12 @@ PngChromaticities: TrivialClone
 PngTime: TrivialClone
 QualityGate: TrivialClone
 SignificantBits: TrivialClone
-__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
-__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
+__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
+__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
 detect::ColorType: TrivialClone
 heuristics::DecodeEstimate: TrivialClone
 heuristics::EncodeEstimate: TrivialClone
-internal_params::InternalParams: Clone, Debug, Default
+internal_params::InternalParams: Clone, Debug, Default, Forget, Move
 sweep::QuantBackend: TrivialClone
 sweep::QuantizeSpec: TrivialClone
 

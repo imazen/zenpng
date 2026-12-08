@@ -186,7 +186,7 @@ pub(crate) fn probe_png_with(
                 idat_bytes = idat_bytes.saturating_add(chunk.data.len() as u64);
                 break;
             }
-            b"IEND" => break,
+            b"IEND" => return Ok(build_png_info(&ihdr, &mut ancillary)),
             _ => {
                 ancillary.collect(&chunk)?;
             }
@@ -403,8 +403,14 @@ pub(crate) fn decode_png(
             cancel,
         ) {
             let all_pixels = all_pixels?;
-            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
             let mut warnings = parsed.chunk_warnings;
+            row::finish_metadata_from_data(
+                data,
+                first_idat_pos,
+                &mut parsed.ancillary,
+                limits.skip_critical_chunk_crc,
+                &mut warnings,
+            );
             let info = build_png_info(&ihdr, &mut parsed.ancillary);
             warnings.extend(crate::decode::detect_color_warnings(
                 parsed.ancillary.srgb_intent,
@@ -445,8 +451,14 @@ pub(crate) fn decode_png(
                 )?,
                 idot::Outcome::Done
             ) {
-                row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
                 let mut warnings = parsed.chunk_warnings;
+                row::finish_metadata_from_data(
+                    data,
+                    first_idat_pos,
+                    &mut parsed.ancillary,
+                    limits.skip_critical_chunk_crc,
+                    &mut warnings,
+                );
                 let info = build_png_info(&ihdr, &mut parsed.ancillary);
                 warnings.extend(crate::decode::detect_color_warnings(
                     parsed.ancillary.srgb_intent,
@@ -579,8 +591,14 @@ pub(crate) fn decode_png(
     );
 
     if parallel_done {
-        row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
         let mut warnings = parsed.chunk_warnings;
+        row::finish_metadata_from_data(
+            data,
+            first_idat_pos,
+            &mut parsed.ancillary,
+            limits.skip_critical_chunk_crc,
+            &mut warnings,
+        );
         let info = build_png_info(&ihdr, &mut parsed.ancillary);
         let pixels = build_pixel_buffer(&ihdr, &parsed.ancillary, buf, w, h)?;
         warnings.extend(crate::decode::detect_color_warnings(
@@ -631,8 +649,14 @@ pub(crate) fn decode_png(
                 alloc_pref,
                 cancel,
             )?;
-            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
             let mut warnings = parsed.chunk_warnings;
+            row::finish_metadata_from_data(
+                data,
+                first_idat_pos,
+                &mut parsed.ancillary,
+                limits.skip_critical_chunk_crc,
+                &mut warnings,
+            );
             if checksum_matched == Some(false) {
                 warnings.push(crate::decode::PngWarning::DecompressionChecksumSkipped);
             }

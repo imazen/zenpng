@@ -23,32 +23,21 @@ reduction by [zenquant](https://github.com/imazen/zenquant).
 ```toml
 [dependencies]
 zenpng = "0.2"
-zenpixels-convert = { version = "0.5", features = ["imgref"] }
 imgref = "1"     # ImgRef for encode input
-rgb = "0.8"      # rgb::Rgba<u8> + FromSlice::as_rgba
-enough = "0.4"   # Unstoppable / cancellation tokens
-zencodec = "0.3" # zencodec::Metadata, for the `metadata` encode arg (see "Metadata")
+rgb = "0.8"      # RGBA pixel types
+enough = "0.4"   # Cancellation tokens
+zencodec = "0.2" # For encode metadata and the codec traits
 ```
 
 ```rust
-use zenpng::{decode, encode_rgba8, EncodeConfig, Compression, PngDecodeConfig};
 use enough::Unstoppable;
-use zenpixels_convert::{ConvertPolicy, PeakSource, PixelFormat, convert_to_buf_with_peak};
+use zenpng::{Compression, EncodeConfig, PngDecodeConfig, encode_rgba8};
 
-// Decode
-// --- Decode to packed RGBA8 ---
 let png_bytes: &[u8] = &[/* ... */];
-let output = decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
-println!("{}x{}, alpha={}", output.info.width, output.info.height, output.info.has_alpha);
+let rgba = PngDecodeConfig::default().decode_rgba8(png_bytes, &Unstoppable)?;
+println!("{}x{}", rgba.width(), rgba.height());
 
-// Convert the owned native PixelBuf to packed sRGB RGBA8.
-let rgba = convert_to_buf_with_peak(
-    &output.pixels.as_view(),
-    PixelFormat::RGBA8_SRGB,
-    &ConvertPolicy::permissive(),
-    PeakSource::Declared,
-)?;
-let rgba_pixels = rgba.as_view().try_as_imgref::<rgb::Rgba<u8>>()?;
+let rgba_pixels = rgba.as_ref();
 
 // --- Encode RGBA8 back to PNG ---
 // 2nd arg is `metadata: Option<&zencodec::Metadata>`: pass `Some(&meta)` to embed
@@ -63,6 +52,9 @@ let encoded = encode_rgba8(rgba_pixels, None, &EncodeConfig::default(), &Unstopp
 let config = EncodeConfig::default().with_compression(Compression::High);
 let smaller = encode_rgba8(rgba_pixels, None, &config, &Unstoppable, &Unstoppable)?;
 ```
+
+Use `zenpng::decode` to retain the native bit depth, pixel format, and source
+color metadata. The RGBA8 convenience method converts to sRGB.
 
 The `encode_*` family covers every native pixel type: `encode_rgba8`,
 `encode_rgb8`, `encode_gray8`, plus the 16-bit `encode_rgba16` / `encode_rgb16` /
@@ -444,7 +436,7 @@ if probe.is_improvable() {
 | `zopfli` | no | Zenzop recompression for Crush/Maniac and effort 31+ (enhanced zopfli fork) |
 | `joint` | no | Joint quantization (requires `quantize`) |
 | `cms` | no | ICC synthesis for the zencodec color-emit path (bundled profile blob + pure-Rust LZ4; covers the full H.273 CICP grid incl. PQ/HLG) |
-| `unchecked` | no | Forward `zenflate/unchecked` (drops some decompression checksum verification for speed) |
+| `unchecked` | no | Forward the deprecated `zenflate/unchecked` feature for unchecked hot-path accesses |
 
 The zencodec trait integration (`PngEncoder` / `PngDecoder` / `PngEncoderConfig` /
 `PngDecoderConfig`) is always compiled in — no feature flag required.

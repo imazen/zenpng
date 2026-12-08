@@ -3,7 +3,7 @@ name: CI
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -23,8 +23,14 @@ env:
 
 jobs:
   test:
+    if: github.repository_owner == 'imazen'
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      # The libdeflate benchmark dependency builds C through cc-rs. Match
+      # upstream libdeflate's CMake C11 mode on both MSVC targets.
+      CFLAGS_x86_64_pc_windows_msvc: /std:c11
+      CFLAGS_aarch64_pc_windows_msvc: /std:c11
     strategy:
       fail-fast: false
       matrix:
@@ -36,11 +42,6 @@ jobs:
           - windows-11-arm
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -84,6 +85,7 @@ jobs:
         run: cargo test --features _dev --test idot --test idot_encode --test idot_tiny --test decode_pipeline
 
   imageio:
+    if: github.repository_owner == 'imazen'
     # zenpng's iDOT output must decode in Apple ImageIO exactly as ImageIO's
     # own serial decoder (and zenpng) decode it. ImageIO's iDOT path has known
     # bugs on inputs zenpng never writes; see docs/IDOT_PARALLEL_PNG.md.
@@ -91,28 +93,22 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check zenpng iDOT output against ImageIO
         run: tests/fixtures/idot/mac/check_imageio.sh
 
   i686:
+    if: github.repository_owner == 'imazen'
     name: Test (i686)
     runs-on: ubuntu-latest
     env:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
+      # Use the Ubuntu 24.04 cross image. The stable 0.2.5 image's GCC 5
+      # fails to build the libdeflate benchmark dependency's BMI2 path.
+      CROSS_TARGET_I686_UNKNOWN_LINUX_GNU_IMAGE: ghcr.io/cross-rs/i686-unknown-linux-gnu@sha256:6f627bf8336675ebd87de98d490208b7f4d062165d6f10c43642352208161140
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cross
       - uses: Swatinem/rust-cache@v2
@@ -122,13 +118,21 @@ jobs:
       # The cross container may lack git for codec-corpus downloads; fetch the
       # iDOT fixtures on the host into the mounted workspace (not target/, which
       # cross mounts separately) instead.
-      - name: Fetch png-idot corpus
+      - name: Fetch pinned PNG fixtures
         run: |
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/imazen/codec-corpus .ci-corpus
-          git -C .ci-corpus sparse-checkout set png-idot pngsuite png-conformance apng-conformance
+          git clone --depth 1 --filter=blob:none --sparse --branch v1.1.0 https://github.com/imazen/codec-corpus .ci-corpus
+          git -C .ci-corpus sparse-checkout set pngsuite png-conformance apng-conformance
+          # The iDOT dataset landed after v1.1.0. Fetch it alongside the
+          # released conformance sets from the commit that added it.
+          idot_corpus_rev=f3f70c386b620f07a8ecac25466c67617b4b0e4c
+          git clone --depth 1 --filter=blob:none --sparse --revision="$idot_corpus_rev" https://github.com/imazen/codec-corpus .ci-idot
+          git -C .ci-idot sparse-checkout set png-idot
+          fixture=clic2025/final-test/0d154749c7771f58e89ad343653ec4e20d6f037da829f47f5598e5d0a4ab61f0.png
+          mkdir -p "$(dirname ".ci-corpus/$fixture")"
+          git -C .ci-corpus show "HEAD:$fixture" > ".ci-corpus/$fixture"
           # Relative: cross mounts the project at a different path inside the
           # container, and cargo runs tests from the package root.
-          echo "ZENPNG_IDOT_CORPUS=.ci-corpus/png-idot" >> "$GITHUB_ENV"
+          echo "ZENPNG_IDOT_CORPUS=.ci-idot/png-idot" >> "$GITHUB_ENV"
           echo "ZENPNG_CODEC_CORPUS=.ci-corpus" >> "$GITHUB_ENV"
 
       - name: Test (i686)
@@ -140,15 +144,11 @@ jobs:
         run: cross test --features inventory --target i686-unknown-linux-gnu --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_feature --test fuzz_regression
 
   wasm:
+    if: github.repository_owner == 'imazen'
     name: Test (wasm32)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-wasip1
@@ -186,15 +186,11 @@ jobs:
         run: cargo test --lib --target wasm32-wasip1
 
   feature-permutations:
+    if: github.repository_owner == 'imazen'
     name: Feature permutations
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -222,15 +218,11 @@ jobs:
         run: cargo test --features "quantize,imagequant,quantette,joint,unchecked,zopfli"
 
   clippy:
+    if: github.repository_owner == 'imazen'
     name: Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -243,15 +235,11 @@ jobs:
         run: cargo clippy --all-targets --no-default-features -- -D warnings
 
   fmt:
+    if: github.repository_owner == 'imazen'
     name: Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -260,15 +248,11 @@ jobs:
         run: cargo fmt --all -- --check
 
   msrv:
+    if: github.repository_owner == 'imazen'
     name: MSRV
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-hack
       - uses: Swatinem/rust-cache@v2
@@ -277,15 +261,11 @@ jobs:
         run: cargo hack check --rust-version
 
   coverage:
+    if: github.repository_owner == 'imazen'
     name: Coverage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # DEV-ONLY: Cargo.toml patches zenflate to ../zenflate (imazen/zenflate#10,
-      # branch main since imazen/zenflate#10 merged). Drop with the patch once zenflate releases.
-      - name: Check out zenflate main at ../zenflate
-        shell: bash
-        run: git clone --depth 1 --branch main https://github.com/imazen/zenflate ../zenflate
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
