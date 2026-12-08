@@ -18,14 +18,7 @@ pub fn to_pixels<P: PixelElement>(pixels: &PixelBuf, spec: PixelFormat) -> imgre
     let nominal = nominal.with_alpha(view.format().color().alpha());
     let nominal_spec =
         PixelFormat::new(view.format().layout(), nominal).expect("compatible nominal PNG color");
-    let view = zenpixels::PixelView::new(
-        view.as_strided().unwrap().0,
-        view.width(),
-        view.height(),
-        view.as_strided().unwrap().1,
-        &nominal_spec,
-    )
-    .expect("native PNG samples");
+    let view = view.with_format(&nominal_spec).expect("native PNG samples");
     PixelPlan::convert_with_peak(
         &view,
         &spec,

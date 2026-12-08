@@ -5440,9 +5440,9 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
                 canvas.as_view()
             } else {
                 let view = self.compositor.canvas().as_view();
-                let (bytes, stride) = view.as_strided().expect("tight APNG canvas");
                 let spec_ref = self.frame_spec.as_ref().expect("set above");
-                let view = PixelView::new(bytes, view.width(), view.height(), stride, spec_ref)
+                let view = view
+                    .with_format(spec_ref)
                     .map_err(|e| CodecError::of(at!(PngError::InvalidBuffer(e.to_string()))))?;
                 self.row_metadata.attach(view)
             };

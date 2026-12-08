@@ -568,9 +568,10 @@ impl ApngCompositor {
             self.canvas.format().clone(),
         )
         .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
-        let (dst, _) = output.as_strided_mut().expect("tight APNG canvas copy");
-        let (src, _) = self.canvas.as_strided().expect("tight APNG canvas");
-        dst.copy_from_slice(src);
+        output
+            .as_view_mut()
+            .copy_from(self.canvas.as_view())
+            .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
         Ok(output)
     }
 }
@@ -604,12 +605,7 @@ pub(crate) fn decode_apng_composed(
     // with up to 65535 frames at canvas-sized RGBA can request many TiB of
     // heap via `frames.push` (each frame is a full canvas-sized pixel copy).
     // Apply the same `max_memory_bytes` budget to the cumulative `frames` Vec.
-    let per_frame_bytes = compositor
-        .canvas()
-        .as_strided()
-        .expect("tight APNG canvas")
-        .0
-        .len() as u64;
+    let per_frame_bytes = compositor.canvas().tight_byte_len() as u64;
     let mut total_frame_bytes: u64 = 0;
 
     while let Some(frame) = decoder.next_frame(cancel)? {
