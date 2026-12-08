@@ -23,10 +23,10 @@
 /// | `High` | 19 | Thorough + png(30), wider brute-force |
 /// | `Aggressive` | 22 | + 9 strategies (best 3 refined), recompression, fork brute-force |
 /// | `Intense` | 24 | + beam search, full brute-force sweep |
-/// | `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined, zenzop (`zopfli` feature) |
+/// | `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined |
 /// | `Maniac` | 30 | + block brute-force, 9 candidates refined |
-/// | `Brag` | 31 | Full pipeline + 15 FullOptimal iterations (beats ECT-9) |
-/// | `Minutes` | 200 | Full pipeline + 184 FullOptimal iterations |
+/// | `Brag` | 31 | Full pipeline + built-in FullOptimal recompression |
+/// | `Minutes` | 200 | Full pipeline + 184 peak FullOptimal iterations |
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Compression {
@@ -57,30 +57,30 @@ pub enum Compression {
     /// brute-force filter sweep.
     Intense,
     /// Ultra compression. Intense plus wider fork and beam searches,
-    /// adaptive fork, five candidates refined, and zenzop recompression
-    /// with the `zopfli` feature (skipped without it).
+    /// adaptive fork, and five candidates refined.
     Crush,
     /// Maximum standard-pipeline compression: Crush plus block brute-force
-    /// and all nine candidates refined (zenzop with the `zopfli` feature).
+    /// and all nine candidates refined.
     Maniac,
-    /// SOTA compression. Full Maniac pipeline plus 15 FullOptimal iterations.
-    /// Beats ECT-9 (60 zopfli iterations) on aggregate. Requires the `zopfli`
-    /// feature for best results.
+    /// SOTA compression. Full Maniac pipeline plus zenflate's built-in
+    /// Zopfli-beating FullOptimal recompression (always available, no external
+    /// feature flag required).
     Brag,
-    /// Extreme compression with FullOptimal recompression (184 iterations).
+    /// Extreme compression with FullOptimal recompression (184 peak iterations).
     /// Runs the full Maniac pipeline plus iterative forward-DP DEFLATE
     /// parsing. Expect minutes per megapixel. Produces the smallest
-    /// possible output. Requires the `zopfli` feature for best results.
+    /// possible output (always available, no external feature flag required).
     Minutes,
     /// Explicit effort level (0-200).
     ///
     /// Provides fine-grained control between the named presets. Named presets
     /// are equivalent to specific effort values (e.g., `Balanced` = `Effort(13)`).
     ///
-    /// Effort 0-30 uses zenflate's standard compression strategies.
-    /// Effort 31+ adds FullOptimal recompression with `effort - 16` iterations.
-    /// With the `zopfli` feature, effort 31+ uses zenzop (enhanced zopfli fork)
-    /// for even better results.
+    /// Effort 0-30 uses zenflate's standard compression strategies (up to
+    /// multi-trajectory NearOptimal at 30).
+    /// Effort 31-200 adds zenflate's built-in Zopfli-beating FullOptimal
+    /// recompression (ramping smoothly from 3 iterations at 31 to 15 at 43,
+    /// peak exact dual-trajectory scoring from 60, and 184 iterations at 200).
     Effort(u32),
 }
 

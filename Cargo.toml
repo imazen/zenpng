@@ -42,7 +42,6 @@ archmage = { version = "0.9.33", default-features = false, features = ["macros",
 magetypes = { version = "0.9.33", default-features = false, features = ["std", "w512", "avx512"] }
 safe_unaligned_simd = { version = "0.2.5", default-features = false }
 linear-srgb = "0.6.13"
-zenzop = { version = "0.4.2", optional = true, default-features = false, features = ["zlib", "std"] }
 # zennode = { git = "https://github.com/imazen/zennode.git", optional = true, default-features = false, features = ["derive"] }
 almost-enough = { version = "0.4.5", features = ["std"] }
 
@@ -97,7 +96,9 @@ imagequant = ["dep:imagequant"]
 quantette = ["dep:quantette"]
 joint = ["quantize", "zenquant/joint"]
 unchecked = ["zenflate/unchecked"]
-zopfli = ["dep:zenzop"]
+# Deprecated compatibility feature: zenflate 0.5.1's built-in Zopfli-beating
+# FullOptimal engine is now always available without an external crate.
+zopfli = []
 # Deprecated no-op stub: `zencodec` has been a required (always-on) dependency
 # since 0.2.0, so this feature gates nothing. Kept for one release cycle so
 # downstream `--features zencodec` (e.g. zenpipe/zencodecs) still resolves
@@ -204,4 +205,5 @@ zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
+zenflate = { git = "https://github.com/lilith/zenflate", rev = "812c88fc097650277bdb23d01d1fc8da77022800" }
 

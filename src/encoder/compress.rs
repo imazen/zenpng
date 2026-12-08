@@ -71,7 +71,7 @@ use Zl::{G, P};
 /// - `refine_efforts`: zenflate efforts to try in Phase 2
 /// - `brute_configs`: (context_rows, eval_effort) for Phase 3 brute-force
 /// - `fork_brute_efforts`: eval efforts for forking brute-force
-/// - `use_recompress`: whether to run Phase 4 (recompression with zenflate best + optional zopfli)
+/// - `use_recompress`: whether to run Phase 4 (recompression with zenflate NearOptimal + FullOptimal)
 ///
 /// Monotonicity (higher effort never produces larger output) comes from
 /// nested searches (`ladder_searches_are_nested`) and zenflate's
@@ -92,23 +92,25 @@ struct EffortParams {
     adaptive_fork_configs: &'static [(u32, usize)], // (eval_level, narrow_to)
     beam_brute_configs: &'static [(u32, usize)],    // (eval_level, beam_width)
     use_recompress: bool,
-    /// If set, Phase 4 also runs zenflate FullOptimal at this effort level.
-    /// Effort 31+ maps to (effort-16) FullOptimal iterations.
+    /// If set, Phase 4 also runs zenflate FullOptimal at this effort level
+    /// (3 iterations at effort 31, 15 at effort 43, exact peak scoring from 60,
+    /// 184 iterations at effort 200).
     full_optimal_effort: Option<u32>,
-    /// If true, Phase 4 runs ONLY FullOptimal (skips NearOptimal and zenzop).
-    /// Used for E31-45 lean tier where FullOptimal is the sole recompressor.
+    /// Legacy field kept `false` across all tiers; retained only for table layout.
+    #[allow(dead_code)]
     full_optimal_only: bool,
     /// Follow zenflate's `monotonicity_fallback` chain when compressing
     /// (refine, single-strategy final pass, strips). Off for rungs inside the
     /// PNG ladder, whose levels only widen the search on filtered rows.
     fallbacks: bool,
-    /// With the `zopfli` feature, Phase 4 also runs zenzop (effort 27+; the
-    /// NearOptimal recompress alone runs from effort 20).
+    /// Legacy field retained for ladder-nesting metadata; zenflate's built-in
+    /// FullOptimal engine is now always available without an external crate.
+    #[allow(dead_code)]
     zopfli: bool,
 }
 
-pub(crate) fn uses_zopfli(effort: u32) -> bool {
-    cfg!(feature = "zopfli") && EffortParams::from_effort(effort).zopfli
+pub(crate) const fn uses_zopfli(_effort: u32) -> bool {
+    false
 }
 
 impl EffortParams {
@@ -1562,7 +1564,35 @@ impl StripWorker {
         }
         for (_, data, adler) in &cands {
             for sc in self.rc.iter_mut() {
-                let len = sc.compress(data, last, &mut out, cancel)?;
+                let best_len = best.as_ref().map(|(z, _)| z.len());
+                let prune_ceiling = best_len.map(|b| b.saturating_add((b / 16).max(128)));
+                let mut pruned = false;
+                let res = sc.compress_with_checkpoint(
+                    data,
+                    last,
+                    &mut out,
+                    crate::decoder::StopRef(cancel),
+                    |ckpt| {
+                        if let Some(ceil) = prune_ceiling
+                            && ckpt.pass() >= 2
+                            && ckpt.stagnant_passes() >= 1
+                            && ckpt.deflate_bytes() > ceil
+                        {
+                            pruned = true;
+                            return zenflate::CheckpointAction::Cancel;
+                        }
+                        zenflate::CheckpointAction::Continue
+                    },
+                );
+                let len = match res {
+                    Ok(len) => len,
+                    Err(zenflate::CompressionError::Stopped(_))
+                        if pruned && cancel.check().is_ok() =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 if best.as_ref().is_none_or(|(z, _)| len < z.len()) {
                     debug_check_strip(sc, &out[..len], data, last);
                     best = Some((out[..len].to_vec(), *adler));
@@ -3747,11 +3777,11 @@ fn run_one_brute_variant(
     Ok(1)
 }
 
-/// Phase 4 — Recompress: take the best Phase 2/3 candidates and re-compress
-/// at the strongest available levels. Lean tier (E31-45 with `full_optimal_only`)
-/// runs only one candidate through zenzop (or FullOptimal as fallback).
-/// Normal tier runs up to 3 candidates through NearOptimal + optional
-/// FullOptimal + optional zenzop.
+/// Phase 4 — Recompress: take the best Phase 2/3 candidates (up to 3) and
+/// re-compress them through zenflate's multi-trajectory NearOptimal (effort 30)
+/// plus built-in Zopfli-beating FullOptimal (effort 31+), using lazy
+/// [`zenflate::Checkpoint`] callbacks for incumbent tracking, deterministic
+/// stagnation pruning, and cooperative time budgets.
 fn run_phase4_recompress(
     state: &mut CompressState,
     recompress_candidates: &mut RecompressCandidates,
@@ -3768,34 +3798,16 @@ fn run_phase4_recompress(
     let phase_start = stats.is_some().then(Instant::now);
 
     recompress_candidates.sort_by_key(|(size, _)| *size);
-    if params.full_optimal_only {
-        recompress_candidates.truncate(1);
-    } else {
-        recompress_candidates.truncate(3);
-    }
+    recompress_candidates.truncate(3);
     let n_candidates = recompress_candidates.len();
 
-    if params.full_optimal_only {
-        run_phase4_lean(state, recompress_candidates, params, opts)?;
-    } else {
-        run_phase4_normal(state, recompress_candidates, params, opts)?;
-    }
+    run_phase4_normal(state, recompress_candidates, params, opts)?;
 
     if let (Some(s), Some(t)) = (&mut stats, phase_start) {
         let mut label_parts = Vec::new();
-        if params.full_optimal_only {
-            #[cfg(feature = "zopfli")]
-            label_parts.push("Zenzop".to_string());
-            #[cfg(not(feature = "zopfli"))]
+        label_parts.push("NearOpt".to_string());
+        if params.full_optimal_effort.is_some() {
             label_parts.push("FullOpt".to_string());
-        } else {
-            label_parts.push("NearOpt".to_string());
-            if params.full_optimal_effort.is_some() {
-                label_parts.push("FullOpt".to_string());
-            }
-            if cfg!(feature = "zopfli") && params.zopfli {
-                label_parts.push("Zopfli".to_string());
-            }
         }
         let label = alloc::format!(
             "Recompress[{}] ({n_candidates} candidates)",
@@ -3811,52 +3823,10 @@ fn run_phase4_recompress(
     Ok(())
 }
 
-/// Lean recompression tier (E31-45 with `full_optimal_only`): zenzop on the
-/// single top candidate (~2.5× faster than FullOptimal at equal iterations),
-/// falling back to FullOptimal when the `zopfli` feature is off.
-#[allow(unused_variables)] // params/state used only with zopfli feature
-fn run_phase4_lean(
-    state: &mut CompressState,
-    recompress_candidates: &RecompressCandidates,
-    params: &EffortParams,
-    opts: &super::CompressOptions<'_>,
-) -> crate::error::Result<()> {
-    #[cfg(feature = "zopfli")]
-    {
-        let iterations = params.full_optimal_effort.unwrap_or(31).saturating_sub(16) as u64;
-        for (_screen_size, filtered_data) in recompress_candidates {
-            if opts.cancel.should_stop() {
-                break;
-            }
-            let zopfli_result =
-                compress_with_zopfli_n(filtered_data, iterations.max(1), opts.cancel)?;
-            let dominated = state.best.len().is_some_and(|b| zopfli_result.len() >= b);
-            if !dominated {
-                state.best.set_vec(zopfli_result);
-            }
-        }
-    }
-    #[cfg(not(feature = "zopfli"))]
-    {
-        if let Some(fo_effort) = params.full_optimal_effort {
-            let fo_best = zenflate_full_optimal_recompress(
-                recompress_candidates,
-                fo_effort,
-                opts.cancel,
-                state.best.len(),
-                opts.max_threads,
-            )?;
-            if let Some(b) = fo_best {
-                state.best.set_vec(b);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Normal recompression tier: zenflate NearOptimal + optional FullOptimal
-/// (effort 31+) + optional zenzop (with `zopfli` feature). Each step honors
-/// the deadline and updates `state.best` only when smaller.
+/// Phase 4 recompression: zenflate NearOptimal (`new(30)`) + optional built-in
+/// FullOptimal (`png(31..=200)`). Each step honors `opts.deadline` and
+/// `opts.remaining_ns` cooperatively via `TimeBudget` + `CheckpointAction::Finish`,
+/// preserves hard `opts.cancel`, and updates `state.best` only when strictly smaller.
 fn run_phase4_normal(
     state: &mut CompressState,
     recompress_candidates: &RecompressCandidates,
@@ -3867,6 +3837,8 @@ fn run_phase4_normal(
     let zenflate_best = zenflate_recompress(
         recompress_candidates,
         opts.cancel,
+        opts.deadline,
+        opts.remaining_ns,
         state.best.len(),
         opts.max_threads,
     )?;
@@ -3874,7 +3846,7 @@ fn run_phase4_normal(
         state.best.set_vec(b);
     }
 
-    // zenflate FullOptimal — effort 31+, iterative forward DP.
+    // zenflate FullOptimal — effort 31+, Zopfli-beating iterative forward DP.
     if let Some(fo_effort) = params.full_optimal_effort
         && !opts.deadline.should_stop()
     {
@@ -3882,6 +3854,8 @@ fn run_phase4_normal(
             recompress_candidates,
             fo_effort,
             opts.cancel,
+            opts.deadline,
+            opts.remaining_ns,
             state.best.len(),
             opts.max_threads,
         )?;
@@ -3890,22 +3864,6 @@ fn run_phase4_normal(
         }
     }
 
-    #[cfg(feature = "zopfli")]
-    {
-        if params.zopfli && !opts.deadline.should_stop() {
-            let zopfli_best = zopfli_adaptive(
-                recompress_candidates,
-                opts.cancel,
-                opts.deadline,
-                opts.remaining_ns,
-                state.best.len(),
-                opts.max_threads,
-            )?;
-            if let Some(b) = zopfli_best {
-                state.best.set_vec(b);
-            }
-        }
-    }
     Ok(())
 }
 
@@ -4092,158 +4050,210 @@ fn write_stored_block_header(out: &mut Vec<u8>, len: usize, is_final: bool) {
     out.push(((nlen >> 8) & 0xFF) as u8);
 }
 
-/// Recompress a single candidate with zenflate effort 30.
-fn recompress_one(data: &[u8], cancel: &dyn Stop) -> crate::error::Result<Vec<u8>> {
-    let mut compressor = Compressor::new(CompressionLevel::new(30));
+/// Pack `(zlib_len, candidate_index)` into a `u64` so `fetch_min` skips
+/// materializing dominated outputs while preserving exact first-index
+/// tie-breaking across all thread counts.
+#[inline]
+fn pack_incumbent(len: usize, idx: usize) -> u64 {
+    let clamped = (len as u64).min(u64::MAX >> 8);
+    (clamped << 8) | ((idx as u64) & 0xFF)
+}
+
+/// Recompress one candidate at `level` using lazy [`zenflate::Checkpoint`]
+/// callbacks for cooperative deadlines, deterministic stagnation pruning, and
+/// zero-copy skipping of dominated outputs.
+#[allow(clippy::too_many_arguments)]
+fn recompress_one_with_checkpoint(
+    idx: usize,
+    data: &[u8],
+    level: CompressionLevel,
+    cancel: &dyn Stop,
+    deadline: &dyn Stop,
+    budget_ns: Option<u64>,
+    remaining_ns: Option<&dyn Fn() -> Option<u64>>,
+    prune_ceiling: Option<usize>,
+    incumbent: &core::sync::atomic::AtomicU64,
+    allow_stagnation_prune: bool,
+) -> crate::error::Result<Option<Vec<u8>>> {
+    use core::sync::atomic::Ordering;
+
+    if let Err(reason) = cancel.check() {
+        return Err(at!(PngError::from(reason)));
+    }
+    if deadline.should_stop() || budget_ns == Some(0) || remaining_ns.and_then(|f| f()) == Some(0) {
+        return Ok(None);
+    }
+
+    let mut compressor = Compressor::new(level);
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    if let Some(ns) = budget_ns {
+        compressor.set_time_budget(Some(zenflate::TimeBudget::new(
+            core::time::Duration::from_nanos(ns),
+        )));
+    }
+
     let bound = Compressor::zlib_compress_bound(data.len());
     let mut output = vec![0u8; bound];
-    let len = compressor
-        .zlib_compress(data, &mut output, cancel)
-        .map_err(|e| match e {
-            zenflate::CompressionError::Stopped(reason) => PngError::Stopped(reason),
-            other => PngError::Internal(
+    let mut pruned = false;
+    let res = compressor.zlib_compress_with_checkpoint(
+        data,
+        &mut output,
+        crate::decoder::StopRef(cancel),
+        |ckpt| {
+            if deadline.should_stop() || remaining_ns.and_then(|f| f()) == Some(0) {
+                return zenflate::CheckpointAction::Finish;
+            }
+            if allow_stagnation_prune
+                && let Some(ceil) = prune_ceiling
+                && ckpt.pass() >= 4
+                && ckpt.stagnant_passes() >= 3
+                && ckpt.zlib_bytes() > ceil
+            {
+                pruned = true;
+                return zenflate::CheckpointAction::Cancel;
+            }
+            zenflate::CheckpointAction::Continue
+        },
+    );
+
+    let len = match res {
+        Ok(len) => len,
+        Err(zenflate::CompressionError::Stopped(_)) if pruned && cancel.check().is_ok() => {
+            return Ok(None);
+        }
+        Err(zenflate::CompressionError::Stopped(reason)) => {
+            return Err(at!(PngError::from(reason)));
+        }
+        Err(other) => {
+            return Err(at!(PngError::Internal(
                 zencodec::errors::InternalKind::Dependency,
                 alloc::format!("zenflate recompress failed: {other}"),
-            ),
-        })?;
+            )));
+        }
+    };
+
+    let my_key = pack_incumbent(len, idx);
+    if my_key >= incumbent.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    incumbent.fetch_min(my_key, Ordering::Relaxed);
+
     output.truncate(len);
-    Ok(output)
+    debug_check_roundtrip(&output, data);
+    Ok(Some(output))
 }
 
-/// Recompress top candidates with zenflate effort 30.
+/// Recompress top candidates in parallel or sequentially using lazy checkpoints.
+#[allow(clippy::too_many_arguments)]
+fn recompress_candidates_with_checkpoint(
+    candidates: &[(usize, Vec<u8>)],
+    level: CompressionLevel,
+    cancel: &dyn Stop,
+    deadline: &dyn Stop,
+    remaining_ns: Option<&dyn Fn() -> Option<u64>>,
+    current_best_len: Option<usize>,
+    max_threads: usize,
+    allow_stagnation_prune: bool,
+) -> crate::error::Result<Option<Vec<u8>>> {
+    use core::sync::atomic::AtomicU64;
+
+    debug_assert!(candidates.len() <= 256);
+    let initial_budget_ns = remaining_ns.and_then(|f| f());
+    if initial_budget_ns == Some(0) {
+        return Ok(None);
+    }
+    // Deterministic ceiling computed purely from the phase-entry baseline so
+    // completed runs never vary across thread counts or schedules.
+    let prune_ceiling = current_best_len.map(|b| b.saturating_add((b / 32).max(256)));
+    let incumbent = AtomicU64::new(match current_best_len {
+        Some(b) => pack_incumbent(b, 0),
+        None => u64::MAX,
+    });
+    let indexed: Vec<(usize, &[u8])> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, (_size, data))| (i, data.as_slice()))
+        .collect();
+
+    let results: Vec<crate::error::Result<Option<Vec<u8>>>> =
+        if max_threads == 1 || indexed.len() <= 1 {
+            indexed
+                .iter()
+                .map(|&(idx, data)| {
+                    recompress_one_with_checkpoint(
+                        idx,
+                        data,
+                        level,
+                        cancel,
+                        deadline,
+                        remaining_ns.and_then(|f| f()),
+                        remaining_ns,
+                        prune_ceiling,
+                        &incumbent,
+                        allow_stagnation_prune,
+                    )
+                })
+                .collect()
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                par_map(&indexed, max_threads, |&(idx, data)| {
+                    recompress_one_with_checkpoint(
+                        idx,
+                        data,
+                        level,
+                        cancel,
+                        deadline,
+                        initial_budget_ns,
+                        None,
+                        prune_ceiling,
+                        &incumbent,
+                        allow_stagnation_prune,
+                    )
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                indexed
+                    .iter()
+                    .map(|&(idx, data)| {
+                        recompress_one_with_checkpoint(
+                            idx,
+                            data,
+                            level,
+                            cancel,
+                            deadline,
+                            remaining_ns.and_then(|f| f()),
+                            remaining_ns,
+                            prune_ceiling,
+                            &incumbent,
+                            allow_stagnation_prune,
+                        )
+                    })
+                    .collect()
+            }
+        };
+
+    let mut best: Option<Vec<u8>> = None;
+    for result in results {
+        let Some(compressed) = result? else {
+            continue;
+        };
+        let dominated = best.as_ref().is_some_and(|b| compressed.len() >= b.len())
+            || current_best_len.is_some_and(|b| compressed.len() >= b);
+        if !dominated {
+            best = Some(compressed);
+        }
+    }
+
+    Ok(best)
+}
+
+/// Recompress top candidates with zenflate effort 30 (`NearOptimal`).
 ///
-/// This re-compresses filtered data using zenflate's near-optimal parser
-/// with ECT-derived optimizations. Runs candidates in parallel when
-/// `max_threads != 1` and multiple candidates are available.
+/// Runs candidates in parallel when `max_threads != 1` and multiple candidates
+/// are available, with lazy checkpoint deadline checks and incumbent skipping.
 fn zenflate_recompress(
-    candidates: &[(usize, Vec<u8>)],
-    cancel: &dyn Stop,
-    current_best_len: Option<usize>,
-    max_threads: usize,
-) -> crate::error::Result<Option<Vec<u8>>> {
-    let mut best: Option<Vec<u8>> = None;
-
-    // wasm32 has no threads to spawn.
-    let results: Vec<crate::error::Result<Vec<u8>>> = if max_threads == 1 || candidates.len() <= 1 {
-        // Sequential (also the only path on wasm32: `par_map` has no
-        // threads to spawn there).
-        candidates
-            .iter()
-            .map(|(_size, data)| recompress_one(data, cancel))
-            .collect()
-    } else {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            par_map(candidates, max_threads, |(_size, data)| {
-                recompress_one(data, cancel)
-            })
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            candidates
-                .iter()
-                .map(|(_size, data)| recompress_one(data, cancel))
-                .collect()
-        }
-    };
-
-    for result in results {
-        let compressed = result?;
-        let dominated = best.as_ref().is_some_and(|b| compressed.len() >= b.len())
-            || current_best_len.is_some_and(|b| compressed.len() >= b);
-        if !dominated {
-            best = Some(compressed);
-        }
-    }
-
-    Ok(best)
-}
-
-/// Recompress top candidates with zenflate FullOptimal (Zopfli-style forward DP).
-///
-/// Uses zenflate effort 31+ which maps to (effort-16) iterations of iterative
-/// cost model refinement with forward DP parsing. Runs candidates in parallel.
-/// Recompress a single candidate with zenflate FullOptimal at the given effort.
-fn full_optimal_recompress_one(
-    data: &[u8],
-    effort: u32,
-    cancel: &dyn Stop,
-) -> crate::error::Result<Vec<u8>> {
-    let mut compressor = Compressor::new(CompressionLevel::new(effort));
-    let bound = Compressor::zlib_compress_bound(data.len());
-    let mut output = vec![0u8; bound];
-    let len = compressor
-        .zlib_compress(data, &mut output, cancel)
-        .map_err(|e| match e {
-            zenflate::CompressionError::Stopped(reason) => PngError::Stopped(reason),
-            other => PngError::Internal(
-                zencodec::errors::InternalKind::Dependency,
-                alloc::format!("zenflate FullOptimal recompress failed: {other}"),
-            ),
-        })?;
-    output.truncate(len);
-    Ok(output)
-}
-
-/// Recompress top candidates with zenflate FullOptimal (Zopfli-style forward DP).
-///
-/// Uses zenflate effort 31+ which maps to (effort-16) iterations of iterative
-/// cost model refinement with forward DP parsing. Runs candidates in parallel
-/// when `max_threads != 1` and multiple candidates are available.
-fn zenflate_full_optimal_recompress(
-    candidates: &[(usize, Vec<u8>)],
-    effort: u32,
-    cancel: &dyn Stop,
-    current_best_len: Option<usize>,
-    max_threads: usize,
-) -> crate::error::Result<Option<Vec<u8>>> {
-    let mut best: Option<Vec<u8>> = None;
-
-    // wasm32 has no threads to spawn.
-    let results: Vec<crate::error::Result<Vec<u8>>> = if max_threads == 1 || candidates.len() <= 1 {
-        // Sequential (also the only path on wasm32: `par_map` has no
-        // threads to spawn there).
-        candidates
-            .iter()
-            .map(|(_size, data)| full_optimal_recompress_one(data, effort, cancel))
-            .collect()
-    } else {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            par_map(candidates, max_threads, |(_size, data)| {
-                full_optimal_recompress_one(data, effort, cancel)
-            })
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            candidates
-                .iter()
-                .map(|(_size, data)| full_optimal_recompress_one(data, effort, cancel))
-                .collect()
-        }
-    };
-
-    for result in results {
-        let compressed = result?;
-        let dominated = best.as_ref().is_some_and(|b| compressed.len() >= b.len())
-            || current_best_len.is_some_and(|b| compressed.len() >= b);
-        if !dominated {
-            best = Some(compressed);
-        }
-    }
-
-    Ok(best)
-}
-
-/// Adaptive zopfli compression with time budgeting.
-///
-/// Strategy:
-/// 1. Calibrate: compress top candidate with 5 iterations, measure wall time.
-/// 2. From calibration, estimate iterations that fit in remaining time.
-/// 3. If we can afford more iterations, run them in parallel on top candidates.
-/// 4. Always keep the best result found at any stage.
-#[cfg(feature = "zopfli")]
-fn zopfli_adaptive(
     candidates: &[(usize, Vec<u8>)],
     cancel: &dyn Stop,
     deadline: &dyn Stop,
@@ -4251,164 +4261,42 @@ fn zopfli_adaptive(
     current_best_len: Option<usize>,
     max_threads: usize,
 ) -> crate::error::Result<Option<Vec<u8>>> {
-    use std::time::Instant;
-
-    // Zenzop may return a valid partial search on timeout. Preserve a
-    // caller's stop reason even when its token only reports it once.
-    struct ZopfliCancel<'a> {
-        stop: &'a dyn Stop,
-        observed: std::sync::OnceLock<enough::StopReason>,
-    }
-
-    impl Stop for ZopfliCancel<'_> {
-        fn check(&self) -> Result<(), enough::StopReason> {
-            if let Some(reason) = self.observed.get() {
-                return Err(*reason);
-            }
-            self.stop
-                .check()
-                .map_err(|reason| *self.observed.get_or_init(|| reason))
-        }
-
-        fn may_stop(&self) -> bool {
-            self.stop.may_stop()
-        }
-    }
-
-    let cancel = ZopfliCancel {
-        stop: cancel,
-        observed: std::sync::OnceLock::new(),
-    };
-    // The native deadline can still return the best candidate so far.
-    let combined = almost_enough::OrStop::new(&cancel, deadline);
-
-    let mut best: Option<Vec<u8>> = None;
-    let mut update_best = |compressed: Vec<u8>| {
-        let dominated = best.as_ref().is_some_and(|b| compressed.len() >= b.len())
-            || current_best_len.is_some_and(|b| compressed.len() >= b);
-        if !dominated {
-            best = Some(compressed);
-        }
-    };
-
-    // Phase 1: Calibration — compress best candidate with 5 iterations.
-    let calibration_iters = 5u64;
-    let cal_start = remaining_ns.map(|_| Instant::now());
-    let cal_result = compress_with_zopfli_n(&candidates[0].1, calibration_iters, &combined)?;
-    if let Some(reason) = cancel.observed.get() {
-        return Err(at!(PngError::Stopped(*reason)));
-    }
-    update_best(cal_result);
-
-    // Phase 2: Determine max affordable iterations.
-    // Calibration gives us a target, but the combined stop provides a hard backstop —
-    // if calibration overestimates, zenzop will gracefully stop when deadline expires.
-    let effective_parallelism = if max_threads == 1 {
-        1.0
-    } else {
-        resolve_threads(max_threads).min(num_cpus()) as f64
-    };
-    let max_iters = match remaining_ns.and_then(|f| f()) {
-        Some(ns) => {
-            let cal_elapsed = cal_start.expect("budget requires calibration").elapsed();
-            let ms_per_iter = cal_elapsed.as_secs_f64() * 1000.0 / calibration_iters as f64;
-            let remaining_ms = ns as f64 / 1_000_000.0;
-            if remaining_ms < ms_per_iter * 2.0 {
-                // Not enough time for even a meaningful run — skip
-                return Ok(best);
-            }
-            // Divide remaining time across candidates running in parallel.
-            // With N threads, wall time = time for one candidate.
-            let n_candidates = candidates.len().min(3) as f64;
-            let parallel_factor = n_candidates.min(effective_parallelism);
-            let ms_per_candidate = remaining_ms * parallel_factor / n_candidates;
-            let iters = (ms_per_candidate / ms_per_iter).floor() as u64;
-            iters.clamp(5, 100)
-        }
-        None => 50u64,
-    };
-
-    if max_iters <= calibration_iters {
-        return Ok(best);
-    }
-
-    // Phase 3: Run top candidates in parallel (or sequentially if single-threaded).
-    // All threads share the combined stop — deadline expiry gracefully stops
-    // all threads, cancellation hard-aborts them.
-    let zopfli_results: Vec<crate::error::Result<Vec<u8>>> =
-        if max_threads == 1 || candidates.len() <= 1 {
-            candidates
-                .iter()
-                .map(|(_size, data)| compress_with_zopfli_n(data, max_iters, &combined))
-                .collect()
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                par_map(candidates, max_threads, |(_size, data)| {
-                    compress_with_zopfli_n(data, max_iters, &combined)
-                })
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                candidates
-                    .iter()
-                    .map(|(_size, data)| compress_with_zopfli_n(data, max_iters, &combined))
-                    .collect()
-            }
-        };
-
-    if let Some(reason) = cancel.observed.get() {
-        return Err(at!(PngError::Stopped(*reason)));
-    }
-    for result in zopfli_results {
-        update_best(result?);
-    }
-
-    Ok(best)
-}
-
-#[cfg(feature = "zopfli")]
-fn compress_with_zopfli_n(
-    data: &[u8],
-    iterations: u64,
-    stop: &dyn Stop,
-) -> crate::error::Result<Vec<u8>> {
-    use std::io::Write;
-    let mut options = zenzop::Options::default();
-    options.iteration_count = core::num::NonZeroU64::new(iterations.max(1)).unwrap();
-    options.enhanced = true;
-    let mut encoder = zenzop::ZlibEncoder::with_stop(options, Vec::new(), stop)
-        .map_err(|e| zenzop_err(e, stop))?;
-    encoder.write_all(data).map_err(|e| zenzop_err(e, stop))?;
-    let result = encoder.finish().map_err(|e| zenzop_err(e, stop))?;
-    Ok(result.into_inner())
-}
-
-/// Convert a zenzop I/O error to a `PngError`.
-///
-/// Zenzop only returns errors for `Cancelled` stops — budget exhaustion (`TimedOut`)
-/// is handled gracefully and returns `Ok` with suboptimal-but-valid output.
-#[cfg(feature = "zopfli")]
-fn zenzop_err(e: std::io::Error, stop: &dyn Stop) -> PngError {
-    if let Err(reason) = stop.check() {
-        return PngError::Stopped(reason);
-    }
-    // Per the doc comment above, zenzop only errors for a Cancelled stop —
-    // which is already handled — so reaching here means an io::Error surfaced
-    // that we can't attribute to a stop signal: an unclassified zenzop-side
-    // failure.
-    PngError::Internal(
-        zencodec::errors::InternalKind::Dependency,
-        alloc::format!("zopfli compression failed: {e}"),
+    recompress_candidates_with_checkpoint(
+        candidates,
+        CompressionLevel::new(30),
+        cancel,
+        deadline,
+        remaining_ns,
+        current_best_len,
+        max_threads,
+        false,
     )
 }
 
-/// Best-effort CPU count for parallel zopfli.
-#[cfg(feature = "zopfli")]
-fn num_cpus() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
+/// Recompress top candidates with zenflate FullOptimal (`png(31..=200)`).
+///
+/// Uses zenflate's built-in Zopfli-beating iterative forward-DP parser with
+/// cooperative `TimeBudget` / `CheckpointAction::Finish` deadlines, shared
+/// incumbent skipping, and deterministic stagnation pruning.
+fn zenflate_full_optimal_recompress(
+    candidates: &[(usize, Vec<u8>)],
+    effort: u32,
+    cancel: &dyn Stop,
+    deadline: &dyn Stop,
+    remaining_ns: Option<&dyn Fn() -> Option<u64>>,
+    current_best_len: Option<usize>,
+    max_threads: usize,
+) -> crate::error::Result<Option<Vec<u8>>> {
+    recompress_candidates_with_checkpoint(
+        candidates,
+        CompressionLevel::png(effort),
+        cancel,
+        deadline,
+        remaining_ns,
+        current_best_len,
+        max_threads,
+        true,
+    )
 }
 
 #[cfg(test)]
@@ -4974,46 +4862,24 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "zopfli"))]
-mod zopfli_tests {
+#[cfg(test)]
+mod full_optimal_recompress_tests {
     use super::*;
-    use core::sync::atomic::{AtomicI64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-    #[cfg(feature = "zopfli")]
-    #[test]
-    fn zopfli_does_not_return_a_partial_encode_after_caller_timeout() {
-        use core::sync::atomic::{AtomicBool, Ordering};
+    struct TimeoutOnce(AtomicBool);
 
-        struct TimeoutOnce(AtomicBool);
-
-        impl Stop for TimeoutOnce {
-            fn check(&self) -> Result<(), enough::StopReason> {
-                if self.0.swap(true, Ordering::Relaxed) {
-                    Ok(())
-                } else {
-                    Err(enough::StopReason::TimedOut)
-                }
+    impl Stop for TimeoutOnce {
+        fn check(&self) -> Result<(), enough::StopReason> {
+            if self.0.swap(true, Ordering::Relaxed) {
+                Ok(())
+            } else {
+                Err(enough::StopReason::TimedOut)
             }
         }
-
-        let candidates = [(32, vec![1u8; 4096])];
-        let err = zopfli_adaptive(
-            &candidates,
-            &TimeoutOnce(AtomicBool::new(false)),
-            &enough::Unstoppable,
-            None,
-            None,
-            1,
-        )
-        .unwrap_err();
-        assert!(matches!(
-            err.error(),
-            PngError::Stopped(enough::StopReason::TimedOut)
-        ));
     }
 
     /// Deadline stop that fires `TimedOut` after a fixed number of `check()` calls.
-    /// Deterministic — no wall-clock dependency.
     struct CallCountDeadline(AtomicI64);
 
     impl CallCountDeadline {
@@ -5074,10 +4940,18 @@ mod zopfli_tests {
         }
     }
 
-    /// Generate compressible test data (repeating pattern).
     fn test_data() -> Vec<u8> {
-        let pattern: Vec<u8> = (0..=255).collect();
-        pattern.repeat(8) // 2048 bytes, compresses well
+        let mut out = Vec::with_capacity(8192);
+        let mut state = 0x1234_5678_9ABC_DEF0u64;
+        for i in 0..8192usize {
+            if i % 32 < 24 {
+                out.push(((i * 7 + (i / 17)) & 0x3F) as u8);
+            } else {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                out.push((state >> 56) as u8);
+            }
+        }
+        out
     }
 
     fn verify_zlib(compressed: &[u8], expected: &[u8]) {
@@ -5086,148 +4960,6 @@ mod zopfli_tests {
         assert_eq!(decompressed, expected);
     }
 
-    // ---- compress_with_zopfli_n tests ----
-
-    #[test]
-    fn zopfli_unlimited_returns_valid_output() {
-        let data = test_data();
-        let stop = enough::Unstoppable;
-        let result = compress_with_zopfli_n(&data, 5, &stop).unwrap();
-        verify_zlib(&result, &data);
-    }
-
-    #[test]
-    fn zopfli_deadline_expiry_returns_valid_output() {
-        // OrStop with a deadline that expires after 2 check() calls.
-        // Zenzop should gracefully stop and return best-so-far.
-        let data = test_data();
-        let cancel = enough::Unstoppable;
-        let deadline = CallCountDeadline::new(2);
-        let stop = almost_enough::OrStop::new(&cancel, &deadline);
-        let result = compress_with_zopfli_n(&data, 50, &stop).unwrap();
-        verify_zlib(&result, &data);
-    }
-
-    #[test]
-    fn zopfli_cancel_returns_stopped() {
-        // Cancel after a few check() calls — zenzop should error.
-        let data = test_data();
-        let cancel = CallCountCancel::new(2);
-        let result = compress_with_zopfli_n(&data, 50, &cancel).map_err(|e| e.decompose().0);
-        assert!(
-            matches!(
-                result,
-                Err(PngError::Stopped(enough::StopReason::Cancelled))
-            ),
-            "expected Stopped(Cancelled), got {result:?}",
-        );
-    }
-
-    #[test]
-    fn or_stop_cancel_takes_priority() {
-        // Both cancel and deadline would fire — cancel should win (checked first).
-        let cancel = CallCountCancel::new(0); // fires immediately
-        let deadline = CallCountDeadline::new(0); // also exhausted
-        let stop = almost_enough::OrStop::new(&cancel, &deadline);
-        let result = stop.check();
-        assert!(matches!(result, Err(enough::StopReason::Cancelled)));
-    }
-
-    #[test]
-    fn or_stop_deadline_fires_timed_out() {
-        // Cancel is fine but deadline is exhausted — should get TimedOut.
-        let cancel = enough::Unstoppable;
-        let deadline = CallCountDeadline::new(0); // exhausted
-        let stop = almost_enough::OrStop::new(&cancel, &deadline);
-        let result = stop.check();
-        assert!(matches!(result, Err(enough::StopReason::TimedOut)));
-    }
-
-    #[test]
-    fn or_stop_neither_fires() {
-        // Both cancel and deadline are fine — should get Ok.
-        let cancel = enough::Unstoppable;
-        let deadline = CallCountDeadline::new(100);
-        let stop = almost_enough::OrStop::new(&cancel, &deadline);
-        assert!(stop.check().is_ok());
-    }
-
-    // ---- zopfli_adaptive tests ----
-
-    #[test]
-    fn zopfli_adaptive_unlimited_returns_valid() {
-        let data = test_data();
-        let compressed_size = {
-            let c = compress_with_zopfli_n(&data, 5, &enough::Unstoppable).unwrap();
-            c.len()
-        };
-        let candidates = vec![(compressed_size, data.clone())];
-        let cancel = enough::Unstoppable;
-        let deadline = enough::Unstoppable;
-
-        let result = zopfli_adaptive(&candidates, &cancel, &deadline, None, None, 1).unwrap();
-
-        assert!(result.is_some(), "should find a result");
-        verify_zlib(result.as_ref().unwrap(), &data);
-    }
-
-    #[test]
-    fn zopfli_adaptive_deadline_expiry_returns_valid() {
-        // Give enough calls for calibration then expire during Phase 3.
-        let data = test_data();
-        let compressed_size = {
-            let c = compress_with_zopfli_n(&data, 5, &enough::Unstoppable).unwrap();
-            c.len()
-        };
-        let candidates = vec![(compressed_size, data.clone())];
-        let cancel = enough::Unstoppable;
-        // Deadline expires after a few checks — zopfli_adaptive should
-        // gracefully return with at least the calibration result.
-        let deadline = CallCountDeadline::new(10);
-        let remaining = CallCountRemainingNs::new(10);
-        let remaining_fn = remaining.as_fn();
-
-        let result = zopfli_adaptive(
-            &candidates,
-            &cancel,
-            &deadline,
-            Some(&remaining_fn),
-            None,
-            1,
-        )
-        .unwrap();
-
-        // Should have at least the calibration result.
-        assert!(result.is_some(), "should have calibration result");
-        verify_zlib(result.as_ref().unwrap(), &data);
-    }
-
-    #[test]
-    fn zopfli_adaptive_cancel_returns_stopped() {
-        let data = test_data();
-        let compressed_size = {
-            let c = compress_with_zopfli_n(&data, 5, &enough::Unstoppable).unwrap();
-            c.len()
-        };
-        let candidates = vec![(compressed_size, data.clone())];
-        // Cancel fires after 2 checks — should abort during calibration.
-        let cancel = CallCountCancel::new(2);
-        let deadline = enough::Unstoppable;
-
-        let result = zopfli_adaptive(&candidates, &cancel, &deadline, None, None, 1)
-            .map_err(|e| e.decompose().0);
-        assert!(
-            matches!(
-                result,
-                Err(PngError::Stopped(enough::StopReason::Cancelled))
-            ),
-            "expected Stopped(Cancelled), got {result:?}",
-        );
-    }
-
-    // ---- non-regression tests ----
-
-    /// Compress data with zenflate at the given level, return the zlib stream.
     fn zenflate_baseline(data: &[u8], level: u32) -> Vec<u8> {
         let mut compressor = Compressor::new(CompressionLevel::new(level));
         let bound = Compressor::zlib_compress_bound(data.len());
@@ -5238,96 +4970,149 @@ mod zopfli_tests {
         buf[..len].to_vec()
     }
 
-    /// Property: zopfli_adaptive must NEVER return a result larger than
-    /// the zenflate baseline passed as current_best.
     #[test]
-    fn zopfli_adaptive_never_regresses_vs_zenflate() {
-        let data = test_data();
-        let zenflate_result = zenflate_baseline(&data, 12);
-        let zenflate_size = zenflate_result.len();
-        let candidates = vec![(zenflate_size, data.clone())];
-
-        // Test with no deadline (unlimited)
-        let cancel = enough::Unstoppable;
-        let deadline = enough::Unstoppable;
-
-        let result = zopfli_adaptive(
+    fn caller_timeout_is_not_swallowed_as_partial_encode() {
+        let candidates = [(32, vec![1u8; 4096])];
+        let err = zenflate_full_optimal_recompress(
             &candidates,
-            &cancel,
-            &deadline,
+            34,
+            &TimeoutOnce(AtomicBool::new(false)),
+            &enough::Unstoppable,
             None,
-            Some(zenflate_size),
+            None,
+            1,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err.error(),
+            PngError::Stopped(enough::StopReason::TimedOut)
+        ));
+    }
+
+    #[test]
+    fn full_optimal_unlimited_returns_valid_output() {
+        let data = test_data();
+        let candidates = vec![(data.len(), data.clone())];
+        let result = zenflate_full_optimal_recompress(
+            &candidates,
+            34,
+            &enough::Unstoppable,
+            &enough::Unstoppable,
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+        assert!(result.is_some());
+        verify_zlib(result.as_ref().unwrap(), &data);
+    }
+
+    #[test]
+    fn full_optimal_deadline_and_remaining_ns_return_valid_best_so_far() {
+        let data = test_data();
+        let candidates = vec![(data.len(), data.clone())];
+        // Expire via checkpoint deadline after 2 checks (mid-refinement).
+        let deadline = CallCountDeadline::new(2);
+        let remaining = CallCountRemainingNs::new(4);
+        let remaining_fn = remaining.as_fn();
+
+        let result = zenflate_full_optimal_recompress(
+            &candidates,
+            40,
+            &enough::Unstoppable,
+            &deadline,
+            Some(&remaining_fn),
+            None,
             1,
         )
         .unwrap();
 
-        if let Some(ref better) = result {
-            assert!(
-                better.len() < zenflate_size,
-                "zopfli ({}) must be strictly smaller than zenflate ({zenflate_size})",
-                better.len(),
-            );
-            verify_zlib(better, &data);
-        }
+        assert!(result.is_some(), "should return valid early-finished zlib");
+        verify_zlib(result.as_ref().unwrap(), &data);
     }
 
-    /// Same property but with multiple candidates, testing the parallel phase.
     #[test]
-    fn zopfli_adaptive_multi_candidate_never_regresses() {
-        // Three different filter outputs (simulated with different data patterns).
+    fn full_optimal_cancel_returns_stopped() {
+        let data = test_data();
+        let candidates = vec![(data.len(), data.clone())];
+        let cancel = CallCountCancel::new(2);
+        let result = zenflate_full_optimal_recompress(
+            &candidates,
+            40,
+            &cancel,
+            &enough::Unstoppable,
+            None,
+            None,
+            1,
+        )
+        .map_err(|e| e.decompose().0);
+        assert!(
+            matches!(
+                result,
+                Err(PngError::Stopped(enough::StopReason::Cancelled))
+            ),
+            "expected Stopped(Cancelled), got {result:?}",
+        );
+    }
+
+    #[test]
+    fn full_optimal_never_regresses_and_is_thread_deterministic() {
         let patterns: Vec<Vec<u8>> = vec![
-            (0..=255u8).collect::<Vec<_>>().repeat(8),
-            (0..=255u8).rev().collect::<Vec<_>>().repeat(8),
-            (0..=255u8)
-                .flat_map(|b| [b, b])
-                .collect::<Vec<_>>()
-                .repeat(4),
+            test_data(),
+            test_data().into_iter().rev().collect(),
+            // Noisy dominated candidate to exercise deterministic stagnation pruning.
+            {
+                let mut s = 0xDEAD_BEEF_1337_4242u64;
+                (0..8192)
+                    .map(|_| {
+                        s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        (s >> 56) as u8
+                    })
+                    .collect()
+            },
         ];
 
         let candidates: Vec<(usize, Vec<u8>)> = patterns
             .iter()
-            .map(|p| {
-                let baseline = zenflate_baseline(p, 12);
-                (baseline.len(), p.clone())
-            })
+            .map(|p| (zenflate_baseline(p, 15).len(), p.clone()))
             .collect();
+        let baseline_best = candidates.iter().map(|(s, _)| *s).min().unwrap();
 
-        // Use the smallest zenflate result as current_best (realistic scenario).
-        let best_pattern_idx = candidates
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, (size, _))| *size)
-            .unwrap()
-            .0;
-        let zenflate_best = zenflate_baseline(&patterns[best_pattern_idx], 12);
-        let zenflate_best_size = zenflate_best.len();
-
-        let cancel = enough::Unstoppable;
-        let deadline = enough::Unstoppable;
-
-        let result = zopfli_adaptive(
+        let serial = zenflate_full_optimal_recompress(
             &candidates,
-            &cancel,
-            &deadline,
+            38,
+            &enough::Unstoppable,
+            &enough::Unstoppable,
             None,
-            Some(zenflate_best_size),
+            Some(baseline_best),
             1,
         )
         .unwrap();
 
-        if let Some(ref better) = result {
+        let parallel = zenflate_full_optimal_recompress(
+            &candidates,
+            38,
+            &enough::Unstoppable,
+            &enough::Unstoppable,
+            None,
+            Some(baseline_best),
+            3,
+        )
+        .unwrap();
+
+        assert_eq!(
+            serial, parallel,
+            "1t and 3t recompress must be byte-identical"
+        );
+        if let Some(ref better) = serial {
             assert!(
-                better.len() < zenflate_best_size,
-                "zopfli ({}) must be strictly smaller than zenflate ({zenflate_best_size})",
+                better.len() < baseline_best,
+                "FullOptimal ({}) must strictly beat baseline ({baseline_best})",
                 better.len(),
             );
-            // Verify it decompresses to one of the candidate patterns.
             let decompressed =
                 miniz_oxide::inflate::decompress_to_vec_zlib(better).expect("invalid zlib");
-            assert!(
-                patterns.contains(&decompressed),
-                "decompressed data doesn't match any candidate",
-            );
+            assert!(patterns.contains(&decompressed));
         }
     }
 }

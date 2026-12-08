@@ -142,14 +142,15 @@ and `High` 0.5% smaller but 1.5x slower. Line art and documents gain most:
 | `High` | 19 | Thorough + png(30), wider brute-force |
 | `Aggressive` | 22 | + 9 strategies (best 3 refined), recompression, fork brute-force |
 | `Intense` | 24 | + beam search, full brute-force sweep |
-| `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined (zenzop with the `zopfli` feature) |
-| `Maniac` | 30 | + block brute-force, 9 candidates refined (zenzop with the `zopfli` feature) |
-| `Brag` | 31 | Full pipeline + 15 FullOptimal iterations — competitive with ECT-9 |
-| `Minutes` | 200 | Full pipeline + 184 FullOptimal iterations |
+| `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined |
+| `Maniac` | 30 | + block brute-force, 9 candidates refined |
+| `Brag` | 31 | Full pipeline + zenflate `FullOptimal` recompression (always built in) |
+| `Minutes` | 200 | Full pipeline + 184 `FullOptimal` iterations (always built in) |
 
-Without the `zopfli` feature, `Crush` and `Maniac` skip the zenzop pass (everything else runs); `Brag` uses FullOptimal instead.
-`Minutes` runs the full Maniac pipeline plus FullOptimal recompression at
-maximum iterations — expect minutes per megapixel.
+`Brag` and `Minutes` use zenflate's built-in `FullOptimal` iterative forward-DP
+recompressor (no extra feature or dependency required). `Minutes` runs the full
+Maniac pipeline plus maximum-iteration `FullOptimal` recompression — expect
+minutes per megapixel.
 
 ## Fine-grained effort
 
@@ -160,17 +161,19 @@ let config = EncodeConfig::default()
     .with_compression(Compression::Effort(17));
 ```
 
-Effort 0–30 uses zenflate's standard compression pipeline. Effort 31+ adds
-FullOptimal recompression with iterative forward-DP parsing — the iteration
-count is `effort - 16`, so effort 46 runs 30 iterations, and `Minutes` (effort
-200) runs 184 iterations. Higher iterations find better DEFLATE representations
+Effort 0–30 uses zenflate's standard compression pipeline (turbo, lazy, and
+multi-trajectory `NearOptimal` at e23–30). Effort 31+ adds zenflate's built-in
+`FullOptimal` iterative forward-DP recompression — ramping smoothly from 3
+iterations at effort 31 to 15 iterations at effort 43, enabling peak exact
+cost scoring from effort 60, and reaching 184 iterations at `Minutes` (effort
+200). Phase 4 candidate recompression and strip encoding use zenflate's lazy
+`Checkpoint` co-optimization with deterministic stagnation pruning and
+cooperative `TimeBudget` deadlines. Higher effort finds smaller DEFLATE streams
 at the cost of time.
 
-With the `zopfli` feature enabled, effort 31+ uses zenzop (an enhanced zopfli
-fork with ECT-derived optimizations) instead of zenflate's FullOptimal. On a
-13-image test corpus, effort 31 (15 iterations) compresses within 0.11% of
-ECT at `-9` (60 zopfli iterations + 8 filter strategies). The corpus is small,
-so take that number as a rough indicator rather than a guarantee.
+The `zopfli` Cargo feature is retained only as a deprecated compatibility no-op:
+`zenzop` has been retired because zenflate 0.5.1's built-in `FullOptimal`
+surpasses it with zero extra dependencies.
 
 ## APNG
 
@@ -439,7 +442,7 @@ if probe.is_improvable() {
 | `quantize` | yes | Auto-indexed encoding via zenquant (perceptual quality metrics, joint optimization) |
 | `imagequant` | no | libimagequant quantizer backend (high-quality dithering) |
 | `quantette` | no | quantette quantizer backend (fast k-means, RGB only) |
-| `zopfli` | no | Zenzop recompression for Crush/Maniac and effort 31+ (enhanced zopfli fork) |
+| `zopfli` | no | Deprecated compatibility no-op (`zenzop` retired; zenflate's built-in `FullOptimal` is always available) |
 | `joint` | no | Joint quantization (requires `quantize`) |
 | `cms` | no | ICC synthesis for the zencodec color-emit path (bundled profile blob + pure-Rust LZ4; covers the full H.273 CICP grid incl. PQ/HLG) |
 | `unchecked` | no | Forward the deprecated `zenflate/unchecked` feature for unchecked hot-path accesses |
@@ -473,11 +476,9 @@ representative corpus:
 ![Compression vs Encode Time — Fast Range](https://github.com/imazen/zenpng/raw/main/effort_curve_fast.svg)
 ![Compression vs Encode Time — Detail Range](https://github.com/imazen/zenpng/raw/main/effort_curve_detail.svg)
 
-At maximum effort (`Brag` / effort 31, with the `zopfli` feature) zenpng's DEFLATE
-output is competitive with the strongest PNG optimizers: on a 13-image still
-corpus its aggregate bytes land within ~0.1% of ECT `-9`, ahead of zopflipng and
-oxipng `-omax`. The corpus is small — treat the margin as a rough indicator, not a
-guarantee.
+At maximum effort (`Effort(31+)` / `FullOptimal`, built into zenflate without
+extra features) zenpng's DEFLATE output is competitive with the strongest PNG
+optimizers (ECT `-9`, zopflipng, and oxipng `-omax`).
 
 Methodology, environment, exact commands, and the committed raw data live in
 [benchmarks/](https://github.com/imazen/zenpng/tree/main/benchmarks) (see

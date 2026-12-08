@@ -488,6 +488,7 @@ fn run_worker(
         )
         .map_err(|_| WorkerErr::Fallback)?;
         let mut dec = zenflate::png::StripDecoder::new(source, is_image_first, geo.capacity);
+        let pulse = zenflate::StopOnly::borrowed(cancel);
 
         for r in 0..seg.rows as usize {
             // Fill until a whole filtered row is available.
@@ -495,7 +496,12 @@ fn run_worker(
                 if dec.is_done() {
                     return Err(WorkerErr::Fallback);
                 }
-                dec.fill().map_err(|_| WorkerErr::Fallback)?;
+                dec.fill_with_pulse(&pulse).map_err(|e| match e {
+                    zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                        reason,
+                    )) => WorkerErr::Cancelled(at!(PngError::from(reason))),
+                    _ => WorkerErr::Fallback,
+                })?;
             }
             let peeked = dec.peek();
             let filter = peeked[0];
@@ -548,7 +554,15 @@ fn run_worker(
 
         // Drain: the segment must end exactly here, with no extra rows.
         while !dec.is_done() {
-            let n = dec.fill().map_err(|_| WorkerErr::Fallback)?.len();
+            let n = dec
+                .fill_with_pulse(&pulse)
+                .map_err(|e| match e {
+                    zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                        reason,
+                    )) => WorkerErr::Cancelled(at!(PngError::from(reason))),
+                    _ => WorkerErr::Fallback,
+                })?
+                .len();
             if n > 0 {
                 return Err(WorkerErr::Fallback);
             }

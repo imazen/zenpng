@@ -6,6 +6,11 @@ All notable changes to zenpng are documented here.
 
 ## [Unreleased]
 
+- Adopt zenflate 0.5.1 across encoding and decoding:
+  - Retire the optional `zenzop` dependency (keeping `zopfli = []` as a deprecated compatibility no-op) now that zenflate 0.5.1's built-in `FullOptimal` surpasses it at all efforts 31–200.
+  - Wire zenflate's lazy `Checkpoint` co-optimization into Phase 4 recompression and strip encoding with thread-schedule-deterministic stagnation pruning and zero-copy incumbent skipping, plus cooperative `TimeBudget` / deadline handling (`CheckpointAction::Finish` preserves best-so-far output).
+  - Wire zenflate's `how-far` streaming/strip decode cancellation (`fill_with_pulse` via `StopOnly::borrowed`) across row, APNG, interlaced, and iDOT decode paths.
+
 - Pin the development-only libdeflate comparison wrapper and C implementation together at 1.25.2 for the existing Windows and i686 test toolchains. Shipped PNG dependencies and algorithms are unchanged.
 
 - Keep the standalone fuzz and benchmark-input graphs on the root's 0.6 pixel/core pins; their independent patch tables do not inherit the parent's patches.

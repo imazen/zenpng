@@ -173,7 +173,12 @@ pub(crate) fn decode_interlaced(
 
         for pass_y in 0..ph as usize {
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, pass_stride, y_off + pass_y * y_step)?;
+            super::row::fill_row(
+                &mut decompressor,
+                pass_stride,
+                y_off + pass_y * y_step,
+                cancel,
+            )?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -207,7 +212,11 @@ pub(crate) fn decode_interlaced(
     }
 
     // Verify the zlib footer (strict) or note a mismatch (default).
-    super::row::drain_stream(&mut decompressor, !config.skip_decompression_checksum)?;
+    super::row::drain_stream(
+        &mut decompressor,
+        !config.skip_decompression_checksum,
+        cancel,
+    )?;
 
     // Collect post-IDAT metadata: scan forward from first_idat_pos, skip IDATs
     {

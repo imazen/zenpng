@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 502 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 101 lines (120 hidden + 35 excluded-feature)
+# files: zenpng.txt 509 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 107 lines (126 hidden + 35 excluded-feature)
 
 ## summary
 #
@@ -14,20 +14,20 @@
 #   pub types (struct/enum/trait/alias)        55
 #   pub consts/statics                         24
 #   free functions                             28
-#   inherent methods                           90
-#   struct fields                             167
-#   enum variants                              69
+#   inherent methods                           91
+#   struct fields                             171
+#   enum variants                              71
 #   trait roster entries (type × trait)       187
 #   auto-trait-complete types                  42
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          350
-#   detect                           41
+#   (root)                          355
+#   detect                           43
 #   heuristics                       13
 #   sweep                            33
 
-## items (437 lines)
+## items (444 lines)
 
 pub mod zenpng
 pub mod detect
@@ -52,8 +52,9 @@ pub detect::Recommendation::ConvertToIndexed::estimated_colors: u32
 pub detect::Recommendation::DropUnusedAlpha
 pub detect::Recommendation::ReduceBitDepth
 pub detect::Recommendation::RemoveInterlacing
-pub struct detect::PngProbe
+#[non_exhaustive] pub struct detect::PngProbe
 pub detect::PngProbe::bit_depth: u8
+pub detect::PngProbe::chromaticities: core::option::Option<PngChromaticities>
 pub detect::PngProbe::color_type: detect::ColorType
 pub detect::PngProbe::compressed_data_size: u64
 pub detect::PngProbe::compression_assessment: detect::CompressionAssessment
@@ -66,6 +67,7 @@ pub detect::PngProbe::palette_size: u16
 pub detect::PngProbe::raw_data_size: u64
 pub detect::PngProbe::recommendations: alloc::vec::Vec<detect::Recommendation>
 pub detect::PngProbe::sequence: zencodec::info::ImageSequence
+pub detect::PngProbe::source_gamma: core::option::Option<u32>
 pub detect::PngProbe::width: u32
 pub fn detect::PngProbe::bits_per_pixel(&self) -> u16
 pub fn detect::PngProbe::from_info(&PngInfo) -> Self
@@ -166,10 +168,14 @@ pub PngError::Truncated(alloc::string::String)
 pub PngError::Unsupported(zencodec::capabilities::UnsupportedOperation)
 pub PngError::UnsupportedFeature(alloc::string::String)
 #[non_exhaustive] pub enum PngWarning
+pub PngWarning::AncillaryCrcMismatch
+pub PngWarning::AncillaryCrcMismatch::chunk_type: [u8; 4]
+pub PngWarning::AncillaryCrcMismatch::offset: usize
 pub PngWarning::CicpChrmConflict
 pub PngWarning::CicpIccpConflict
 pub PngWarning::DecompressionChecksumSkipped
 pub PngWarning::IccpSrgbConflict
+pub PngWarning::InvalidIccProfile
 pub PngWarning::SrgbChrmMismatch
 pub PngWarning::SrgbCicpConflict
 pub PngWarning::SrgbGamaMismatch
@@ -212,7 +218,7 @@ pub ApngEncodeParams::metadata: core::option::Option<&'a zencodec::metadata::Met
 pub ApngEncodeParams::quantizer: &'a dyn Quantizer
 #[non_exhaustive] pub struct ApngFrame
 pub ApngFrame::frame_info: ApngFrameInfo
-pub ApngFrame::pixels: zenpixels::buffer::PixelBuf
+pub ApngFrame::pixels: zenpixels::pixel::buf::PixelBuf
 #[non_exhaustive] pub struct ApngFrameInfo
 pub ApngFrameInfo::delay_den: u16
 pub ApngFrameInfo::delay_num: u16
@@ -328,6 +334,7 @@ pub PngDecodeConfig::skip_critical_chunk_crc: bool
 pub PngDecodeConfig::skip_decompression_checksum: bool
 pub const PngDecodeConfig::DEFAULT_MAX_MEMORY: u64
 pub const PngDecodeConfig::DEFAULT_MAX_PIXELS: u64
+pub fn PngDecodeConfig::decode_rgba8(&self, &[u8], &dyn enough::Stop) -> core::result::Result<imgref::ImgVec<rgb::formats::rgba::Rgba<u8>>, whereat::at::At<PngError>>
 pub const fn PngDecodeConfig::lenient() -> Self
 pub const fn PngDecodeConfig::none() -> Self
 pub const fn PngDecodeConfig::strict() -> Self
@@ -340,7 +347,7 @@ pub const fn PngDecodeConfig::with_skip_decompression_checksum(self, bool) -> Se
 pub struct PngDecodeJob
 #[non_exhaustive] pub struct PngDecodeOutput
 pub PngDecodeOutput::info: PngInfo
-pub PngDecodeOutput::pixels: zenpixels::buffer::PixelBuf
+pub PngDecodeOutput::pixels: zenpixels::pixel::buf::PixelBuf
 pub PngDecodeOutput::warnings: alloc::vec::Vec<PngWarning>
 pub struct PngDecoder<'a>
 pub struct PngDecoderConfig

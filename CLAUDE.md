@@ -207,7 +207,7 @@ near-optimal ramp, png(23+) = new(23+) sharing block ends and the runs guard; ze
 | 8-10 | | None+Paeth+MinSum at png(4), top 1 | png(12/14/16) | yes |
 | 11-15 | Balanced=13 | None+Paeth+MinSum at png(10), top 1 | png(17/19/24/25/26) | yes |
 | 16-19 | Thorough=17, High=19 | None+Paeth+MinSum at png(10), top 1 | png(26)[,28[,30]] + BF (3,1)[,(5,1)] | yes |
-| 20-30 | Aggressive=22, Intense=24, Crush=27, Maniac=30 | 9 heuristics at png(10), top 3 (5 at e27, 9 at e30) | png(26,28,30) + BF; then recompress (e21), fork (e22), beam (e23), full BF set (e24), fork 15 + beam 15 (e25), adaptive fork (e26), zenzop (e27, `zopfli` feature), block BF (e28-29) | yes |
+| 20-30 | Aggressive=22, Intense=24, Crush=27, Maniac=30 | 9 heuristics at png(10), top 3 (5 at e27, 9 at e30) | png(26,28,30) + BF; then recompress (e21), fork (e22), beam (e23), full BF set (e24), fork 15 + beam 15 (e25), adaptive fork (e26), block BF (e28-29) | yes |
 
 Strategies, top-k, screen level, refine levels and the
 brute-force/fork/block/beam sets only grow from rung to rung
@@ -269,9 +269,9 @@ which those are).
 
 | Tier | Effort | Pipeline | Recompressor |
 |------|--------|----------|-------------|
-| Extended | 31-45 | Full e30 pipeline + FullOptimal | FullOptimal (effort-16)i |
-| Medium | 46-60 | Full pipeline + BF + FullOptimal | FullOptimal + zenzop |
-| Full | 61+ | Full Maniac + all BF variants | FullOptimal + zenzop |
+| Extended | 31-45 | Full e30 pipeline + FullOptimal | Built-in zenflate `FullOptimal` (3→15+ iters, `Checkpoint` + `TimeBudget`) |
+| Medium | 46-60 | Full pipeline + BF + FullOptimal | Built-in zenflate `FullOptimal` (exact cost scoring from e60, `Checkpoint` + `TimeBudget`) |
+| Full | 61+ | Full Maniac + all BF variants | Built-in zenflate `FullOptimal` (up to 184 iters at e200, `Checkpoint` + `TimeBudget`) |
 
 E31-45 runs the complete e30 pipeline (screening, refinement, BF, BFF, beam)
 plus FullOptimal recompression. This guarantees monotonicity vs e30 while
@@ -291,9 +291,12 @@ FullOptimal's compression.
    `try_compress_with_fallbacks()` (fallback chain when `fallbacks`).
 3. **Phase 3 — BruteForce**: Per-row brute-force filter selection (effort 16+),
    fork (22+), beam (23+), adaptive fork (26+), block (28+).
-4. **Phase 4 — Recompress**: NearOptimal from effort 21; zopfli adaptive with time budgeting from effort 27
-   when the `zopfli` feature is on). Effort 31+: NearOptimal + FullOptimal
-   (+ optional zenzop).
+4. **Phase 4 — Recompress**: NearOptimal (`CompressionLevel::new(30)`) from
+   effort 21; built-in zenflate `FullOptimal` (`CompressionLevel::png(effort)`)
+   from effort 31+ (`zenzop` retired; `zopfli = []` is a deprecated compatibility
+   no-op). Uses zenflate's lazy `Checkpoint` co-optimization with deterministic
+   stagnation pruning, thread-schedule-deterministic zero-copy incumbent
+   skipping, and cooperative `TimeBudget` / deadline `CheckpointAction::Finish`.
 
 Efforts without phase 3/4 (1-15) run phases 1-2 per ~512 KiB strip
 (`compress_strips`) whenever the image spans two or more strips, on worker

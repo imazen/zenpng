@@ -323,7 +323,7 @@ impl<'a> ApngDecoder<'a> {
 
         for y in 0..h {
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y)?;
+            super::row::fill_row(&mut decompressor, stride, y, cancel)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -341,7 +341,11 @@ impl<'a> ApngDecoder<'a> {
 
             core::mem::swap(&mut current_row, &mut prev_row);
         }
-        super::row::drain_stream(&mut decompressor, !self.config.skip_decompression_checksum)?;
+        super::row::drain_stream(
+            &mut decompressor,
+            !self.config.skip_decompression_checksum,
+            cancel,
+        )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
     }
@@ -456,7 +460,7 @@ impl<'a> ApngDecoder<'a> {
 
         for y in 0..h {
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y)?;
+            super::row::fill_row(&mut decompressor, stride, y, cancel)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -474,7 +478,11 @@ impl<'a> ApngDecoder<'a> {
 
             core::mem::swap(&mut current_row, &mut prev_row);
         }
-        super::row::drain_stream(&mut decompressor, !self.config.skip_decompression_checksum)?;
+        super::row::drain_stream(
+            &mut decompressor,
+            !self.config.skip_decompression_checksum,
+            cancel,
+        )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
     }
