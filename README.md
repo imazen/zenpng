@@ -17,12 +17,7 @@
   </picture>
 </a>
 
-PNG encoder and decoder in pure, safe Rust (`#![forbid(unsafe_code)]`).
-SIMD-accelerated unfiltering, a progressive 4-phase compression engine with 31
-effort presets (plus a fine-grained 0–200 effort dial), APNG support, palette
-auto-quantization, and full metadata roundtrip (ICC / EXIF / XMP / cICP / HDR).
-Compression is backed by [zenflate](https://github.com/imazen/zenflate); palette
-reduction by [zenquant](https://github.com/imazen/zenquant).
+Pure-Rust PNG and APNG encoder and decoder with progressive compression, palette quantization, and full metadata roundtrip (ICC, EXIF, XMP, cICP, and HDR). Supports native 8-bit and 16-bit pixel formats with streaming and codec-trait integration.
 
 ## Quick start
 

@@ -17,10 +17,8 @@ include = [
 ]
 
 [dependencies]
-# The zencodec 0.2 family: version edges, resolved by each root's own
-# [patch.crates-io] (dependency patch tables do not propagate).
-zencodec-coroutine = { version = "0.1.0", optional = true }
-zenmeta = { version = "0.1.0", default-features = false }
+zencodec-coroutine = { version = "0.1", optional = true }
+zenmeta = { version = "0.1", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 rgb = { version = "0.8.53", default-features = false, features = ["as-bytes"] }
 imgref = "1.12.3"
@@ -29,19 +27,19 @@ enough = "0.4.5"
 zencodec = { version = ">=0.2.0, <0.3.0" }
 zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false, features = ["icc", "imgref"] }
 # Balanced PNG emission has supplied PQ ICC companions even without `cms`.
-# In 0.5 the profile database is opt-in, so preserve that contract explicitly.
+# The profile database is opt-in, so preserve that contract explicitly.
 zenpixels-convert = { version = ">=0.6.0, <0.7.0", features = ["icc-db", "imgref", "rgb"] }
-zenquant = { version = "0.1.3", optional = true }
+zenquant = { version = "0.1.4", optional = true }
 imagequant = { version = "4", optional = true }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 whereat = "0.1.5"
 zenflate = "0.5.0"
 memchr = { version = "2.8.0", default-features = false }
-garb = { version = "0.2.9" }
+garb = { version = "0.3.0" }
 archmage = { version = "0.9.33", default-features = false, features = ["macros", "std", "avx512"] }
 magetypes = { version = "0.9.33", default-features = false, features = ["std", "w512", "avx512"] }
 safe_unaligned_simd = { version = "0.2.5", default-features = false }
-linear-srgb = "0.6.13"
+linear-srgb = "0.7.1"
 zenzop = { version = "0.4.2", optional = true, default-features = false, features = ["zlib", "std"] }
 # zennode = { git = "https://github.com/imazen/zennode.git", optional = true, default-features = false, features = ["derive"] }
 almost-enough = { version = "0.4.5", features = ["std"] }
@@ -51,7 +49,7 @@ almost-enough = { version = "0.4.5", features = ["std"] }
 rustix = { version = "1.1.5", default-features = false, features = ["std", "thread"] }
 
 [dev-dependencies]
-zencodec-io = { version = "0.1.0", features = ["std"] }
+zencodec-io = { version = "0.1", features = ["std"] }
 png = "0.18"
 # image-rs/image-png main, for benches/vs_png.rs (pinned commit; 2026-10-05).
 png_main = { package = "png", git = "https://github.com/image-rs/image-png", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
@@ -62,7 +60,6 @@ miniz_oxide = "0.9.1"
 fdeflate = "0.3.7"
 zopfli = "0.8"
 lodepng = "3.12.2"
-# The root patch keeps the conformance harness and codec on one trait source.
 zencodec-testkit = ">=0.2.0, <0.3.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -192,16 +189,4 @@ required-features = ["_dev"]
 [[bench]]
 name = "stream_and_apng"
 harness = false
-
-[patch.crates-io]
-# One zencodec family revision for the zenpixels 0.6 interchange types.
-# These patches also resolve the unpublished I/O, coroutine and metadata crates.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "008dc990a5e8fe20e425755c0fb26a2db0d1d944" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "12a0f5bb1a8f924c467194f42a6543da6f5e52dc" }
-garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 

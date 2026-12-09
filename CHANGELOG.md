@@ -4,70 +4,24 @@
 
 All notable changes to zenpng are documented here.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-09
 
-- Pin the development-only libdeflate comparison wrapper and C implementation together at 1.25.2 for the existing Windows and i686 test toolchains. Shipped PNG dependencies and algorithms are unchanged.
+### Highlights
 
-- Keep the standalone fuzz and benchmark-input graphs on the root's 0.6 pixel/core pins; their independent patch tables do not inherit the parent's patches.
-
-- Align the native adapter with zenpixels/zenpixels-convert 0.6 (`15c63d81`) and the zencodec family (`c01e2aa8`), retaining ICC companion support and all decode/encode policies.
-- Sweep cells and zencodec operating points share a fingerprint for the same
-  resolved PNG settings. This changes existing sweep digests. Forced palette
-  options and explicit expert parallel choices retain separate identities.
-
-- Add zencodec operating points for PNG. Choose a fixed or image-size-adaptive
-  effort, select stored DEFLATE with `DecodeComplexity::Fastest`, or pass native
-  compression, downcast, iDOT and ancillary settings in `PngCustomParams`.
-  The resolved point reports conflicts and snaps and can be replayed through
-  concrete and type-erased jobs.
-- Explicit `Fidelity::Lossless` retains RGB behind transparent pixels and
-  refuses float inputs that PNG would round. Opt-in lossy fidelity uses the
-  quality-gated palette encoder for 8-bit RGBA and BGRA stills and buffered
-  rows when `quantize` is enabled. Shared encode jobs run deterministic
-  compression searches and honor caller cancellation.
-- Validate APNG frame sequence numbers and frame-data chunk types. Qualify composed
-  frames against an independent decoder on a pinned corpus.
-- Apply the decode CRC policy during preflight, stop metadata and pixel reads at IEND,
-  and report discarded ancillary metadata and unparseable ICC profiles. Treat
-  malformed DEFLATE consistently before and after the final row.
-- Add `PngDecodeConfig::decode_rgba8` for packed sRGB RGBA8 output. Preserve source
-  gAMA and cHRM values in `PngProbe` alongside the pixel format's color interpretation.
-- Use published zenflate 0.5.0 for compression and inflate.
-
-- Retain native `sBIT` as a `SignificantBits` typed extension on one-shot decode output and measure current integer `ExactDepth` separately. The coded bit depth and pixel values remain unchanged; container claims do not certify their sample grid.
-
-- Advertise RGBA forms of the PQ and HLG descriptors for BT.2100 and Display-P3. Negotiation took translucent HDR to the RGB form and discarded alpha, lossless or not (#53). Read back through the `png` crate.
-
-- Byte and typed zero-only allocations share one allocator-zeroed success path, preserving existing allocation errors and infallible overflow behavior.
-
-- Admit checked PNG metadata retention through the zencodec job, carrying accepted fields through still, row and animation encodes and refusing unsupported or conflicting carriers (`a74d40ca`). Qualification and remaining gaps: `docs/checked-metadata-admission.md`.
-
-- Follow the shared optional Pulse contract in metadata services and controlled/row-driver callers. `None` adds no call control; job cancellation and admission remain active. Pair all root/fuzz core patches at `feb09f9f` with pixels `283655c5`. Qualification is recorded in the controlled-decoding guide.
+- **Published 0.2/0.6 codec ecosystem:** Adopts published `zencodec 0.2`, `zenmeta 0.1`, `zencodec-coroutine 0.1`, `zenpixels 0.6`, `zenpixels-convert 0.6`, `zenflate 0.5`, `zenquant 0.1.4`, `garb 0.3`, and `linear-srgb 0.7`.
+- **Operating points & effort control:** Wires fixed, adaptive, native, and archival effort requests through still, row, and animation encoders, with typed `PngCustomParams`, conflict/snap reporting, and replayable operating points.
+- **Lossless & lossy fidelity:** Explicit `Fidelity::Lossless` preserves RGB under transparent pixels and refuses lossy float rounding; opt-in `Fidelity::Lossy` enables quality-gated palette quantization for 8-bit RGBA/BGRA/RGB stills and rows.
+- **APNG & PNG compliance:** Validates APNG frame sequence numbers and chunk types, respects decode CRC policy during preflight, stops at IEND, reports discarded ancillary metadata and invalid ICC profiles, preserves native `sBIT`/`gAMA`/`cHRM`, and adds `PngDecodeConfig::decode_rgba8`.
 
 ### Breaking changes for 0.2.0
 
-- Native decode returns zenpixels 0.6 `PixelBuf`. The zencodec adapters
-  accept `PixelView` and declare `ImageSpec`. Use `as_view().try_as_imgref()`
-  for a typed borrow and keep `PngInfo` for exact color chunk values.
+- Native decode returns `zenpixels` 0.6 `PixelBuf`. The `zencodec` adapters accept `PixelView` and declare `ImageSpec`. Use `as_view().try_as_imgref()` for a typed borrow and keep `PngInfo` for exact color chunk values.
+- Construct `PngProbe` with `probe` or `PngProbe::from_info`. The type is now `#[non_exhaustive]` and carries the original `gAMA`/`cHRM` values.
+- Removed `Sync` from `PngEncoder` and `UnwindSafe` / `RefUnwindSafe` from `PngDecodeOutput`, `ApngFrame`, `ApngDecodeOutput`, and `PngAnimationFrameEncoder`.
+- The `zencodec` adapter implements `zencodec` 0.2 Pulse controls (`with_pulse` / `SharedPulse`, optional `Pulse` on animation codecs, and `RewriteRequest` for `metadata::rewrite`).
+- Encodes refuse contradictory color metadata or unidentifiable `f32` contexts at `begin` instead of emitting relabelled files.
 
-- Construct `PngProbe` with `probe` or `PngProbe::from_info`. The type is
-  now non-exhaustive and carries the original gAMA/cHRM values.
-
-- Removed `Sync` from `PngEncoder` and `UnwindSafe` and `RefUnwindSafe` from
-  `PngDecodeOutput`, `ApngFrame`, `ApngDecodeOutput`, and `PngAnimationFrameEncoder`.
-
-- The zencodec adapter implements zencodec's Pulse controls (review revision
-  `f73a7e0e`): jobs implement `with_pulse` and retain a `SharedPulse`, the
-  animation encoder and decoder take `Option<&dyn Pulse>`, and
-  `metadata::rewrite` takes `RewriteRequest`. It no longer builds against
-  released zencodec.
-- Encodes that wrote a relabelled file now refuse: job colour (metadata or a
-  native cICP) contradicting the pixels' explicit colour context, a metadata ICC
-  describing linear samples for f32 input, and f32 input whose context profile
-  cannot be identified. Limits and colour refusals surface at `begin`, not
-  `finish`.
-
-### Changed
+### Detailed changes (0.1.4 -> 0.2.0)
 
 - Align the root and fuzz packages with the zencodec 0.2 family and
   zenpixels 0.5. Push decodes honor the

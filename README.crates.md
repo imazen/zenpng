@@ -11,12 +11,7 @@
   </picture>
 </a>
 
-PNG encoder and decoder in pure, safe Rust (`#![forbid(unsafe_code)]`).
-SIMD-accelerated unfiltering, a progressive 4-phase compression engine with 31
-effort presets (plus a fine-grained 0–200 effort dial), APNG support, palette
-auto-quantization, and full metadata roundtrip (ICC / EXIF / XMP / cICP / HDR).
-Compression is backed by [zenflate](https://github.com/imazen/zenflate); palette
-reduction by [zenquant](https://github.com/imazen/zenquant).
+Pure-Rust PNG and APNG encoder and decoder with progressive compression, palette quantization, and full metadata roundtrip (ICC, EXIF, XMP, cICP, and HDR). Supports native 8-bit and 16-bit pixel formats with streaming and codec-trait integration.
 
 ## Quick start
 
@@ -567,21 +562,3 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenpng/blob/main/LICENSE-COMM
 [imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
 [imageflow-node]: https://github.com/imazen/imageflow-node
 [imageflow-go]: https://github.com/imazen/imageflow-go
-
-### Exact HDR content-light metadata
-
-`PngInfo::content_light_level_raw` exposes PNG's `[MaxCLL, MaxFALL]` as two
-`u32` values in 0.0001 cd/m² units. Pass it to
-`EncodeConfig::with_content_light_level_raw` (or the codec configuration method)
-to preserve fractional nits and the full range. Zero means unknown. Raw values
-override the whole-nit compatibility field; calling `with_content_light_level`
-clears that raw override. The generic zencodec whole-nit view remains unchanged.
-See [PNG third-edition cLLI](https://www.w3.org/TR/png-3/#11cLLI).
-
-`PngInfo::mastering_display_raw` retains the exact 24-byte `mDCV` payload.
-Pass it to `EncodeConfig::with_mastering_display_raw` (or the codec configuration)
-for output without a float roundtrip. Raw data overrides the floating-point view;
-setting the typed value clears the raw override. PNG requires accompanying cICP,
-so no mDCV is emitted without it.
-
-Development tools: [profiling and strict format checks](docs/development-profiling.md).
