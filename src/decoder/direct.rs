@@ -52,20 +52,15 @@ fn enrich_format_from_cicp(spec: PixelFormat, cicp: Option<zencodec::Cicp>) -> P
         SignalRange::Narrow
     };
     let color = if layout.order().is_gray_family() {
-        ColorSpace::Gray {
-            transfer,
-            range,
-            alpha,
-            diffuse_white: None,
-        }
+        ColorSpace::gray(transfer, range, alpha, None)
     } else {
-        ColorSpace::Rgb {
-            primaries: Primaries::from_cicp(c.color_primaries).unwrap_or(Primaries::Unknown),
+        ColorSpace::rgb(
+            Primaries::from_cicp(c.color_primaries).unwrap_or(Primaries::Unknown),
             transfer,
             range,
             alpha,
-            diffuse_white: None,
-        }
+            None,
+        )
     };
     PixelFormat::new(layout, color).unwrap_or(spec)
 }

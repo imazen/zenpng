@@ -378,12 +378,12 @@ fn metadata_gates_hold_on_every_still_route_without_changing_pixels() {
     let reference = one_shot(DecodePolicy::none(), &bytes);
     let rgb_icc = PixelFormat::new(
         zenpixels::SampleLayout::RGB8,
-        zenpixels::ColorSpace::Icc {
-            profile: std::sync::Arc::from(P3),
-            color_channels: 3,
-            alpha: zenpixels::AlphaMode::None,
-            intent: zenpixels::RenderingIntent::default(),
-        },
+        zenpixels::ColorSpace::icc(
+            std::sync::Arc::from(P3),
+            3,
+            zenpixels::AlphaMode::None,
+            zenpixels::RenderingIntent::default(),
+        ),
     )
     .unwrap();
     assert_eq!(reference.descriptor, rgb_icc);

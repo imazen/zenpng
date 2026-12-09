@@ -151,12 +151,12 @@ fn with(profile: &[u8], at: usize, bytes: &[u8]) -> Vec<u8> {
 /// `benchmarks/icc_fixture_lcms_probe_2026-10-28.txt`), which zenpixels does
 /// not identify either.
 fn icc_color(profile: &[u8]) -> ColorSpace {
-    ColorSpace::Icc {
-        profile: Arc::from(profile),
-        color_channels: 3,
-        alpha: AlphaMode::Straight,
-        intent: zenpixels::RenderingIntent::default(),
-    }
+    ColorSpace::icc(
+        Arc::from(profile),
+        3,
+        AlphaMode::Straight,
+        zenpixels::RenderingIntent::default(),
+    )
 }
 
 fn context_profiles() -> Vec<(&'static str, Vec<u8>)> {

@@ -53,13 +53,7 @@ const fn rgb_spec(
 ) -> PixelFormat {
     PixelFormat::new_const(
         layout,
-        ColorSpace::Rgb {
-            primaries,
-            transfer,
-            range: SignalRange::Full,
-            alpha,
-            diffuse_white: None,
-        },
+        ColorSpace::rgb(primaries, transfer, SignalRange::Full, alpha, None),
     )
 }
 
@@ -4529,20 +4523,15 @@ fn decoded_spec(
             SignalRange::Narrow
         };
         let color = if gray {
-            ColorSpace::Gray {
-                transfer,
-                range,
-                alpha,
-                diffuse_white: None,
-            }
+            ColorSpace::gray(transfer, range, alpha, None)
         } else {
-            ColorSpace::Rgb {
-                primaries: Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown),
+            ColorSpace::rgb(
+                Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown),
                 transfer,
                 range,
                 alpha,
-                diffuse_white: None,
-            }
+                None,
+            )
         };
         return PixelFormat::new(layout, color).map_err(invalid_format);
     }
@@ -5722,12 +5711,12 @@ fn apply_encode_policy(
                     .with_cicp(cicp)
                     .with_color_authority(zencodec::color::ColorAuthority::Icc);
             }
-            ColorSpace::Icc {
-                profile: profile.clone(),
-                color_channels: channels,
-                alpha: AlphaMode::None,
-                intent: zenpixels::RenderingIntent::default(),
-            }
+            ColorSpace::icc(
+                profile.clone(),
+                channels,
+                AlphaMode::None,
+                zenpixels::RenderingIntent::default(),
+            )
         } else {
             let cicp = filtered.cicp.expect("metadata color carrier");
             // The legacy PNG authoring API normalizes matrix coefficients to
@@ -5746,21 +5735,15 @@ fn apply_encode_policy(
                 SignalRange::Narrow
             };
             let color = if gray {
-                ColorSpace::Gray {
-                    transfer,
-                    range,
-                    alpha: AlphaMode::None,
-                    diffuse_white: None,
-                }
+                ColorSpace::gray(transfer, range, AlphaMode::None, None)
             } else {
-                ColorSpace::Rgb {
-                    primaries: Primaries::from_cicp(cicp.color_primaries)
-                        .unwrap_or(Primaries::Unknown),
+                ColorSpace::rgb(
+                    Primaries::from_cicp(cicp.color_primaries).unwrap_or(Primaries::Unknown),
                     transfer,
                     range,
-                    alpha: AlphaMode::None,
-                    diffuse_white: None,
-                }
+                    AlphaMode::None,
+                    None,
+                )
             };
             let planner_cicp = if !gray && color_policy == zencodec::ColorEmitPolicy::Verbatim {
                 // Several H.273 codes project to the same Transfer. The

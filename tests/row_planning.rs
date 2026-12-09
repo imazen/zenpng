@@ -16,12 +16,12 @@ use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
 use zenpng::{Compression, PngEncodeJob, PngEncoderConfig, PngRowEncoder};
 
 fn icc_color() -> ColorSpace {
-    ColorSpace::Icc {
-        profile: Arc::from(DISPLAY_P3_V4),
-        color_channels: 3,
-        alpha: AlphaMode::None,
-        intent: zenpixels::RenderingIntent::default(),
-    }
+    ColorSpace::icc(
+        Arc::from(DISPLAY_P3_V4),
+        3,
+        AlphaMode::None,
+        zenpixels::RenderingIntent::default(),
+    )
 }
 
 fn declaration(
