@@ -204,5 +204,4 @@ zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-zenflate = { git = "https://github.com/lilith/zenflate", rev = "f7398f35df19b984e56dca982e22e3eabdf186b6" }
 

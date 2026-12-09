@@ -394,7 +394,8 @@ dependencies = [
 [[package]]
 name = "zenflate"
 version = "0.6.0"
-source = "git+https://github.com/lilith/zenflate?rev=f7398f35df19b984e56dca982e22e3eabdf186b6#f7398f35df19b984e56dca982e22e3eabdf186b6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4da1491d0ad385ad162ce7b0bb0e0a7a07f4d97db7d7aa979a6fafd744d7a9cc"
 dependencies = [
  "archmage",
  "enough",
