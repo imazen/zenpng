@@ -439,7 +439,6 @@ if probe.is_improvable() {
 | `zopfli` | no | Deprecated compatibility no-op (`zenzop` retired; zenflate's built-in `FullOptimal` is always available) |
 | `joint` | no | Joint quantization (requires `quantize`) |
 | `cms` | no | ICC synthesis for the zencodec color-emit path (bundled profile blob + pure-Rust LZ4; covers the full H.273 CICP grid incl. PQ/HLG) |
-| `unchecked` | no | Forward the deprecated `zenflate/unchecked` feature for unchecked hot-path accesses |
 
 The zencodec trait integration (`PngEncoder` / `PngDecoder` / `PngEncoderConfig` /
 `PngDecoderConfig`) is always compiled in — no feature flag required.
