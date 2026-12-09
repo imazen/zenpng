@@ -52,7 +52,6 @@ wasm:
 feature-check:
     cargo test
     cargo test --features zopfli
-    cargo test --features unchecked
     cargo test --features quantette
     cargo test --features imagequant
     cargo test --features joint

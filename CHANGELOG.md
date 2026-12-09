@@ -8,7 +8,8 @@ All notable changes to zenpng are documented here.
 
 ### Highlights
 
-- **Published 0.2/0.6 codec ecosystem:** Adopts published `zencodec 0.2`, `zenmeta 0.1`, `zencodec-coroutine 0.1`, `zenpixels 0.6`, `zenpixels-convert 0.6`, `zenflate 0.5`, `zenquant 0.1.4`, `garb 0.3`, and `linear-srgb 0.7`.
+- **Published 0.2/0.6 codec ecosystem:** Adopts published `zencodec 0.2`, `zenmeta 0.1`, `zencodec-coroutine 0.1`, `zenpixels 0.6`, `zenpixels-convert 0.6.1`, `zenflate 0.6.0`, `zenquant 0.1.4`, `garb 0.3.0`, and `linear-srgb 0.7.1`.
+- **zenflate 0.6.0 integration:** Retires the optional `zenzop` dependency (keeping `zopfli = []` as a deprecated compatibility no-op) now that `zenflate 0.6.0`'s built-in `FullOptimal` surpasses it at efforts 31–200; wires lazy `Checkpoint` co-optimization with thread-schedule-deterministic stagnation pruning, cooperative `TimeBudget` handling, type-safe `StripKind`/`StripDecoder`, and `how-far` streaming/strip decode cancellation across row, APNG, interlaced, and iDOT decode paths.
 - **Operating points & effort control:** Wires fixed, adaptive, native, and archival effort requests through still, row, and animation encoders, with typed `PngCustomParams`, conflict/snap reporting, and replayable operating points.
 - **Lossless & lossy fidelity:** Explicit `Fidelity::Lossless` preserves RGB under transparent pixels and refuses lossy float rounding; opt-in `Fidelity::Lossy` enables quality-gated palette quantization for 8-bit RGBA/BGRA/RGB stills and rows.
 - **APNG & PNG compliance:** Validates APNG frame sequence numbers and chunk types, respects decode CRC policy during preflight, stops at IEND, reports discarded ancillary metadata and invalid ICC profiles, preserves native `sBIT`/`gAMA`/`cHRM`, and adds `PngDecodeConfig::decode_rgba8`.

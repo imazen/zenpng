@@ -147,26 +147,19 @@ fn bench_zenflate(data: &[u8], effort: u32) -> (usize, f64) {
     (size, ms)
 }
 
-#[cfg(feature = "zopfli")]
 fn bench_zenzop(data: &[u8]) -> (usize, f64) {
     let mut out = Vec::new();
 
     let start = Instant::now();
-    zenzop::compress(
-        zenzop::Options::default(),
-        zenzop::Format::Zlib,
+    zopfli::compress(
+        zopfli::Options::default(),
+        zopfli::Format::Zlib,
         std::io::Cursor::new(data),
         &mut out,
     )
-    .expect("zenzop compress failed");
+    .expect("zopfli compress failed");
     let ms = start.elapsed().as_secs_f64() * 1000.0;
     (out.len(), ms)
-}
-
-#[cfg(not(feature = "zopfli"))]
-fn bench_zenzop(_data: &[u8]) -> (usize, f64) {
-    eprintln!("zenzop not available (build with --features zopfli)");
-    (0, 0.0)
 }
 
 fn collect_pngs(dir: &Path, out: &mut Vec<PathBuf>) {

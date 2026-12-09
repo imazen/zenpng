@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use enough::Stop;
 #[allow(unused_imports)]
 use whereat::at;
-use zenflate::png::StripCompressor;
+use zenflate::png::{StripCompressor, StripKind};
 
 use crate::chunk::write::write_chunk;
 use crate::decoder::idot::{MAX_SEGMENTS, workers_for_bytes};
@@ -168,7 +168,7 @@ pub(crate) fn segment(
     .clamp(1, n);
     let compress_one = |c: &mut StripCompressor, k: usize, data: &[u8]| -> SegResult {
         let mut out = alloc::vec![0u8; StripCompressor::bound(data.len())];
-        let len = c.compress(data, k + 1 == n, &mut out, cancel)?;
+        let len = c.compress(data, &mut out, StripKind::from_is_last(k + 1 == n), cancel)?;
         out.truncate(len);
         Ok(out)
     };

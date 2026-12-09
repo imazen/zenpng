@@ -288,20 +288,25 @@ pub(crate) fn fill_row<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     stride: usize,
     y: usize,
+    cancel: &dyn enough::Stop,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
 {
+    let pulse = zenflate::StopOnly::borrowed(cancel);
     while d.peek().len() < stride {
         if d.is_done() {
             return Err(at!(PngError::Truncated(alloc::format!(
                 "image data ends at row {y}"
             ))));
         }
-        d.fill().map_err(|e| {
-            at!(PngError::Decode(alloc::format!(
-                "decompression error: {e:?}"
-            )))
+        d.fill_with_pulse(&pulse).map_err(|e| match e {
+            zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(reason)) => {
+                at!(PngError::from(reason))
+            }
+            other => at!(PngError::Decode(alloc::format!(
+                "decompression error: {other:?}"
+            ))),
         })?;
     }
     Ok(())
@@ -314,25 +319,38 @@ where
 pub(crate) fn drain_stream<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     strict: bool,
+    cancel: &dyn enough::Stop,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
 {
+    let pulse = zenflate::StopOnly::borrowed(cancel);
     while !d.is_done() {
-        match d.fill() {
+        match d.fill_with_pulse(&pulse) {
             Ok(out) => {
                 let n = out.len();
                 d.advance(n);
-                if n == 0 && !d.is_done() && d.fill().map(|o| o.is_empty()).unwrap_or(true) {
-                    // No progress and not finished: the stream ends early.
-                    if strict {
-                        return Err(at!(PngError::Decode(
-                            "zlib stream ends before its checksum".into()
-                        )));
+                if n == 0 && !d.is_done() {
+                    match d.fill_with_pulse(&pulse) {
+                        Ok(o) if !o.is_empty() => {}
+                        Err(zenflate::StreamError::Decompress(
+                            zenflate::DecompressionError::Stopped(reason),
+                        )) => return Err(at!(PngError::from(reason))),
+                        _ => {
+                            // No progress and not finished: the stream ends early.
+                            if strict {
+                                return Err(at!(PngError::Decode(
+                                    "zlib stream ends before its checksum".into()
+                                )));
+                            }
+                            return Ok(());
+                        }
                     }
-                    return Ok(());
                 }
             }
+            Err(zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                reason,
+            ))) => return Err(at!(PngError::from(reason))),
             Err(e) => {
                 return Err(at!(PngError::Decode(alloc::format!(
                     "decompression error after the last row: {e:?}"
@@ -777,6 +795,7 @@ impl<'a> RowDecoder<'a> {
             &mut self.decompressor,
             self.stride,
             self.rows_yielded as usize,
+            &enough::Unstoppable,
         )
     }
 
@@ -787,7 +806,11 @@ impl<'a> RowDecoder<'a> {
     /// footer is an error. Malformed DEFLATE fails even when checksum errors
     /// are tolerated.
     pub fn finish_stream(&mut self) -> crate::error::Result<()> {
-        drain_stream(&mut self.decompressor, self.verify_checksum)
+        drain_stream(
+            &mut self.decompressor,
+            self.verify_checksum,
+            &enough::Unstoppable,
+        )
     }
 
     /// After all rows consumed, parse post-IDAT chunks for late metadata.
