@@ -243,7 +243,17 @@ impl<'a> ApngDecoder<'a> {
     }
 
     /// Decode the next frame. Returns `None` when all frames have been yielded.
+    #[cfg(test)]
     pub fn next_frame(&mut self, cancel: &dyn Stop) -> crate::error::Result<Option<RawFrame>> {
+        let pulse = how_far::StopOnly::borrowed(cancel);
+        self.next_frame_with_pulse(&pulse)
+    }
+
+    /// Decode the next frame while reporting row progress and cancellation on `pulse`.
+    pub(crate) fn next_frame_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::error::Result<Option<RawFrame>> {
         if self.current_frame >= self.num_frames {
             return Ok(None);
         }
@@ -256,12 +266,12 @@ impl<'a> ApngDecoder<'a> {
             let fctl = self
                 .frame0_fctl
                 .ok_or_else(|| at!(PngError::Decode("APNG: frame 0 missing fcTL".into())))?;
-            let pixels = self.decode_idat_frame(&fctl, cancel)?;
+            let pixels = self.decode_idat_frame(&fctl, pulse)?;
             return Ok(Some(RawFrame { pixels, fctl }));
         }
 
         let (fctl, first_fdat, frame_end, next_sequence) = self.find_next_fctl_fdat()?;
-        let pixels = self.decode_fdat_frame(&fctl, first_fdat, frame_end, cancel)?;
+        let pixels = self.decode_fdat_frame(&fctl, first_fdat, frame_end, pulse)?;
         self.chunk_pos = frame_end;
         self.next_sequence = next_sequence;
         Ok(Some(RawFrame { pixels, fctl }))
@@ -271,7 +281,7 @@ impl<'a> ApngDecoder<'a> {
     fn decode_idat_frame(
         &self,
         fctl: &FrameControl,
-        cancel: &dyn Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
         // For frame 0, the IDAT data covers the full canvas (IHDR dimensions).
         // The fcTL for frame 0 must have the same dimensions as IHDR.
@@ -321,9 +331,10 @@ impl<'a> ApngDecoder<'a> {
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
         let mut row_buf = vec![0u8; expander.out_row_bytes()];
 
+        let row_pace = (h as u64 / 32).clamp(1, 16);
+        let mut paced = how_far::Paced::new(pulse, row_pace);
         for y in 0..h {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y, cancel)?;
+            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -340,11 +351,13 @@ impl<'a> ApngDecoder<'a> {
             all_pixels.extend_from_slice(&row_buf);
 
             core::mem::swap(&mut current_row, &mut prev_row);
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
         }
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
         super::row::drain_stream(
             &mut decompressor,
             !self.config.skip_decompression_checksum,
-            cancel,
+            pulse,
         )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
@@ -410,7 +423,7 @@ impl<'a> ApngDecoder<'a> {
         fctl: &FrameControl,
         first_fdat: usize,
         frame_end: usize,
-        cancel: &dyn Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
         let frame_ihdr = Ihdr {
             width: fctl.width,
@@ -458,9 +471,10 @@ impl<'a> ApngDecoder<'a> {
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
         let mut row_buf = vec![0u8; expander.out_row_bytes()];
 
+        let row_pace = (h as u64 / 32).clamp(1, 16);
+        let mut paced = how_far::Paced::new(pulse, row_pace);
         for y in 0..h {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y, cancel)?;
+            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -477,11 +491,13 @@ impl<'a> ApngDecoder<'a> {
             all_pixels.extend_from_slice(&row_buf);
 
             core::mem::swap(&mut current_row, &mut prev_row);
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
         }
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
         super::row::drain_stream(
             &mut decompressor,
             !self.config.skip_decompression_checksum,
-            cancel,
+            pulse,
         )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
@@ -601,6 +617,17 @@ pub(crate) fn decode_apng_composed(
     config: &PngDecodeConfig,
     cancel: &dyn Stop,
 ) -> crate::error::Result<ComposedApng> {
+    let pulse = how_far::StopOnly::borrowed(cancel);
+    decode_apng_composed_with_pulse(data, config, &pulse)
+}
+
+pub(crate) fn decode_apng_composed_with_pulse(
+    data: &[u8],
+    config: &PngDecodeConfig,
+    pulse: &dyn how_far::Pulse,
+) -> crate::error::Result<ComposedApng> {
+    use how_far::{Complete, PhaseSpec, Stages, Total};
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
     let mut decoder = ApngDecoder::new(data, config)?;
     let mut compositor = ApngCompositor::new(decoder.ihdr(), config)?;
     let num_frames = decoder.num_frames;
@@ -616,33 +643,45 @@ pub(crate) fn decode_apng_composed(
     let per_frame_bytes = compositor.canvas().tight_byte_len() as u64;
     let mut total_frame_bytes: u64 = 0;
 
-    while let Some(frame) = decoder.next_frame(cancel)? {
-        compositor.render(&frame, cancel)?;
+    let (mut stages, [frames_key]) = Stages::define(
+        pulse,
+        [PhaseSpec::new("apng_decode", 1, Total::Unknown).units("rows")],
+    );
+    let stage = stages.begin(frames_key);
+    let stage_res = stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<()> {
+            while let Some(frame) = decoder.next_frame_with_pulse(stage_pulse)? {
+                compositor.render(&frame, stage_pulse)?;
 
-        // Enforce cumulative-frame memory budget BEFORE allocating the next
-        // frame's canvas-sized pixel copy.
-        if let Some(max_mem) = config.max_memory_bytes {
-            total_frame_bytes = total_frame_bytes.saturating_add(per_frame_bytes);
-            if total_frame_bytes > max_mem {
-                return Err(at!(PngError::LimitExceeded(
-                    zencodec::LimitExceeded::Memory {
-                        actual: total_frame_bytes,
-                        max: max_mem,
+                // Enforce cumulative-frame memory budget BEFORE allocating the next
+                // frame's canvas-sized pixel copy.
+                if let Some(max_mem) = config.max_memory_bytes {
+                    total_frame_bytes = total_frame_bytes.saturating_add(per_frame_bytes);
+                    if total_frame_bytes > max_mem {
+                        return Err(at!(PngError::LimitExceeded(
+                            zencodec::LimitExceeded::Memory {
+                                actual: total_frame_bytes,
+                                max: max_mem,
+                            }
+                        )));
                     }
-                )));
-            }
-        }
+                }
 
-        // Build PixelBuf directly from canvas (single copy, no intermediate Vec)
-        let pixels = compositor.copy_canvas()?;
-        frames.push(crate::decode::ApngFrame {
-            pixels,
-            frame_info: crate::decode::ApngFrameInfo {
-                delay_num: frame.fctl.delay_num,
-                delay_den: frame.fctl.delay_den,
-            },
-        });
-    }
+                // Build PixelBuf directly from canvas (single copy, no intermediate Vec)
+                let pixels = compositor.copy_canvas()?;
+                frames.push(crate::decode::ApngFrame {
+                    pixels,
+                    frame_info: crate::decode::ApngFrameInfo {
+                        delay_num: frame.fctl.delay_num,
+                        delay_den: frame.fctl.delay_den,
+                    },
+                });
+            }
+            Ok(())
+        },
+    );
+    stages.complete_classified(stage_res, crate::error::is_stop_err)?;
 
     let ihdr = *decoder.ihdr();
     let ancillary = decoder.ancillary().clone();

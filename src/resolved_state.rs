@@ -95,6 +95,7 @@ impl<'a> ResolvedState<'a> {
             decode_segments: _,
             downcast,
             unknown_chunks,
+            ..
         } = self.config;
 
         let mut hash = Fnv64(0xcbf2_9ce4_8422_2325);

@@ -288,19 +288,18 @@ pub(crate) fn fill_row<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     stride: usize,
     y: usize,
-    cancel: &dyn enough::Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
 {
-    let pulse = zenflate::StopOnly::borrowed(cancel);
     while d.peek().len() < stride {
         if d.is_done() {
             return Err(at!(PngError::Truncated(alloc::format!(
                 "image data ends at row {y}"
             ))));
         }
-        d.fill_with_pulse(&pulse).map_err(|e| match e {
+        d.fill_with_pulse(pulse).map_err(|e| match e {
             zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(reason)) => {
                 at!(PngError::from(reason))
             }
@@ -319,19 +318,18 @@ where
 pub(crate) fn drain_stream<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     strict: bool,
-    cancel: &dyn enough::Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
 {
-    let pulse = zenflate::StopOnly::borrowed(cancel);
     while !d.is_done() {
-        match d.fill_with_pulse(&pulse) {
+        match d.fill_with_pulse(pulse) {
             Ok(out) => {
                 let n = out.len();
                 d.advance(n);
                 if n == 0 && !d.is_done() {
-                    match d.fill_with_pulse(&pulse) {
+                    match d.fill_with_pulse(pulse) {
                         Ok(o) if !o.is_empty() => {}
                         Err(zenflate::StreamError::Decompress(
                             zenflate::DecompressionError::Stopped(reason),
@@ -679,13 +677,16 @@ impl<'a> RowDecoder<'a> {
         &mut self.ancillary
     }
 
-    /// Yield the next unfiltered raw row, or None if all rows have been read.
-    pub fn next_raw_row(&mut self) -> Option<crate::error::Result<&[u8]>> {
+    /// Yield the next unfiltered raw row while forwarding `pulse` into inflate.
+    pub(crate) fn next_raw_row_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> Option<crate::error::Result<&[u8]>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
 
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
 
@@ -730,11 +731,12 @@ impl<'a> RowDecoder<'a> {
     pub(crate) fn next_filtered_row(
         &mut self,
         dest: &mut [u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Option<crate::error::Result<()>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
         dest[..self.stride].copy_from_slice(&self.decompressor.peek()[..self.stride]);
@@ -755,16 +757,17 @@ impl<'a> RowDecoder<'a> {
         self.bpp
     }
 
-    pub fn next_raw_row_direct(
+    pub(crate) fn next_raw_row_direct_with_pulse(
         &mut self,
         dest: &mut [u8],
         prev: &[u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Option<crate::error::Result<()>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
 
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
 
@@ -790,12 +793,12 @@ impl<'a> RowDecoder<'a> {
     }
 
     /// Fill the decompressor until the next row's stride is available.
-    fn fill_stride(&mut self) -> crate::error::Result<()> {
+    fn fill_stride(&mut self, pulse: &dyn how_far::Pulse) -> crate::error::Result<()> {
         fill_row(
             &mut self.decompressor,
             self.stride,
             self.rows_yielded as usize,
-            &enough::Unstoppable,
+            pulse,
         )
     }
 
@@ -805,12 +808,16 @@ impl<'a> RowDecoder<'a> {
     /// reach it. When the checksum is verified (strict), a mismatch, a missing
     /// footer is an error. Malformed DEFLATE fails even when checksum errors
     /// are tolerated.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn finish_stream(&mut self) -> crate::error::Result<()> {
-        drain_stream(
-            &mut self.decompressor,
-            self.verify_checksum,
-            &enough::Unstoppable,
-        )
+        self.finish_stream_with_pulse(&how_far::NoPulse)
+    }
+
+    pub(crate) fn finish_stream_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::error::Result<()> {
+        drain_stream(&mut self.decompressor, self.verify_checksum, pulse)
     }
 
     /// After all rows consumed, parse post-IDAT chunks for late metadata.

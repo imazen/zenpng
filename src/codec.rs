@@ -306,6 +306,40 @@ impl PngEncoderConfig {
         self
     }
 
+    /// Set a soft per-image time budget (in milliseconds) that raises low
+    /// efforts on small images when higher effort still fits within the budget.
+    ///
+    /// Default is `0` (disabled). See [`EncodeConfig::with_min_effort_time_budget_ms`].
+    #[must_use]
+    pub fn with_min_effort_time_budget_ms(mut self, budget_ms: u32) -> Self {
+        self.config = self.config.with_min_effort_time_budget_ms(budget_ms);
+        self
+    }
+
+    /// Current small-image effort-floor time budget in milliseconds (`0` = disabled).
+    #[must_use]
+    pub fn min_effort_time_budget_ms(&self) -> u32 {
+        self.config.min_effort_time_budget_ms()
+    }
+
+    /// Maximum pixel count (`width * height`) at which row-streaming encodes at
+    /// effort 0 or 1 buffer the image so lossless downcasts can run.
+    ///
+    /// Default is `0` (effort 0 stays true-streaming; effort 1 automatically
+    /// buffers up to 256×256 when downcasts are enabled).
+    /// See [`EncodeConfig::with_small_image_buffer_pixels`].
+    #[must_use]
+    pub fn with_small_image_buffer_pixels(mut self, max_pixels: u64) -> Self {
+        self.config = self.config.with_small_image_buffer_pixels(max_pixels);
+        self
+    }
+
+    /// Current small-image row-buffering threshold in pixels (`0` = default).
+    #[must_use]
+    pub fn small_image_buffer_pixels(&self) -> u64 {
+        self.config.small_image_buffer_pixels()
+    }
+
     /// Convenience: encode RGB8 pixels in one call.
     pub fn encode_rgb8(
         &self,
@@ -1372,12 +1406,12 @@ impl PngEncoder {
         color_type: crate::encode::ColorType,
         bit_depth: crate::encode::BitDepth,
     ) -> Result<EncodeOutput, At<PngError>> {
-        let cancel: &dyn enough::Stop = match self.stop {
-            Some(ref s) => s as &dyn enough::Stop,
-            None => &enough::Unstoppable,
+        let pulse: &dyn how_far::Pulse = match self.stop {
+            Some(ref s) => s,
+            None => &how_far::NoPulse,
         };
         // Pre-flight stop check
-        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        pulse.check().map_err(|e| at!(PngError::from(e)))?;
         // Pre-flight limit checks
         let channels: u64 = match color_type {
             crate::encode::ColorType::Grayscale => 1,
@@ -1402,6 +1436,7 @@ impl PngEncoder {
         let meta_ref = effective_meta.as_ref();
         #[cfg(feature = "quantize")]
         if self.config.has_checked_palette() {
+            use how_far::{Complete, PhaseSpec, ProgressExt, Stages, Total};
             debug_assert!(matches!(
                 color_type,
                 crate::encode::ColorType::Rgb | crate::encode::ColorType::Rgba
@@ -1419,22 +1454,37 @@ impl PngEncoder {
                 bytes
             };
             let rgba: &[Rgba<u8>] = bytemuck::cast_slice(rgba_bytes);
-            let result = crate::encode_auto(
-                imgref::Img::new(rgba, w as usize, h as usize),
-                &config,
-                &*crate::default_quantizer(),
-                crate::QualityGate::MaxMpe(quality_to_mpe(
-                    self.config.quality.expect("palette quality"),
-                )),
-                meta_ref,
-                cancel,
-                &deadline,
-            )?;
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            let work_units = u64::from(h).max(1);
+            let (mut stages, [quant_key]) = Stages::define(
+                pulse,
+                [PhaseSpec::new("quantize_encode", 1, Total::Exact(work_units)).units("rows")],
+            );
+            let stage = stages.begin(quant_key);
+            let stage_res = stage.complete_with_classified(
+                crate::error::is_stop_err,
+                |stage_pulse| -> Result<crate::AutoEncodeResult, At<PngError>> {
+                    let result = crate::encode_auto(
+                        imgref::Img::new(rgba, w as usize, h as usize),
+                        &config,
+                        &*crate::default_quantizer(),
+                        crate::QualityGate::MaxMpe(quality_to_mpe(
+                            self.config.quality.expect("palette quality"),
+                        )),
+                        meta_ref,
+                        stage_pulse,
+                        &deadline,
+                    )?;
+                    stage_pulse
+                        .step(work_units)
+                        .map_err(|e| at!(PngError::from(e)))?;
+                    Ok(result)
+                },
+            );
+            let result = stages.complete_classified(stage_res, crate::error::is_stop_err)?;
             return self.finish_output(result.data);
         }
-        let data = crate::encode::encode_raw(
-            bytes, w, h, color_type, bit_depth, meta_ref, &config, cancel, &deadline,
+        let data = crate::encode::encode_raw_with_pulse(
+            bytes, w, h, color_type, bit_depth, meta_ref, &config, pulse, &deadline,
         )?;
         // Post-encode output size check
         if let Some(ref limits) = self.limits {
@@ -2104,17 +2154,39 @@ impl PngEncoder {
             self.config.config.compression =
                 crate::Compression::Effort(self.config.native_effort(&image));
         }
+        if known_height && self.config.config.min_effort_time_budget_ms() > 0 {
+            let effective = self.config.config.effective_effort_for_image(
+                width,
+                height,
+                format.layout().channels(),
+            );
+            self.config.config.compression = crate::Compression::Effort(effective);
+        }
         Ok(())
     }
 
     fn requires_buffered_rows(&self) -> bool {
         let config = &self.config.config;
+        let effort = config.compression.effort();
+        let pixels = u64::from(self.canvas_width).saturating_mul(u64::from(self.canvas_height));
+        let small_downcast_buffer = self.canvas_width > 0
+            && self.canvas_height > 0
+            && config.downcast != DowncastFlags::none()
+            && ((effort == 1
+                && pixels
+                    <= config
+                        .small_image_buffer_pixels()
+                        .max(crate::encode::DEFAULT_SMALL_IMAGE_E1_BUFFER_PIXELS))
+                || (effort == 0
+                    && config.small_image_buffer_pixels() > 0
+                    && pixels <= config.small_image_buffer_pixels()));
         self.config.has_checked_palette()
             || config.near_lossless_bits != 0
             || (self.canvas_height == 0 && self.config.operating.is_adaptive())
-            || (config.decode_segments > 1 && config.compression.effort() != 0)
+            || (config.decode_segments > 1 && effort != 0)
             || (config.downcast != DowncastFlags::default()
                 && config.downcast != DowncastFlags::none())
+            || small_downcast_buffer
     }
 
     /// The strip-streaming state when this encode qualifies for it (see
@@ -2778,6 +2850,16 @@ impl PngEncoder {
         if self.stream_out {
             self.check_streamed_output(0)?;
         }
+        if let Some(ref stop) = self.stop {
+            if matches!(self.streaming, Some(StreamingMode::Buffered(_))) {
+                // Buffered encodes run `Stages::define` in `finish_inner`;
+                // avoid advancing on the root pulse beforehand (`AlreadyInUse`).
+                enough::Stop::check(stop).map_err(|e| at!(PngError::from(e)))?;
+            } else {
+                how_far::ProgressExt::step(stop, u64::from(h))
+                    .map_err(|e| at!(PngError::from(e)))?;
+            }
+        }
         Ok(())
     }
 
@@ -2859,11 +2941,11 @@ impl PngEncoder {
                 if state.rows_pushed == 0 {
                     return Err(at!(PngError::InvalidState("no pixel data pushed".into())));
                 }
-                let cancel: &dyn enough::Stop = match self.stop {
-                    Some(ref s) => s as &dyn enough::Stop,
-                    None => &enough::Unstoppable,
+                let pulse: &dyn how_far::Pulse = match self.stop {
+                    Some(ref s) => s,
+                    None => &how_far::NoPulse,
                 };
-                let data = state.finish(cancel)?;
+                let data = state.finish(pulse)?;
                 if let Some(ref limits) = self.limits {
                     limits
                         .check_output_size(data.len() as u64)
@@ -2989,16 +3071,37 @@ fn apng_descriptor(desc: &PixelFormat) -> Option<bool> {
     }
 }
 
-struct AnimationStops<'a>(&'a dyn enough::Stop, &'a dyn enough::Stop);
+/// Combine an optional job pulse and optional per-call pulse while preserving
+/// progress reporting on whichever pulse reports (preferring the per-call pulse
+/// when both report) and checking cancellation on both.
+enum CombinedPulse<'a> {
+    None,
+    One(&'a dyn how_far::Pulse),
+    Both(how_far::WithStop<'a>),
+}
 
-impl enough::Stop for AnimationStops<'_> {
-    fn check(&self) -> Result<(), enough::StopReason> {
-        self.0.check()?;
-        self.1.check()
+impl<'a> CombinedPulse<'a> {
+    fn new(job: Option<&'a zencodec::SharedPulse>, call: Option<&'a dyn how_far::Pulse>) -> Self {
+        match (job, call) {
+            (None, None) => Self::None,
+            (Some(j), None) => Self::One(j),
+            (None, Some(c)) => Self::One(c),
+            (Some(j), Some(c)) => {
+                if c.may_report() || !how_far::Report::may_report(j) {
+                    Self::Both(how_far::WithStop::borrowed(c, j))
+                } else {
+                    Self::Both(how_far::WithStop::borrowed(j, c))
+                }
+            }
+        }
     }
 
-    fn may_stop(&self) -> bool {
-        self.0.may_stop() || self.1.may_stop()
+    fn as_pulse(&self) -> &dyn how_far::Pulse {
+        match self {
+            Self::None => &how_far::NoPulse,
+            Self::One(p) => *p,
+            Self::Both(w) => w,
+        }
     }
 }
 
@@ -3460,29 +3563,22 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
         duration: zencodec::animation::FrameDuration,
         pulse: Option<&dyn zencodec::Pulse>,
     ) -> Result<(), At<CodecError>> {
-        let stop = pulse.map(|p| p as &dyn enough::Stop);
         let delay_num = u16::try_from(duration.numerator())
             .map_err(|_| Self::reject(zencodec::UnsupportedOperation::AnimationTiming))?;
         let delay_den = u16::try_from(duration.denominator())
             .map_err(|_| Self::reject(zencodec::UnsupportedOperation::AnimationTiming))?;
-        let cancel = AnimationStops(
-            self.stop
-                .as_ref()
-                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s),
-            stop.unwrap_or(&enough::Unstoppable),
-        );
-        enough::Stop::check(&cancel).map_err(|e| CodecError::of(at!(PngError::from(e))))?;
+        let own = self.stop.clone();
+        let combined = CombinedPulse::new(own.as_ref(), pulse);
+        let active = combined.as_pulse();
+        active
+            .check()
+            .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
         if self.streaming.is_some() {
-            // The job's stop token, cloned: the encoder is borrowed mutably.
-            let own = self.stop.clone();
-            let cancel = AnimationStops(
-                own.as_ref()
-                    .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s),
-                stop.unwrap_or(&enough::Unstoppable),
-            );
-            return self
-                .push_streamed_frame(&pixels, delay_num, delay_den, &cancel)
-                .map_err(CodecError::of);
+            self.push_streamed_frame(&pixels, delay_num, delay_den, active)
+                .map_err(CodecError::of)?;
+            how_far::ProgressExt::step(active, 1)
+                .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
+            return Ok(());
         }
         if let Some(n) = self.declared_frames
             && self.frames.len() as u64 >= u64::from(n)
@@ -3557,7 +3653,7 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
             FrameLayout::Rgb8
         };
         let (packed, opaque) =
-            Self::pack_frame_to(&pixels, layout, &cancel).map_err(CodecError::of)?;
+            Self::pack_frame_to(&pixels, layout, active).map_err(CodecError::of)?;
         self.frames
             .try_reserve(1)
             .map_err(|e| CodecError::of(at!(PngError::OutOfMemory(e.to_string()))))?;
@@ -3577,6 +3673,8 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
             delay_num,
             delay_den,
         });
+        how_far::ProgressExt::step(active, 1)
+            .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
         Ok(())
     }
 
@@ -3690,12 +3788,17 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
     }
 
     fn finish(self, pulse: Option<&dyn zencodec::Pulse>) -> Result<EncodeOutput, At<CodecError>> {
-        let stop = pulse.map(|p| p as &dyn enough::Stop);
         if self.streaming.is_some() {
-            if let Some(stop) = stop {
-                enough::Stop::check(stop).map_err(|e| CodecError::of(at!(PngError::from(e))))?;
-            }
-            return self.finish_streamed().map_err(CodecError::of);
+            let own = self.stop.clone();
+            let combined = CombinedPulse::new(own.as_ref(), pulse);
+            let active = combined.as_pulse();
+            active
+                .check()
+                .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
+            let out = self.finish_streamed().map_err(CodecError::of)?;
+            how_far::ProgressExt::step(active, 1)
+                .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
+            return Ok(out);
         }
         if let Some(n) = self.declared_frames
             && self.frames.len() as u64 != u64::from(n)
@@ -3705,12 +3808,12 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
                 self.frames.len()
             )))));
         }
-        self.do_finish(stop).map_err(CodecError::of)
+        self.do_finish(pulse).map_err(CodecError::of)
     }
 }
 
 impl PngAnimationFrameEncoder {
-    fn do_finish(self, stop: Option<&dyn enough::Stop>) -> Result<EncodeOutput, At<PngError>> {
+    fn do_finish(self, pulse: Option<&dyn zencodec::Pulse>) -> Result<EncodeOutput, At<PngError>> {
         let Self {
             mut frames,
             metadata_requirement,
@@ -3727,13 +3830,9 @@ impl PngAnimationFrameEncoder {
             transparent_input,
             ..
         } = self;
-        let cancel = AnimationStops(
-            own_stop
-                .as_ref()
-                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s),
-            stop.unwrap_or(&enough::Unstoppable),
-        );
-        enough::Stop::check(&cancel).map_err(|e| at!(PngError::from(e)))?;
+        let combined = CombinedPulse::new(own_stop.as_ref(), pulse);
+        let active = combined.as_pulse();
+        active.check().map_err(|e| at!(PngError::from(e)))?;
 
         if frames.is_empty() {
             return Err(at!(PngError::InvalidState(
@@ -3831,9 +3930,12 @@ impl PngAnimationFrameEncoder {
             } else {
                 1
             },
-            &cancel,
+            active,
             &deadline,
         )?;
+
+        how_far::ProgressExt::step(active, frames.len() as u64)
+            .map_err(|e| at!(PngError::from(e)))?;
 
         if let Some(limits) = &limits {
             limits
@@ -3944,7 +4046,7 @@ impl PngDecoderConfig {
             target,
             &self.limits,
             &cfg,
-            &enough::Unstoppable,
+            &how_far::NoPulse,
         )? {
             Some(png_info) => {
                 let probe = crate::detect::PngProbe::from_info(&png_info);
@@ -4416,11 +4518,11 @@ impl zencodec::decode::Decode for PngDecoder<'_> {
 
 impl PngDecoder<'_> {
     fn decode_inner(self) -> Result<DecodeOutput, At<PngError>> {
-        let cancel: &dyn enough::Stop = match self.stop {
-            Some(ref s) => s as &dyn enough::Stop,
-            None => &enough::Unstoppable,
+        let pulse: &dyn how_far::Pulse = match self.stop {
+            Some(ref s) => s,
+            None => &how_far::NoPulse,
         };
-        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        pulse.check().map_err(|e| at!(PngError::from(e)))?;
         // Check progressive and truncation policy before decoding
         check_progressive_policy(&self.data, self.policy.as_ref())?;
         check_truncation_policy(&self.data, self.policy.as_ref())?;
@@ -4436,7 +4538,7 @@ impl PngDecoder<'_> {
         effective_limits
             .check_dimensions(probe_info.width, probe_info.height)
             .map_err(|e| at!(PngError::LimitExceeded(e)))?;
-        let result = crate::decoder::decode_png(&self.data, &png_config, cancel)?;
+        let result = crate::decoder::decode_png_with_pulse(&self.data, &png_config, pulse)?;
         // Build the probe from decoder state instead of a second full-file
         // chunk scan. Every PngProbe field is already present in PngInfo
         // (palette_size, compressed_data_size, creating_tool, dimensions,
@@ -4461,7 +4563,7 @@ impl PngDecoder<'_> {
                 .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
             pixels.assume_claims(pixels.attached_claims().with_depth(exact));
         }
-        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        pulse.check().map_err(|e| at!(PngError::from(e)))?;
         let mut output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
         if !result.warnings.is_empty() {
             output = output.with_extras(result.warnings);
@@ -4701,11 +4803,11 @@ fn push_decoder_native_noninterlaced<'a>(
     };
     let png_config = apply_decode_policy(png_config, job.policy.as_ref());
 
-    let cancel: &dyn enough::Stop = match &job.stop {
+    let pulse: &dyn how_far::Pulse = match &job.stop {
         Some(s) => s,
-        None => &enough::Unstoppable,
+        None => &how_far::NoPulse,
     };
-    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
 
     let parsed = crate::decoder::row::parse_header(&data, &png_config)?;
     let ihdr = parsed.ihdr;
@@ -4756,103 +4858,123 @@ fn push_decoder_native_noninterlaced<'a>(
         };
     }
 
-    let direct_slot = if max_rows >= h {
-        Some(lend_rows!(0, h)?)
-    } else {
-        None
-    };
-    if let Some(mut dst) = direct_slot
-        && let Some((dst_bytes, dst_stride)) = dst.as_strided_mut()
-    {
-        let _ancillary = crate::decoder::direct::decode_native_into_strided(
-            data,
-            parsed,
-            dst_bytes,
-            dst_stride,
-            true,
-            &png_config,
-            cancel,
-        )?;
-        drop(dst);
-    } else {
-        let mut reader =
-            crate::decoder::row::RowDecoder::from_parsed(data, parsed, &png_config, false)?;
-        let expander = crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
-        let raw_row_bytes = ihdr.raw_row_bytes()?;
-        let is_passthrough = expander.is_copy();
-
-        // Large images with threads allowed: inflate on a second thread while
-        // this one unfilters and expands into the sink, as `decode()` does.
-        let pipelined = crate::decoder::pipeline::worth_it(&ihdr, png_config.max_threads);
-        if pipelined {
-            #[cfg(not(target_arch = "wasm32"))]
+    let (mut stages, [decode_key]) = how_far::Stages::define(
+        pulse,
+        [how_far::PhaseSpec::new("decode", 1, how_far::Total::Exact(u64::from(h))).units("rows")],
+    );
+    let stage = stages.begin(decode_key);
+    let stage_res = how_far::Complete::complete_with_classified(
+        stage,
+        crate::error::is_stop_err,
+        |stage_pulse| -> Result<(), At<PngError>> {
+            let direct_slot = if max_rows >= h {
+                Some(lend_rows!(0, h)?)
+            } else {
+                None
+            };
+            if let Some(mut dst) = direct_slot
+                && let Some((dst_bytes, dst_stride)) = dst.as_strided_mut()
             {
-                let bpp = reader.bpp();
-                let mut prev = alloc::vec![0u8; raw_row_bytes];
-                let mut cur = alloc::vec![0u8; raw_row_bytes];
-                let mut expand_row = |f: &[u8], dst: &mut [u8]| -> Result<(), At<PngError>> {
-                    cur.copy_from_slice(&f[1..]);
-                    crate::decoder::row::unfilter_row(f[0], &mut cur, &prev, bpp)?;
-                    expander.expand(&cur, &mut dst[..out_row_bytes]);
-                    core::mem::swap(&mut cur, &mut prev);
-                    Ok(())
-                };
-                reader = crate::decoder::pipeline::run_chunks(
-                    reader,
-                    h as usize,
-                    cancel,
-                    |y, stride, batch| {
-                        let mut rows = batch.chunks_exact(stride);
-                        let mut y = y as u32;
-                        while rows.len() > 0 {
-                            let n = max_rows.min(rows.len() as u32);
-                            let mut dst = lend_rows!(y, n)?;
-                            for (r, f) in rows.by_ref().take(n as usize).enumerate() {
-                                expand_row(f, dst.row_mut(r as u32))?;
-                            }
-                            y += n;
-                        }
-                        Ok(())
-                    },
+                let _ancillary = crate::decoder::direct::decode_native_into_strided(
+                    data,
+                    parsed,
+                    dst_bytes,
+                    dst_stride,
+                    true,
+                    &png_config,
+                    stage_pulse,
                 )?;
+                drop(dst);
+                return Ok(());
             }
-            #[cfg(target_arch = "wasm32")]
-            unreachable!("pipeline::worth_it is false on wasm32");
-        } else {
-            let mut prev = alloc::vec![0; if is_passthrough { raw_row_bytes } else { 0 }];
-            let mut y = 0;
-            while y < h {
-                let n = max_rows.min(h - y);
-                let mut dst = lend_rows!(y, n)?;
-                for r in 0..n {
-                    let row = &mut dst.row_mut(r)[..out_row_bytes];
-                    let truncated = || {
-                        at!(PngError::Truncated(alloc::format!(
-                            "image data ends at row {}",
-                            y + r
-                        )))
-                    };
-                    if is_passthrough {
-                        reader
-                            .next_raw_row_direct(row, &prev)
-                            .ok_or_else(truncated)??;
-                        prev.copy_from_slice(row);
-                    } else {
-                        let raw = reader.next_raw_row().ok_or_else(truncated)??;
-                        expander.expand(raw, row);
-                    }
-                    cancel.check().map_err(|e| at!(PngError::from(e)))?;
-                }
-                y += n;
-            }
-        }
 
-        // The pipeline drained the stream already (as `decode()`).
-        if !pipelined {
-            reader.finish_stream()?;
-        }
-        reader.finish_metadata();
-    }
+            let mut reader =
+                crate::decoder::row::RowDecoder::from_parsed(data, parsed, &png_config, false)?;
+            let expander =
+                crate::decoder::postprocess::RowExpander::new(&ihdr, reader.ancillary())?;
+            let raw_row_bytes = ihdr.raw_row_bytes()?;
+            let is_passthrough = expander.is_copy();
+
+            // Large images with threads allowed: inflate on a second thread while
+            // this one unfilters and expands into the sink, as `decode()` does.
+            let pipelined = crate::decoder::pipeline::worth_it(&ihdr, png_config.max_threads);
+            if pipelined {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let bpp = reader.bpp();
+                    let mut prev = alloc::vec![0u8; raw_row_bytes];
+                    let mut cur = alloc::vec![0u8; raw_row_bytes];
+                    let mut expand_row = |f: &[u8], dst: &mut [u8]| -> Result<(), At<PngError>> {
+                        cur.copy_from_slice(&f[1..]);
+                        crate::decoder::row::unfilter_row(f[0], &mut cur, &prev, bpp)?;
+                        expander.expand(&cur, &mut dst[..out_row_bytes]);
+                        core::mem::swap(&mut cur, &mut prev);
+                        Ok(())
+                    };
+                    reader = crate::decoder::pipeline::run_chunks(
+                        reader,
+                        h as usize,
+                        stage_pulse,
+                        |y, stride, batch| {
+                            let mut rows = batch.chunks_exact(stride);
+                            let mut y = y as u32;
+                            while rows.len() > 0 {
+                                let n = max_rows.min(rows.len() as u32);
+                                let mut dst = lend_rows!(y, n)?;
+                                for (r, f) in rows.by_ref().take(n as usize).enumerate() {
+                                    expand_row(f, dst.row_mut(r as u32))?;
+                                }
+                                y += n;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                #[cfg(target_arch = "wasm32")]
+                unreachable!("pipeline::worth_it is false on wasm32");
+            } else {
+                let row_pace = (u64::from(h) / 32).clamp(1, 16);
+                let mut paced = how_far::Paced::new(stage_pulse, row_pace);
+                let mut prev = alloc::vec![0; if is_passthrough { raw_row_bytes } else { 0 }];
+                let mut y = 0;
+                while y < h {
+                    let n = max_rows.min(h - y);
+                    let mut dst = lend_rows!(y, n)?;
+                    for r in 0..n {
+                        let row = &mut dst.row_mut(r)[..out_row_bytes];
+                        let truncated = || {
+                            at!(PngError::Truncated(alloc::format!(
+                                "image data ends at row {}",
+                                y + r
+                            )))
+                        };
+                        if is_passthrough {
+                            reader
+                                .next_raw_row_direct_with_pulse(row, &prev, stage_pulse)
+                                .ok_or_else(truncated)??;
+                            prev.copy_from_slice(row);
+                        } else {
+                            let raw = reader
+                                .next_raw_row_with_pulse(stage_pulse)
+                                .ok_or_else(truncated)??;
+                            expander.expand(raw, row);
+                        }
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
+                    y += n;
+                }
+                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            }
+
+            // The pipeline drained the stream already (as `decode()`).
+            if !pipelined {
+                reader.finish_stream_with_pulse(stage_pulse)?;
+            }
+            reader.finish_metadata();
+            Ok(())
+        },
+    );
+    how_far::Complete::complete_classified(stages, stage_res, crate::error::is_stop_err)?;
     sink.finish().map_err(wrap_sink)?;
 
     let has_alpha = descriptor.layout().order().has_alpha_slot();
@@ -5076,11 +5198,12 @@ impl PngStreamingDecoder<'_> {
             return Ok(None);
         }
 
+        let pulse: &dyn how_far::Pulse = match self.stop {
+            Some(ref s) => s,
+            None => &how_far::NoPulse,
+        };
         // Check cooperative cancellation per batch
-        if let Some(ref stop) = self.stop {
-            let cancel: &dyn enough::Stop = stop;
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
+        pulse.check().map_err(|e| at!(PngError::from(e)))?;
 
         let y = self.y;
         let pitch = self.row_pitch;
@@ -5106,7 +5229,7 @@ impl PngStreamingDecoder<'_> {
                     } else {
                         &done[(r - 1) * pitch..(r - 1) * pitch + raw]
                     };
-                    match reader.next_raw_row_direct(&mut rest[..raw], prev) {
+                    match reader.next_raw_row_direct_with_pulse(&mut rest[..raw], prev, pulse) {
                         Some(Ok(())) => {}
                         Some(Err(e)) => return Err(e),
                         None => return Err(truncated(y as usize + r)),
@@ -5116,12 +5239,12 @@ impl PngStreamingDecoder<'_> {
                     .copy_from_slice(&row_buf[(n - 1) * pitch..(n - 1) * pitch + raw]);
                 if last_batch {
                     // Reach the zlib footer so strict mode verifies the Adler-32.
-                    reader.finish_stream()?;
+                    reader.finish_stream_with_pulse(pulse)?;
                 }
             }
             StreamRows::Serial(reader) => {
                 for r in 0..n {
-                    let raw = match reader.next_raw_row() {
+                    let raw = match reader.next_raw_row_with_pulse(pulse) {
                         Some(Ok(row)) => row,
                         Some(Err(e)) => return Err(e),
                         None => return Err(truncated(y as usize + r)),
@@ -5131,7 +5254,7 @@ impl PngStreamingDecoder<'_> {
                 }
                 if last_batch {
                     // Reach the zlib footer so strict mode verifies the Adler-32.
-                    reader.finish_stream()?;
+                    reader.finish_stream_with_pulse(pulse)?;
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -5183,6 +5306,7 @@ impl PngStreamingDecoder<'_> {
             }
         }
         self.y += n as u32;
+        how_far::ProgressExt::step(pulse, n as u64).map_err(|e| at!(PngError::from(e)))?;
 
         // `row_buf`/`pitch`/`descriptor` are all internal state this decoder
         // set up itself (not caller-supplied), so a construction failure here
@@ -5339,19 +5463,17 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
         &mut self,
         pulse: Option<&dyn zencodec::Pulse>,
     ) -> Result<Option<AnimationFrame<'_>>, At<CodecError>> {
-        let stop = pulse.map(|p| p as &dyn enough::Stop);
         if self.failed {
             return Err(CodecError::of(at!(PngError::InvalidState(
                 "APNG decoder failed during a prior frame".into()
             ))));
         }
-        let cancel = AnimationStops(
-            self.stop
-                .as_ref()
-                .map_or(&enough::Unstoppable as &dyn enough::Stop, |s| s),
-            stop.unwrap_or(&enough::Unstoppable),
-        );
-        enough::Stop::check(&cancel).map_err(|e| CodecError::of(at!(PngError::from(e))))?;
+        let own = self.stop.clone();
+        let combined = CombinedPulse::new(own.as_ref(), pulse);
+        let active = combined.as_pulse();
+        active
+            .check()
+            .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
         loop {
             // Restore decoder from saved state (O(1), no re-scanning)
             let mut decoder = crate::decoder::apng::ApngDecoder::from_state(
@@ -5360,7 +5482,10 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
             );
 
             self.failed = true;
-            let raw = match decoder.next_frame(&cancel).map_err(CodecError::of)? {
+            let raw = match decoder
+                .next_frame_with_pulse(active)
+                .map_err(CodecError::of)?
+            {
                 Some(f) => f,
                 None => {
                     self.failed = false;
@@ -5370,7 +5495,7 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
 
             // Disposal and blending apply even to frames skipped by the caller.
             self.compositor
-                .render(&raw, &cancel)
+                .render(&raw, active)
                 .map_err(CodecError::of)?;
 
             // Save updated state (chunk_pos / current_frame advanced)
@@ -6429,7 +6554,7 @@ impl PreFilteredState {
     ///
     /// Peak memory during this call: ~2× image (filtered_data + compress_bound).
     /// After compression, filtered_data is dropped before assembling output.
-    fn finish(self, cancel: &dyn enough::Stop) -> Result<Vec<u8>, At<PngError>> {
+    fn finish(self, pulse: &dyn how_far::Pulse) -> Result<Vec<u8>, At<PngError>> {
         use crate::chunk::write::write_chunk;
 
         // Destructure to allow dropping filtered_data independently.
@@ -6438,8 +6563,11 @@ impl PreFilteredState {
             filtered_data,
             level,
             tail,
+            rows_pushed,
             ..
         } = self;
+
+        pulse.check().map_err(|e| at!(PngError::from(e)))?;
 
         // Compress filtered data with zenflate.
         // Peak: filtered_data (~1×) + compressed_bound (~1×) = ~2× image.
@@ -6447,7 +6575,7 @@ impl PreFilteredState {
         let bound = zenflate::Compressor::zlib_compress_bound(filtered_data.len());
         let mut compressed = vec![0u8; bound];
         let len = compressor
-            .zlib_compress(&filtered_data, &mut compressed, cancel)
+            .zlib_compress(&filtered_data, &mut compressed, pulse)
             .map_err(|e| match e {
                 zenflate::CompressionError::Stopped(reason) => PngError::Stopped(reason),
                 // `bound` came from zenflate's own `zlib_compress_bound`, so a
@@ -6470,6 +6598,9 @@ impl PreFilteredState {
         write_chunk(&mut out, b"IDAT", &compressed);
         out.extend_from_slice(&tail);
         write_chunk(&mut out, b"IEND", &[]);
+
+        how_far::ProgressExt::step(pulse, u64::from(rows_pushed).max(1))
+            .map_err(|e| at!(PngError::from(e)))?;
 
         Ok(out)
     }

@@ -69,3 +69,6 @@ whereat::define_at_crate_info!(path = "zenpng/tests/");
 
 #[path = "integration/zenpixels_color.rs"]
 mod zenpixels_color;
+
+#[path = "integration/release_020_contracts.rs"]
+mod release_020_contracts;

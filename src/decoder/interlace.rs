@@ -4,7 +4,7 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use enough::Stop;
+use how_far::{Complete, Paced, PhaseSpec, Pulse, Stages, Total};
 
 use crate::chunk::ancillary::PngAncillary;
 use crate::chunk::ihdr::Ihdr;
@@ -51,7 +51,7 @@ fn adam7_pass_size(width: u32, height: u32, pass: usize) -> (u32, u32) {
 pub(crate) fn decode_interlaced(
     data: &'_ [u8],
     config: &crate::decode::PngDecodeConfig,
-    cancel: &dyn Stop,
+    pulse: &dyn Pulse,
 ) -> Result<
     (
         Ihdr,
@@ -62,6 +62,7 @@ pub(crate) fn decode_interlaced(
     ),
     whereat::At<PngError>,
 > {
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
     // Validate signature
     if data.len() < 8 || data[..8] != PNG_SIGNATURE {
         return Err(at!(PngError::NotPng("missing PNG signature".into())));
@@ -147,76 +148,101 @@ pub(crate) fn decode_interlaced(
     let mut decompressor = zenflate::StreamDecompressor::zlib(source, capacity)
         .with_skip_checksum(config.skip_decompression_checksum);
 
-    // Process each Adam7 pass
-    for (pass, &(x_off, y_off, x_step, y_step)) in ADAM7_PASSES.iter().enumerate() {
-        let (pw, ph) = adam7_pass_size(width, height, pass);
-        if pw == 0 || ph == 0 {
-            continue;
-        }
+    let total_pass_rows: u64 = (0..ADAM7_PASSES.len())
+        .map(|pass| {
+            let (pw, ph) = adam7_pass_size(width, height, pass);
+            if pw == 0 || ph == 0 { 0 } else { u64::from(ph) }
+        })
+        .sum();
+    let row_pace = (total_pass_rows / 32).clamp(1, 16);
+    let (mut stages, [interlace_key]) = Stages::define(
+        pulse,
+        [PhaseSpec::new(
+            "interlace",
+            1,
+            Total::Exact(total_pass_rows),
+        )],
+    );
+    let stage = stages.begin(interlace_key);
+    let stage_res = stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<()> {
+            let mut paced = Paced::new(stage_pulse, row_pace);
+            // Process each Adam7 pass
+            for (pass, &(x_off, y_off, x_step, y_step)) in ADAM7_PASSES.iter().enumerate() {
+                let (pw, ph) = adam7_pass_size(width, height, pass);
+                if pw == 0 || ph == 0 {
+                    continue;
+                }
 
-        // Compute stride for this sub-image
-        let bits_per_row = pw as usize * ihdr.channels() * ihdr.bit_depth as usize;
-        let raw_row_bytes = bits_per_row.div_ceil(8);
-        let pass_stride = 1 + raw_row_bytes;
+                // Compute stride for this sub-image
+                let bits_per_row = pw as usize * ihdr.channels() * ihdr.bit_depth as usize;
+                let raw_row_bytes = bits_per_row.div_ceil(8);
+                let pass_stride = 1 + raw_row_bytes;
 
-        let mut prev_row = vec![0u8; raw_row_bytes];
-        let mut current_row = vec![0u8; raw_row_bytes];
-        // One expander per pass (its rows are `pw` pixels wide).
-        let sub_ihdr = Ihdr {
-            width: pw,
-            height: ph,
-            ..ihdr
-        };
-        let expander = RowExpander::new(&sub_ihdr, &ancillary)?;
-        let mut row_buf = vec![0u8; expander.out_row_bytes()];
-        let pixel_bytes = fmt.channels * fmt.bytes_per_channel;
+                let mut prev_row = vec![0u8; raw_row_bytes];
+                let mut current_row = vec![0u8; raw_row_bytes];
+                // One expander per pass (its rows are `pw` pixels wide).
+                let sub_ihdr = Ihdr {
+                    width: pw,
+                    height: ph,
+                    ..ihdr
+                };
+                let expander = RowExpander::new(&sub_ihdr, &ancillary)?;
+                let mut row_buf = vec![0u8; expander.out_row_bytes()];
+                let pixel_bytes = fmt.channels * fmt.bytes_per_channel;
 
-        for pass_y in 0..ph as usize {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(
-                &mut decompressor,
-                pass_stride,
-                y_off + pass_y * y_step,
-                cancel,
-            )?;
+                for pass_y in 0..ph as usize {
+                    super::row::fill_row(
+                        &mut decompressor,
+                        pass_stride,
+                        y_off + pass_y * y_step,
+                        stage_pulse,
+                    )?;
 
-            let peeked = decompressor.peek();
-            let filter_byte = peeked[0];
-            let res = unfilter_row_from(
-                filter_byte,
-                &peeked[1..pass_stride],
-                &mut current_row[..raw_row_bytes],
-                &prev_row,
-                bpp,
-            );
-            decompressor.advance(pass_stride);
-            res?;
+                    let peeked = decompressor.peek();
+                    let filter_byte = peeked[0];
+                    let res = unfilter_row_from(
+                        filter_byte,
+                        &peeked[1..pass_stride],
+                        &mut current_row[..raw_row_bytes],
+                        &prev_row,
+                        bpp,
+                    );
+                    decompressor.advance(pass_stride);
+                    res?;
 
-            expander.expand(&current_row[..raw_row_bytes], &mut row_buf);
+                    expander.expand(&current_row[..raw_row_bytes], &mut row_buf);
 
-            // Scatter the pass's pixels to their final positions.
-            let dest_y = y_off + pass_y * y_step;
-            if dest_y < height as usize {
-                let dst_row =
-                    &mut final_pixels[dest_y * out_row_bytes..(dest_y + 1) * out_row_bytes];
-                for (px, src) in row_buf.chunks_exact(pixel_bytes).enumerate() {
-                    let at = (x_off + px * x_step) * pixel_bytes;
-                    if let Some(dst) = dst_row.get_mut(at..at + pixel_bytes) {
-                        dst.copy_from_slice(src);
+                    // Scatter the pass's pixels to their final positions.
+                    let dest_y = y_off + pass_y * y_step;
+                    if dest_y < height as usize {
+                        let dst_row =
+                            &mut final_pixels[dest_y * out_row_bytes..(dest_y + 1) * out_row_bytes];
+                        for (px, src) in row_buf.chunks_exact(pixel_bytes).enumerate() {
+                            let at = (x_off + px * x_step) * pixel_bytes;
+                            if let Some(dst) = dst_row.get_mut(at..at + pixel_bytes) {
+                                dst.copy_from_slice(src);
+                            }
+                        }
                     }
+
+                    core::mem::swap(&mut current_row, &mut prev_row);
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
                 }
             }
+            paced.finish().map_err(|e| at!(PngError::from(e)))?;
 
-            core::mem::swap(&mut current_row, &mut prev_row);
-        }
-    }
-
-    // Verify the zlib footer (strict) or note a mismatch (default).
-    super::row::drain_stream(
-        &mut decompressor,
-        !config.skip_decompression_checksum,
-        cancel,
-    )?;
+            // Verify the zlib footer (strict) or note a mismatch (default).
+            super::row::drain_stream(
+                &mut decompressor,
+                !config.skip_decompression_checksum,
+                stage_pulse,
+            )?;
+            Ok(())
+        },
+    );
+    stages.complete_classified(stage_res, crate::error::is_stop_err)?;
 
     // Collect post-IDAT metadata: scan forward from first_idat_pos, skip IDATs
     {

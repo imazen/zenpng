@@ -185,6 +185,23 @@ impl From<enough::StopReason> for PngError {
     }
 }
 
+impl enough::AsStopReason for PngError {
+    fn as_stop_reason(&self) -> Option<enough::StopReason> {
+        match self {
+            PngError::Stopped(reason) => Some(*reason),
+            #[cfg(feature = "quantize")]
+            PngError::Quantize(zenquant::QuantizeError::Cancelled(reason)) => Some(*reason),
+            _ => None,
+        }
+    }
+}
+
+/// Classify whether a traced [`PngError`] represents cooperative cancellation
+/// (used with `how_far`'s `*_classified` completion helpers).
+pub(crate) fn is_stop_err(err: &At<PngError>) -> bool {
+    enough::AsStopReason::as_stop_reason(err.error()).is_some()
+}
+
 impl From<zencodec::UnsupportedOperation> for PngError {
     fn from(op: zencodec::UnsupportedOperation) -> Self {
         PngError::Unsupported(op)
