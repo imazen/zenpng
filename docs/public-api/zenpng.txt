@@ -6,28 +6,28 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 509 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli) | zenpng.internal.txt 107 lines (126 hidden + 35 excluded-feature)
+# files: zenpng.txt 517 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli) | zenpng.internal.txt 101 lines (120 hidden + 35 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
 #   pub types (struct/enum/trait/alias)        55
-#   pub consts/statics                         24
+#   pub consts/statics                         28
 #   free functions                             28
-#   inherent methods                           91
+#   inherent methods                           95
 #   struct fields                             171
 #   enum variants                              71
-#   trait roster entries (type × trait)       187
+#   trait roster entries (type × trait)       188
 #   auto-trait-complete types                  42
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          355
+#   (root)                          363
 #   detect                           43
 #   heuristics                       13
 #   sweep                            33
 
-## items (444 lines)
+## items (452 lines)
 
 pub mod zenpng
 pub mod detect
@@ -267,6 +267,8 @@ pub EncodeConfig::source_gamma: core::option::Option<u32>
 pub EncodeConfig::srgb_intent: core::option::Option<u8>
 pub EncodeConfig::text_chunks: alloc::vec::Vec<TextChunk>
 pub EncodeConfig::unknown_chunks: alloc::vec::Vec<OwnedAncillaryChunk>
+pub const fn EncodeConfig::min_effort_time_budget_ms(&self) -> u32
+pub const fn EncodeConfig::small_image_buffer_pixels(&self) -> u64
 pub fn EncodeConfig::with_chromaticities(self, core::option::Option<PngChromaticities>) -> Self
 pub fn EncodeConfig::with_cicp(self, core::option::Option<zenpixels::cicp::Cicp>) -> Self
 pub fn EncodeConfig::with_compression(self, Compression) -> Self
@@ -278,10 +280,12 @@ pub fn EncodeConfig::with_filter(self, Filter) -> Self
 pub fn EncodeConfig::with_last_modified(self, PngTime) -> Self
 pub fn EncodeConfig::with_mastering_display(self, core::option::Option<zenpixels::hdr::MasteringDisplay>) -> Self
 pub fn EncodeConfig::with_mastering_display_raw(self, core::option::Option<[u8; 24]>) -> Self
+pub const fn EncodeConfig::with_min_effort_time_budget_ms(self, u32) -> Self
 pub fn EncodeConfig::with_near_lossless_bits(self, u8) -> Self
 pub fn EncodeConfig::with_parallel(self, bool) -> Self
 pub fn EncodeConfig::with_phys(self, u32, u32, PhysUnit) -> Self
 pub fn EncodeConfig::with_preserve_transparent_rgb(self, bool) -> Self
+pub const fn EncodeConfig::with_small_image_buffer_pixels(self, u64) -> Self
 pub fn EncodeConfig::with_source_gamma(self, core::option::Option<u32>) -> Self
 pub fn EncodeConfig::with_srgb_intent(self, core::option::Option<u8>) -> Self
 pub fn EncodeConfig::with_text(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
@@ -375,7 +379,9 @@ pub fn PngEncoderConfig::encode_rgb_f32(&self, imgref::ImgRef<'_, rgb::formats::
 pub fn PngEncoderConfig::encode_rgba16(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<u16>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
 pub fn PngEncoderConfig::encode_rgba8(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<u8>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
 pub fn PngEncoderConfig::encode_rgba_f32(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<f32>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
+pub fn PngEncoderConfig::min_effort_time_budget_ms(&self) -> u32
 pub fn PngEncoderConfig::new() -> Self
+pub fn PngEncoderConfig::small_image_buffer_pixels(&self) -> u64
 pub fn PngEncoderConfig::with_cicp(self, core::option::Option<zenpixels::cicp::Cicp>) -> Self
 pub fn PngEncoderConfig::with_compression(self, Compression) -> Self
 pub fn PngEncoderConfig::with_content_light_level(self, core::option::Option<zenpixels::hdr::ContentLightLevel>) -> Self
@@ -384,8 +390,10 @@ pub fn PngEncoderConfig::with_downcast(self, DowncastFlags) -> Self
 pub fn PngEncoderConfig::with_filter(self, Filter) -> Self
 pub fn PngEncoderConfig::with_mastering_display_raw(self, core::option::Option<[u8; 24]>) -> Self
 pub fn PngEncoderConfig::with_max_threads(self, usize) -> Self
+pub fn PngEncoderConfig::with_min_effort_time_budget_ms(self, u32) -> Self
 pub fn PngEncoderConfig::with_near_lossless_bits(self, u8) -> Self
 pub fn PngEncoderConfig::with_preserve_transparent_rgb(self, bool) -> Self
+pub fn PngEncoderConfig::with_small_image_buffer_pixels(self, u64) -> Self
 pub fn PngEncoderConfig::with_threading(self, zencodec::limits::ThreadingPolicy) -> Self
 pub fn PngEncoderConfig::with_unknown_chunks(self, alloc::vec::Vec<OwnedAncillaryChunk>) -> Self
 pub fn PngEncoderConfig::generic_quality(&self) -> core::option::Option<f32>
@@ -505,7 +513,7 @@ PngDecoderConfig: Clone, Debug, Default, zencodec::traits::decoding::DecoderConf
 PngEncodeJob: Clone, zencodec::traits::encoding::EncodeJob
 PngEncoder: zencodec::traits::encoder::Encoder
 PngEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
-PngError: Debug, Display, Error, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, From<zenquant::error::QuantizeError>, zencodec::error::CategorizedError
+PngError: Debug, Display, Error, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, From<zenquant::error::QuantizeError>, enough::reason::AsStopReason, zencodec::error::CategorizedError
 PngInfo: Clone, Debug
 PngRowEncoder: zencodec::traits::encoder::RowEncoder
 PngTime: Clone, Copy, Debug, Eq, Hash, PartialEq

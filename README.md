@@ -167,7 +167,7 @@ cooperative `TimeBudget` deadlines. Higher effort finds smaller DEFLATE streams
 at the cost of time.
 
 The `zopfli` Cargo feature is retained only as a deprecated compatibility no-op:
-`zenzop` has been retired because zenflate 0.5.1's built-in `FullOptimal`
+`zenzop` has been retired because zenflate 0.6's built-in `FullOptimal`
 surpasses it with zero extra dependencies.
 
 ## APNG
