@@ -487,7 +487,12 @@ fn run_worker(
             geo.skip_crc,
         )
         .map_err(|_| WorkerErr::Fallback)?;
-        let mut dec = zenflate::png::StripDecoder::new(source, is_image_first, geo.capacity);
+        let mut dec = if is_image_first {
+            zenflate::png::StripDecoder::first_strip(source)
+        } else {
+            zenflate::png::StripDecoder::continuation_strip(source)
+        }
+        .with_capacity(geo.capacity);
         let pulse = zenflate::StopOnly::borrowed(cancel);
 
         for r in 0..seg.rows as usize {

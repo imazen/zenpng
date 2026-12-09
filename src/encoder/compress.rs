@@ -1471,7 +1471,12 @@ impl StripWorker {
                 let raw = &rows[lead * row_bytes..(lead + 1) * row_bytes];
                 super::segments::refilter_none_or_sub(raw, bpp, &mut data[..stride]);
             }
-            sizes.push(self.c.compress(data, last, &mut out, cancel)?);
+            sizes.push(self.c.compress(
+                data,
+                &mut out,
+                zenflate::png::StripKind::from_is_last(last),
+                cancel,
+            )?);
         }
         Ok(sizes)
     }
@@ -1546,7 +1551,12 @@ impl StripWorker {
             // The screen level's output is a candidate too: a cheap level
             // sometimes beats the refine levels (gray photos at png(1) vs
             // png(2)), and the whole-image search keeps it.
-            let len = self.c.compress(data, last, &mut out, cancel)?;
+            let len = self.c.compress(
+                data,
+                &mut out,
+                zenflate::png::StripKind::from_is_last(last),
+                cancel,
+            )?;
             if best.as_ref().is_none_or(|(z, _)| len < z.len()) {
                 debug_check_strip(&self.c, &out[..len], data, last);
                 best = Some((out[..len].to_vec(), adler));
@@ -1569,8 +1579,8 @@ impl StripWorker {
                 let mut pruned = false;
                 let res = sc.compress_with_checkpoint(
                     data,
-                    last,
                     &mut out,
+                    zenflate::png::StripKind::from_is_last(last),
                     crate::decoder::StopRef(cancel),
                     |ckpt| {
                         if let Some(ceil) = prune_ceiling
@@ -2468,7 +2478,8 @@ fn debug_check_strip(_c: &zenflate::png::StripCompressor, strip: &[u8], data: &[
         if last {
             owned.extend_from_slice(&zenflate::adler32(1, data).to_be_bytes());
         }
-        let mut d = zenflate::png::StripDecoder::new(&owned[..], false, 1 << 16);
+        let mut d =
+            zenflate::png::StripDecoder::continuation_strip(&owned[..]).with_capacity(1 << 16);
         let mut got = Vec::with_capacity(data.len());
         while !d.is_done() {
             let n = {

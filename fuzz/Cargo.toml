@@ -53,7 +53,7 @@ zenmeta = { git = "https://github.com/imazen/zencodec", rev = "0d2cdd1e2f2227492
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "52d4042aa341d08cd59bdefe504f350493092282" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-zenflate = { git = "https://github.com/lilith/zenflate", rev = "812c88fc097650277bdb23d01d1fc8da77022800" }
+zenflate = { git = "https://github.com/lilith/zenflate", rev = "01eb8cdb4b0f2484c27db503bf6b017cf9b46a34" }
 
 
 [[bin]]

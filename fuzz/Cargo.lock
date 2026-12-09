@@ -393,8 +393,8 @@ dependencies = [
 
 [[package]]
 name = "zenflate"
-version = "0.5.1"
-source = "git+https://github.com/lilith/zenflate?rev=812c88fc097650277bdb23d01d1fc8da77022800#812c88fc097650277bdb23d01d1fc8da77022800"
+version = "0.6.0"
+source = "git+https://github.com/lilith/zenflate?rev=01eb8cdb4b0f2484c27db503bf6b017cf9b46a34#01eb8cdb4b0f2484c27db503bf6b017cf9b46a34"
 dependencies = [
  "archmage",
  "enough",
