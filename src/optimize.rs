@@ -18,16 +18,16 @@ use alloc::vec::Vec;
 /// `HashMap<[u8; 4], u8>` whose SipHash cost ~16 instructions per pixel on
 /// small images and on every pixel of a palette-able image.
 struct ColorIndex {
-    keys: alloc::boxed::Box<[u32; 512]>,
+    keys: [u32; 512],
     /// Palette index + 1; 0 marks an empty slot.
-    vals: alloc::boxed::Box<[u16; 512]>,
+    vals: [u16; 512],
 }
 
 impl ColorIndex {
     fn new() -> Self {
         Self {
-            keys: alloc::boxed::Box::new([0; 512]),
-            vals: alloc::boxed::Box::new([0; 512]),
+            keys: [0; 512],
+            vals: [0; 512],
         }
     }
 
@@ -150,7 +150,7 @@ pub(crate) fn analyze_rgba8(
     let mut is_grayscale = want_grayscale;
     let mut is_opaque = want_opaque;
     let mut is_binary_alpha = want_alpha_to_trns;
-    let mut color_map = ColorIndex::new();
+    let mut color_map = want_indexed.then(ColorIndex::new);
     let mut palette: Vec<[u8; 4]> = if want_indexed {
         Vec::with_capacity(256)
     } else {
@@ -169,6 +169,8 @@ pub(crate) fn analyze_rgba8(
     // Single transparent color tracking
     let mut transparent_color: Option<[u8; 3]> = None;
     let mut multi_transparent = !want_alpha_to_trns;
+    let active_end = npixels * 4;
+    let mut simd_tail_checked = false;
 
     for i in 0..npixels {
         let off = i * 4;
@@ -218,11 +220,14 @@ pub(crate) fn analyze_rgba8(
         if !palette_overflow {
             let color = [r, g, b, a];
             let key = u32::from_le_bytes(color);
-            if color_map.get(key).is_none() {
+            let map = color_map
+                .as_mut()
+                .expect("color_map allocated when want_indexed");
+            if map.get(key).is_none() {
                 if palette.len() >= 256 {
                     palette_overflow = true;
                 } else {
-                    color_map.insert(key, palette.len() as u8);
+                    map.insert(key, palette.len() as u8);
                     palette.push(color);
                 }
             }
@@ -240,6 +245,47 @@ pub(crate) fn analyze_rgba8(
             && (multi_transparent || !is_binary_alpha)
         {
             break;
+        }
+
+        // Once the palette overflows on an opaque image, hand the remaining
+        // tail to the 512-bit SIMD scan kernels (at most once so worst-case
+        // stays strictly O(N) if transparency appears later and tRNS is on).
+        if palette_overflow && is_opaque && !simd_tail_checked {
+            if !is_grayscale {
+                simd_tail_checked = true;
+                let rem = &bytes[(i + 1) * 4..active_end];
+                if crate::simd::scan::is_opaque_rgba8(rem) {
+                    break;
+                }
+                if !want_alpha_to_trns || multi_transparent || !is_binary_alpha {
+                    is_opaque = false;
+                    has_transparency = true;
+                    break;
+                }
+            } else if !can_4bit {
+                simd_tail_checked = true;
+                let rem = &bytes[(i + 1) * 4..active_end];
+                let r = crate::simd::scan::fused_predicates_rgba8_cg(
+                    rem,
+                    crate::simd::scan::FusedRequest {
+                        check_opaque: true,
+                        check_grayscale: true,
+                        check_binary_alpha: false,
+                    },
+                );
+                if r.is_opaque {
+                    is_grayscale = r.is_grayscale;
+                    break;
+                }
+                if !r.is_grayscale {
+                    is_grayscale = false;
+                    if !want_alpha_to_trns || multi_transparent || !is_binary_alpha {
+                        is_opaque = false;
+                        has_transparency = true;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -261,13 +307,15 @@ pub(crate) fn analyze_rgba8(
     let unique_color_count = if palette_overflow { 257 } else { palette.len() };
 
     let exact_palette = if !palette_overflow {
+        let map = color_map
+            .as_ref()
+            .expect("color_map allocated when want_indexed");
         let mut indices = Vec::with_capacity(npixels);
         for i in 0..npixels {
             let off = i * 4;
             let color = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
             indices.push(
-                color_map
-                    .get(u32::from_le_bytes(color))
+                map.get(u32::from_le_bytes(color))
                     .expect("every pixel color was inserted"),
             );
         }
@@ -299,86 +347,168 @@ pub(crate) fn analyze_rgb8(
     flags: &DowncastFlags,
 ) -> ImageAnalysis {
     let npixels = width * height;
+    let active = &bytes[..npixels * 3];
 
     let want_grayscale = flags.rgb_to_gray;
     let want_indexed = flags.indexed;
     let want_sub_byte = flags.sub_byte_gray && want_grayscale;
 
-    let mut is_grayscale = want_grayscale;
-    let mut color_map = ColorIndex::new();
-    let mut palette: Vec<[u8; 4]> = if want_indexed {
-        Vec::with_capacity(256)
-    } else {
-        Vec::new()
-    };
-    let mut palette_overflow = !want_indexed;
+    // Fast path: neither palette nor sub-byte tracking requested — run the SIMD
+    // grayscale predicate directly and skip the scalar walk completely.
+    if !want_indexed && !want_sub_byte {
+        let is_grayscale = want_grayscale && crate::simd::scan::is_grayscale_rgb8(active);
+        return ImageAnalysis {
+            is_grayscale,
+            is_opaque: true,
+            min_gray_bit_depth: 8,
+            is_binary_alpha: true,
+            transparent_color: None,
+            unique_color_count: 257,
+            exact_palette: None,
+        };
+    }
 
-    let mut can_1bit = want_sub_byte;
-    let mut can_2bit = want_sub_byte;
-    let mut can_4bit = want_sub_byte;
-
-    for i in 0..npixels {
-        let off = i * 3;
-        let r = bytes[off];
-        let g = bytes[off + 1];
-        let b = bytes[off + 2];
-
-        if is_grayscale && (r != g || r != b) {
-            is_grayscale = false;
-        }
-
-        // Sub-byte gray tracking
-        if is_grayscale && can_4bit {
-            if !r.is_multiple_of(17) {
-                can_4bit = false;
-                can_2bit = false;
-                can_1bit = false;
-            } else if can_2bit && !r.is_multiple_of(85) {
-                can_2bit = false;
-                can_1bit = false;
-            } else if can_1bit && r != 0 && r != 255 {
-                can_1bit = false;
-            }
-        }
-
-        if !palette_overflow {
-            let color = [r, g, b, 255];
-            let key = u32::from_le_bytes(color);
-            if color_map.get(key).is_none() {
-                if palette.len() >= 256 {
-                    palette_overflow = true;
+    // Check grayscale up front with the SIMD scan kernel:
+    // - On color photos, this exits on the first 16 pixels (~2 ns) and lets
+    //   the palette loop skip all grayscale/sub-byte checks and break on overflow.
+    // - On grayscale RGB8 images, every pixel has R==G==B so there are at most
+    //   256 unique colors and a 256-entry direct LUT builds the exact palette
+    //   and indices in a single pass with zero hashing.
+    let is_grayscale = want_grayscale && crate::simd::scan::is_grayscale_rgb8(active);
+    if is_grayscale {
+        if want_indexed {
+            let mut seen_gray = [0u16; 256];
+            let mut palette: Vec<[u8; 4]> = Vec::with_capacity(256);
+            let mut indices = Vec::with_capacity(npixels);
+            for pixel in active.as_chunks::<3>().0 {
+                let r = pixel[0];
+                let slot = &mut seen_gray[r as usize];
+                let idx = if *slot == 0 {
+                    let idx = palette.len() as u8;
+                    *slot = u16::from(idx) + 1;
+                    palette.push([r, r, r, 255]);
+                    idx
                 } else {
-                    color_map.insert(key, palette.len() as u8);
-                    palette.push(color);
+                    (*slot - 1) as u8
+                };
+                indices.push(idx);
+            }
+            let mut can_1bit = want_sub_byte;
+            let mut can_2bit = want_sub_byte;
+            let mut can_4bit = want_sub_byte;
+            if want_sub_byte {
+                for c in &palette {
+                    let r = c[0];
+                    if !r.is_multiple_of(17) {
+                        can_4bit = false;
+                        can_2bit = false;
+                        can_1bit = false;
+                        break;
+                    } else if can_2bit && !r.is_multiple_of(85) {
+                        can_2bit = false;
+                        can_1bit = false;
+                    } else if can_1bit && r != 0 && r != 255 {
+                        can_1bit = false;
+                    }
                 }
             }
-        }
-
-        // Nothing left to learn: the sub-byte flags only change while the
-        // image is still grayscale, so the remaining pixels cannot alter
-        // the result. Photos reach this within a few hundred pixels.
-        if !is_grayscale && palette_overflow {
-            break;
+            let min_gray_bit_depth = if can_1bit {
+                1
+            } else if can_2bit {
+                2
+            } else if can_4bit {
+                4
+            } else {
+                8
+            };
+            let unique_color_count = palette.len();
+            return ImageAnalysis {
+                is_grayscale: true,
+                is_opaque: true,
+                min_gray_bit_depth,
+                is_binary_alpha: true,
+                transparent_color: None,
+                unique_color_count,
+                exact_palette: Some(ExactPaletteData {
+                    palette_rgba: palette,
+                    indices,
+                    has_transparency: false,
+                }),
+            };
+        } else {
+            let mut can_1bit = want_sub_byte;
+            let mut can_2bit = want_sub_byte;
+            let mut can_4bit = want_sub_byte;
+            for pixel in active.as_chunks::<3>().0 {
+                let r = pixel[0];
+                if !r.is_multiple_of(17) {
+                    can_4bit = false;
+                    can_2bit = false;
+                    can_1bit = false;
+                    break;
+                } else if can_2bit && !r.is_multiple_of(85) {
+                    can_2bit = false;
+                    can_1bit = false;
+                } else if can_1bit && r != 0 && r != 255 {
+                    can_1bit = false;
+                }
+            }
+            let min_gray_bit_depth = if can_1bit {
+                1
+            } else if can_2bit {
+                2
+            } else if can_4bit {
+                4
+            } else {
+                8
+            };
+            return ImageAnalysis {
+                is_grayscale: true,
+                is_opaque: true,
+                min_gray_bit_depth,
+                is_binary_alpha: true,
+                transparent_color: None,
+                unique_color_count: 257,
+                exact_palette: None,
+            };
         }
     }
 
-    let min_gray_bit_depth = if can_1bit {
-        1
-    } else if can_2bit {
-        2
-    } else if can_4bit {
-        4
-    } else {
-        8
-    };
+    if !want_indexed {
+        return ImageAnalysis {
+            is_grayscale: false,
+            is_opaque: true,
+            min_gray_bit_depth: 8,
+            is_binary_alpha: true,
+            transparent_color: None,
+            unique_color_count: 257,
+            exact_palette: None,
+        };
+    }
+
+    let mut color_map = ColorIndex::new();
+    let mut palette: Vec<[u8; 4]> = Vec::with_capacity(256);
+    let mut palette_overflow = false;
+
+    for pixel in active.as_chunks::<3>().0 {
+        let color = [pixel[0], pixel[1], pixel[2], 255];
+        let key = u32::from_le_bytes(color);
+        if color_map.get(key).is_none() {
+            if palette.len() >= 256 {
+                palette_overflow = true;
+                break;
+            }
+            color_map.insert(key, palette.len() as u8);
+            palette.push(color);
+        }
+    }
 
     let unique_color_count = if palette_overflow { 257 } else { palette.len() };
 
     let exact_palette = if !palette_overflow {
         let mut indices = Vec::with_capacity(npixels);
-        for i in 0..npixels {
-            let off = i * 3;
-            let color = [bytes[off], bytes[off + 1], bytes[off + 2], 255];
+        for pixel in active.as_chunks::<3>().0 {
+            let color = [pixel[0], pixel[1], pixel[2], 255];
             indices.push(
                 color_map
                     .get(u32::from_le_bytes(color))
@@ -395,9 +525,9 @@ pub(crate) fn analyze_rgb8(
     };
 
     ImageAnalysis {
-        is_grayscale,
+        is_grayscale: false,
         is_opaque: true,
-        min_gray_bit_depth,
+        min_gray_bit_depth: 8,
         is_binary_alpha: true,
         transparent_color: None,
         unique_color_count,
@@ -1615,5 +1745,86 @@ mod tests {
             }
             _ => panic!("expected RGBA8 truecolor"),
         }
+    }
+
+    #[test]
+    fn analyze_rgba8_simd_opaque_tail() {
+        let w = 512;
+        let h = 4;
+        let mut bytes = Vec::with_capacity(w * h * 4);
+        for i in 0..(w * h) {
+            let r = (i & 0xFF) as u8;
+            let g = ((i >> 8) * 37) as u8;
+            let b = ((i * 13) & 0xFF) as u8;
+            bytes.extend_from_slice(&[r, g, b, 255]);
+        }
+        let a = analyze_rgba8(&bytes, w, h, &DowncastFlags::default());
+        assert!(a.is_opaque);
+        assert!(!a.is_grayscale);
+        assert!(a.exact_palette.is_none());
+    }
+
+    #[test]
+    fn analyze_rgba8_simd_late_transparent_pixel() {
+        let w = 512;
+        let h = 4;
+        let mut bytes = Vec::with_capacity(w * h * 4);
+        for i in 0..(w * h) {
+            let r = (i & 0xFF) as u8;
+            let g = ((i >> 8) * 37) as u8;
+            let b = ((i * 13) & 0xFF) as u8;
+            bytes.extend_from_slice(&[r, g, b, 255]);
+        }
+        // Make only the very last pixel transparent with a unique RGB key.
+        let last = (w * h - 1) * 4;
+        bytes[last] = 1;
+        bytes[last + 1] = 2;
+        bytes[last + 2] = 3;
+        bytes[last + 3] = 0;
+
+        let a_trns = analyze_rgba8(&bytes, w, h, &DowncastFlags::default());
+        assert!(!a_trns.is_opaque);
+        assert!(a_trns.is_binary_alpha);
+        assert_eq!(a_trns.transparent_color, Some([1, 2, 3]));
+        assert!(a_trns.exact_palette.is_none());
+
+        let no_trns = DowncastFlags {
+            alpha_to_trns: false,
+            ..Default::default()
+        };
+        let a_no_trns = analyze_rgba8(&bytes, w, h, &no_trns);
+        assert!(!a_no_trns.is_opaque);
+        assert!(a_no_trns.exact_palette.is_none());
+    }
+
+    #[test]
+    fn analyze_rgb8_simd_grayscale_ramp_and_late_chroma() {
+        let w = 512;
+        let h = 4;
+        let mut bytes = Vec::with_capacity(w * h * 3);
+        for i in 0..(w * h) {
+            let v = ((i * 7) & 0xFF) as u8;
+            bytes.extend_from_slice(&[v, v, v]);
+        }
+        let a = analyze_rgb8(&bytes, w, h, &DowncastFlags::default());
+        assert!(a.is_grayscale);
+        assert_eq!(a.min_gray_bit_depth, 8);
+        assert_eq!(a.unique_color_count, 256);
+        let exact = a.exact_palette.as_ref().expect("grayscale <= 256 colors");
+        assert_eq!(exact.palette_rgba.len(), 256);
+        assert_eq!(exact.indices.len(), w * h);
+        for (i, &idx) in exact.indices.iter().enumerate() {
+            let v = ((i * 7) & 0xFF) as u8;
+            assert_eq!(exact.palette_rgba[idx as usize], [v, v, v, 255]);
+        }
+
+        // Non-gray pixel at the very end must be caught.
+        let last = (w * h - 1) * 3;
+        bytes[last] = 10;
+        bytes[last + 1] = 11;
+        bytes[last + 2] = 10;
+        let a2 = analyze_rgb8(&bytes, w, h, &DowncastFlags::default());
+        assert!(!a2.is_grayscale);
+        assert!(a2.exact_palette.is_none());
     }
 }

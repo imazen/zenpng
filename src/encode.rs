@@ -876,14 +876,6 @@ pub(crate) fn encode_raw_with_pulse(
     let effort =
         config.effective_effort_for_image(width, height, usize::from(color_type.channels()));
 
-    let (mut stages, [prepare_key, compress_key]) = Stages::define(
-        pulse,
-        [
-            PhaseSpec::new("prepare", 1, Total::Exact(1)),
-            PhaseSpec::new("compress", 3, Total::Exact(u64::from(height).max(1))),
-        ],
-    );
-
     let mut write_meta = png_write_meta(metadata, config)?;
 
     let w = width as usize;
@@ -895,168 +887,187 @@ pub(crate) fn encode_raw_with_pulse(
         optimization: crate::optimize::OptimalEncoding,
     }
 
-    let prepare_stage = stages.begin(prepare_key);
-    let prep = prepare_stage.complete_with_classified(
-        crate::error::is_stop_err,
-        |stage_pulse| -> crate::error::Result<EncodePrep> {
-            stage_pulse.check().map_err(|e| at!(PngError::from(e)))?;
-            // Gamut downcast: rewrite a wider-gamut buffer into sRGB primaries
-            // when every pixel fits losslessly. Gated on (a) the explicit flag,
-            // (b) compression.effort() >= 7 (this pass is more expensive than
-            // the byte-level predicates per CLAUDE.md design), (c) 8-bit RGB or
-            // RGBA, and (d) a detectable source gamut from cICP. On success the
-            // rewritten buffer takes over and wide-gamut metadata is dropped.
-            let mut gamut_bytes = None;
-            let bytes = if config.downcast.gamut_downcast
-                && effort >= 7
-                && bit_depth == BitDepth::Eight
-                && (color_type == ColorType::Rgb || color_type == ColorType::Rgba)
-                && let Some(cicp) = write_meta.cicp
-                && let Some(src_gamut) = crate::gamut::SourceGamut::from_cicp(cicp)
-            {
-                let downcast = match color_type {
-                    ColorType::Rgb => crate::gamut::try_downcast_rgb8_to_srgb(bytes, src_gamut),
-                    ColorType::Rgba => crate::gamut::try_downcast_rgba8_to_srgb(bytes, src_gamut),
-                    _ => None,
-                };
-                match downcast {
-                    Some(out) => {
-                        gamut_bytes = Some(out);
-                        // Re-tag as sRGB: drop wide-gamut signals.
-                        write_meta.cicp = None;
-                        write_meta.chromaticities = None;
-                        write_meta.source_gamma = None;
-                        if write_meta.srgb_intent.is_none() {
-                            // Default to perceptual rendering intent.
-                            write_meta.srgb_intent = Some(0);
-                        }
-                        gamut_bytes.as_deref().unwrap()
+    let mut run_prepare = |stage_pulse: &dyn how_far::Pulse| -> crate::error::Result<EncodePrep> {
+        stage_pulse.check().map_err(|e| at!(PngError::from(e)))?;
+        // Gamut downcast: rewrite a wider-gamut buffer into sRGB primaries
+        // when every pixel fits losslessly. Gated on (a) the explicit flag,
+        // (b) compression.effort() >= 7 (this pass is more expensive than
+        // the byte-level predicates per CLAUDE.md design), (c) 8-bit RGB or
+        // RGBA, and (d) a detectable source gamut from cICP. On success the
+        // rewritten buffer takes over and wide-gamut metadata is dropped.
+        let mut gamut_bytes = None;
+        let bytes = if config.downcast.gamut_downcast
+            && effort >= 7
+            && bit_depth == BitDepth::Eight
+            && (color_type == ColorType::Rgb || color_type == ColorType::Rgba)
+            && let Some(cicp) = write_meta.cicp
+            && let Some(src_gamut) = crate::gamut::SourceGamut::from_cicp(cicp)
+        {
+            let downcast = match color_type {
+                ColorType::Rgb => crate::gamut::try_downcast_rgb8_to_srgb(bytes, src_gamut),
+                ColorType::Rgba => crate::gamut::try_downcast_rgba8_to_srgb(bytes, src_gamut),
+                _ => None,
+            };
+            match downcast {
+                Some(out) => {
+                    gamut_bytes = Some(out);
+                    // Re-tag as sRGB: drop wide-gamut signals.
+                    write_meta.cicp = None;
+                    write_meta.chromaticities = None;
+                    write_meta.source_gamma = None;
+                    if write_meta.srgb_intent.is_none() {
+                        // Default to perceptual rendering intent.
+                        write_meta.srgb_intent = Some(0);
                     }
-                    None => bytes,
+                    gamut_bytes.as_deref().unwrap()
                 }
-            } else {
-                bytes
-            };
+                None => bytes,
+            }
+        } else {
+            bytes
+        };
 
-            // Near-lossless: quantize LSBs for better compression (8-bit only)
-            let mut nl_bytes = None;
-            let bytes = if config.near_lossless_bits > 0 && bit_depth == BitDepth::Eight {
-                let channels: usize = match color_type {
-                    ColorType::Grayscale => 1,
-                    ColorType::Rgb => 3,
-                    ColorType::GrayscaleAlpha => 2,
-                    ColorType::Rgba => 4,
-                };
-                nl_bytes = Some(crate::optimize::near_lossless_quantize(
-                    bytes,
-                    channels,
-                    config.near_lossless_bits,
-                ));
-                nl_bytes.as_deref().unwrap()
-            } else {
-                bytes
+        // Near-lossless: quantize LSBs for better compression (8-bit only)
+        let mut nl_bytes = None;
+        let bytes = if config.near_lossless_bits > 0 && bit_depth == BitDepth::Eight {
+            let channels: usize = match color_type {
+                ColorType::Grayscale => 1,
+                ColorType::Rgb => 3,
+                ColorType::GrayscaleAlpha => 2,
+                ColorType::Rgba => 4,
             };
+            nl_bytes = Some(crate::optimize::near_lossless_quantize(
+                bytes,
+                channels,
+                config.near_lossless_bits,
+            ));
+            nl_bytes.as_deref().unwrap()
+        } else {
+            bytes
+        };
 
-            // Auto-optimize color type and bit depth (gated on downcast flags).
-            let dc = &downcast_for_icc(&config.downcast, &write_meta);
-            let optimization = match (color_type, bit_depth) {
-                (ColorType::Rgba, BitDepth::Eight) => {
-                    crate::optimize::optimize_rgba8(bytes, w, h, dc)
-                }
-                (ColorType::Rgb, BitDepth::Eight) => {
-                    crate::optimize::optimize_rgb8(bytes, w, h, dc)
-                }
-                (_, BitDepth::Sixteen) => {
-                    crate::optimize::optimize_16bit(bytes, w, h, color_type.to_png_byte(), dc)
-                }
-                _ => crate::optimize::OptimalEncoding::Original,
-            };
+        // Auto-optimize color type and bit depth (gated on downcast flags).
+        let dc = &downcast_for_icc(&config.downcast, &write_meta);
+        let optimization = match (color_type, bit_depth) {
+            (ColorType::Rgba, BitDepth::Eight) => crate::optimize::optimize_rgba8(bytes, w, h, dc),
+            (ColorType::Rgb, BitDepth::Eight) => crate::optimize::optimize_rgb8(bytes, w, h, dc),
+            (_, BitDepth::Sixteen) => {
+                crate::optimize::optimize_16bit(bytes, w, h, color_type.to_png_byte(), dc)
+            }
+            _ => crate::optimize::OptimalEncoding::Original,
+        };
+        if stage_pulse.may_report() || stage_pulse.may_stop() {
             stage_pulse.step(1).map_err(|e| at!(PngError::from(e)))?;
-            Ok(EncodePrep {
-                gamut_bytes,
-                nl_bytes,
-                optimization,
-            })
-        },
+        }
+        Ok(EncodePrep {
+            gamut_bytes,
+            nl_bytes,
+            optimization,
+        })
+    };
+
+    let run_compress = |stage_pulse: &dyn how_far::Pulse,
+                        write_meta: &PngWriteMetadata<'_>,
+                        prep: EncodePrep|
+     -> crate::error::Result<Vec<u8>> {
+        let EncodePrep {
+            gamut_bytes,
+            nl_bytes,
+            optimization,
+        } = prep;
+        let effective_bytes = nl_bytes
+            .as_deref()
+            .or(gamut_bytes.as_deref())
+            .unwrap_or(bytes);
+        let cancel: &dyn Stop = stage_pulse;
+        let encoded = match optimization {
+            crate::optimize::OptimalEncoding::Indexed {
+                palette_rgb,
+                palette_alpha,
+                indices,
+            } => {
+                let opts = config.compress_options(cancel, deadline, None);
+                crate::encoder::write_indexed_png(
+                    &indices,
+                    width,
+                    height,
+                    &palette_rgb,
+                    palette_alpha.as_deref(),
+                    write_meta,
+                    effort,
+                    opts,
+                )?
+            }
+            crate::optimize::OptimalEncoding::Truecolor {
+                bytes: opt_bytes,
+                color_type: opt_ct,
+                bit_depth: opt_bd,
+                trns,
+            } => {
+                let opts = config.compress_options(cancel, deadline, None);
+                crate::encoder::write_truecolor_png(
+                    &opt_bytes,
+                    width,
+                    height,
+                    opt_ct,
+                    opt_bd,
+                    trns.as_deref(),
+                    write_meta,
+                    effort,
+                    opts,
+                )?
+            }
+            crate::optimize::OptimalEncoding::Original => {
+                let opts = config.compress_options(cancel, deadline, None);
+                crate::encoder::write_truecolor_png(
+                    effective_bytes,
+                    width,
+                    height,
+                    color_type.to_png_byte(),
+                    bit_depth.to_png_byte(),
+                    None,
+                    write_meta,
+                    effort,
+                    opts,
+                )?
+            }
+        };
+        if stage_pulse.may_report() || stage_pulse.may_stop() {
+            stage_pulse
+                .step(u64::from(height).max(1))
+                .map_err(|e| at!(PngError::from(e)))?;
+        }
+        Ok(encoded)
+    };
+
+    if !pulse.may_report() {
+        let prep = run_prepare(pulse)?;
+        return run_compress(pulse, &write_meta, prep);
+    }
+
+    let (mut stages, [prepare_key, compress_key]) = Stages::define(
+        pulse,
+        [
+            PhaseSpec::new("prepare", 1, Total::Exact(1)),
+            PhaseSpec::new("compress", 3, Total::Exact(u64::from(height).max(1))),
+        ],
     );
-    let EncodePrep {
-        gamut_bytes,
-        nl_bytes,
-        optimization,
-    } = match prep {
+
+    let prepare_stage = stages.begin(prepare_key);
+    let prep = prepare_stage.complete_with_classified(crate::error::is_stop_err, |stage_pulse| {
+        run_prepare(stage_pulse)
+    });
+    let prep = match prep {
         Ok(v) => v,
         Err(e) => {
             return stages.complete_classified(Err(e), crate::error::is_stop_err);
         }
     };
-    let effective_bytes = nl_bytes
-        .as_deref()
-        .or(gamut_bytes.as_deref())
-        .unwrap_or(bytes);
 
     let compress_stage = stages.begin(compress_key);
-    let out = compress_stage.complete_with_classified(
-        crate::error::is_stop_err,
-        |stage_pulse| -> crate::error::Result<Vec<u8>> {
-            let cancel: &dyn Stop = stage_pulse;
-            let encoded = match optimization {
-                crate::optimize::OptimalEncoding::Indexed {
-                    palette_rgb,
-                    palette_alpha,
-                    indices,
-                } => {
-                    let opts = config.compress_options(cancel, deadline, None);
-                    crate::encoder::write_indexed_png(
-                        &indices,
-                        width,
-                        height,
-                        &palette_rgb,
-                        palette_alpha.as_deref(),
-                        &write_meta,
-                        effort,
-                        opts,
-                    )?
-                }
-                crate::optimize::OptimalEncoding::Truecolor {
-                    bytes: opt_bytes,
-                    color_type: opt_ct,
-                    bit_depth: opt_bd,
-                    trns,
-                } => {
-                    let opts = config.compress_options(cancel, deadline, None);
-                    crate::encoder::write_truecolor_png(
-                        &opt_bytes,
-                        width,
-                        height,
-                        opt_ct,
-                        opt_bd,
-                        trns.as_deref(),
-                        &write_meta,
-                        effort,
-                        opts,
-                    )?
-                }
-                crate::optimize::OptimalEncoding::Original => {
-                    let opts = config.compress_options(cancel, deadline, None);
-                    crate::encoder::write_truecolor_png(
-                        effective_bytes,
-                        width,
-                        height,
-                        color_type.to_png_byte(),
-                        bit_depth.to_png_byte(),
-                        None,
-                        &write_meta,
-                        effort,
-                        opts,
-                    )?
-                }
-            };
-            stage_pulse
-                .step(u64::from(height).max(1))
-                .map_err(|e| at!(PngError::from(e)))?;
-            Ok(encoded)
-        },
-    );
+    let out = compress_stage.complete_with_classified(crate::error::is_stop_err, |stage_pulse| {
+        run_compress(stage_pulse, &write_meta, prep)
+    });
     stages.complete_classified(out, crate::error::is_stop_err)
 }
 

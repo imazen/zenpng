@@ -337,18 +337,27 @@ pub(crate) fn unfilter_tail_and_expand(
     }
     let mut prev = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
     let mut cur = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (height as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
     for y in 0..height {
         let f_off = tail_start + y * stride;
         let fb = out[f_off];
-        row::unfilter_row_from(fb, &out[f_off + 1..f_off + stride], &mut cur, &prev, bpp)?;
+        if y == 0 {
+            row::unfilter_first_row_from(fb, &out[f_off + 1..f_off + stride], &mut cur, bpp)?;
+        } else {
+            row::unfilter_row_from(fb, &out[f_off + 1..f_off + stride], &mut cur, &prev, bpp)?;
+        }
         let dst_off = y * out_row_bytes;
         expander.expand(&cur, &mut out[dst_off..dst_off + out_row_bytes]);
         core::mem::swap(&mut cur, &mut prev);
-        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        if observe {
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        }
     }
-    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    if observe {
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    }
     Ok(())
 }
 
@@ -370,7 +379,7 @@ pub(crate) fn decode_png_with_pulse(
     limits: &crate::decode::PngDecodeConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngDecodeOutput> {
-    use how_far::{Complete, Paced, PhaseSpec, Stages, Total};
+    use how_far::{Paced, PhaseSpec, Total};
 
     pulse.check().map_err(|e| at!(PngError::from(e)))?;
     // Check for interlacing first
@@ -405,10 +414,6 @@ pub(crate) fn decode_png_with_pulse(
         let bpp = parsed.bpp;
         let first_idat_pos = parsed.first_idat_pos;
 
-        let (mut stages, [decode_key]) =
-            Stages::define(pulse, [PhaseSpec::new("decode", 1, Total::Exact(h as u64))]);
-        let stage = stages.begin(decode_key);
-
         enum PassthroughDone<'a> {
             Direct {
                 all_pixels: Vec<u8>,
@@ -420,8 +425,9 @@ pub(crate) fn decode_png_with_pulse(
             },
         }
 
-        let decode_res = stage.complete_with_classified(
-            crate::error::is_stop_err,
+        let done = crate::error::run_single_stage(
+            pulse,
+            PhaseSpec::new("decode", 1, Total::Exact(h as u64)),
             |stage_pulse| -> crate::error::Result<PassthroughDone<'_>> {
                 // Try stored-block fast path before allocating a StreamDecompressor.
                 if let Some(all_pixels) = try_decode_stored(
@@ -483,20 +489,18 @@ pub(crate) fn decode_png_with_pulse(
                 #[cfg(not(target_arch = "wasm32"))]
                 if pipelined {
                     let bpp = reader.bpp();
-                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
                     reader = pipeline::run(reader, h, stage_pulse, |y, f| {
-                        pipeline::unfilter_into(&mut all_pixels, y, raw_row_bytes, f, &zeros, bpp)
+                        pipeline::unfilter_into(&mut all_pixels, y, raw_row_bytes, f, bpp)
                     })?;
                     return Ok(PassthroughDone::Streamed { all_pixels, reader });
                 }
 
+                let observe = stage_pulse.may_report() || stage_pulse.may_stop();
                 let mut paced = Paced::new(stage_pulse, row_pace);
-                // Row 0: prev is zeros (already zeroed by alloc_zeroed)
+                // Row 0: implicit all-zero predecessor (zero scratch allocation).
                 if h > 0 {
-                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
-                    match reader.next_raw_row_direct_with_pulse(
+                    match reader.next_first_raw_row_direct_with_pulse(
                         &mut all_pixels[..raw_row_bytes],
-                        &zeros,
                         stage_pulse,
                     ) {
                         Some(Ok(())) => {}
@@ -507,7 +511,9 @@ pub(crate) fn decode_png_with_pulse(
                             )));
                         }
                     }
-                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
                 }
 
                 // Rows 1..h: prev is the previous row in the output buffer
@@ -524,14 +530,17 @@ pub(crate) fn decode_png_with_pulse(
                             ))));
                         }
                     }
-                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
                 }
-                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+                if observe {
+                    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+                }
                 reader.finish_stream_with_pulse(stage_pulse)?;
                 Ok(PassthroughDone::Streamed { all_pixels, reader })
             },
-        );
-        let done = stages.complete_classified(decode_res, crate::error::is_stop_err)?;
+        )?;
 
         return match done {
             PassthroughDone::Direct {
@@ -604,10 +613,6 @@ pub(crate) fn decode_png_with_pulse(
     // Full-image buffer sized from the (untrusted) IHDR → default fallible.
     let mut buf = OutBuf::alloc(alloc_pref, out_total, ihdr.bit_depth == 16)?;
 
-    let (mut stages, [decode_key]) =
-        Stages::define(pulse, [PhaseSpec::new("decode", 1, Total::Exact(h as u64))]);
-    let stage = stages.begin(decode_key);
-
     enum GeneralDone<'a> {
         Direct {
             parsed: row::ParsedHeader,
@@ -616,8 +621,9 @@ pub(crate) fn decode_png_with_pulse(
         Streamed(RowDecoder<'a>),
     }
 
-    let decode_res = stage.complete_with_classified(
-        crate::error::is_stop_err,
+    let done = crate::error::run_single_stage(
+        pulse,
+        PhaseSpec::new("decode", 1, Total::Exact(h as u64)),
         |stage_pulse| -> crate::error::Result<GeneralDone<'_>> {
             // Parallel decode of an `iDOT` segment table, when present and worth it.
             let sink = if expander.is_copy() {
@@ -696,15 +702,18 @@ pub(crate) fn decode_png_with_pulse(
                 let bpp = reader.bpp();
                 let out = buf.bytes_mut();
                 if expander.is_copy() {
-                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
                     reader = pipeline::run(reader, h, stage_pulse, |y, f| {
-                        pipeline::unfilter_into(out, y, out_row_bytes, f, &zeros, bpp)
+                        pipeline::unfilter_into(out, y, out_row_bytes, f, bpp)
                     })?;
                 } else {
                     let mut prev = alloc::vec![0u8; raw_row_bytes];
                     let mut cur = alloc::vec![0u8; raw_row_bytes];
                     reader = pipeline::run(reader, h, stage_pulse, |y, f| {
-                        row::unfilter_row_from(f[0], &f[1..], &mut cur, &prev, bpp)?;
+                        if y == 0 {
+                            row::unfilter_first_row_from(f[0], &f[1..], &mut cur, bpp)?;
+                        } else {
+                            row::unfilter_row_from(f[0], &f[1..], &mut cur, &prev, bpp)?;
+                        }
                         expander.expand(&cur, &mut out[y * out_row_bytes..(y + 1) * out_row_bytes]);
                         core::mem::swap(&mut cur, &mut prev);
                         Ok(())
@@ -719,18 +728,26 @@ pub(crate) fn decode_png_with_pulse(
                     "image data ends at row {y}"
                 )))
             };
+            let observe = stage_pulse.may_report() || stage_pulse.may_stop();
             let mut paced = Paced::new(stage_pulse, row_pace);
             if expander.is_copy() {
                 // Output rows are the raw rows: unfilter in place, using the
                 // previous output row as the filter's predecessor.
-                let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
-                for y in 0..h {
+                if h > 0 {
+                    match reader.next_first_raw_row_direct_with_pulse(
+                        &mut out[..out_row_bytes],
+                        stage_pulse,
+                    ) {
+                        Some(r) => r?,
+                        None => return Err(end(0)),
+                    }
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
+                }
+                for y in 1..h {
                     let (done, rest) = out.split_at_mut(y * out_row_bytes);
-                    let prev = if y == 0 {
-                        &zeros[..]
-                    } else {
-                        &done[(y - 1) * out_row_bytes..]
-                    };
+                    let prev = &done[(y - 1) * out_row_bytes..];
                     match reader.next_raw_row_direct_with_pulse(
                         &mut rest[..out_row_bytes],
                         prev,
@@ -739,7 +756,9 @@ pub(crate) fn decode_png_with_pulse(
                         Some(r) => r?,
                         None => return Err(end(y)),
                     }
-                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
                 }
             } else {
                 for (y, row) in out.chunks_exact_mut(out_row_bytes).enumerate() {
@@ -747,15 +766,18 @@ pub(crate) fn decode_png_with_pulse(
                         Some(r) => expander.expand(r?, row),
                         None => return Err(end(y)),
                     }
-                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
                 }
             }
-            paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            if observe {
+                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            }
             reader.finish_stream_with_pulse(stage_pulse)?;
             Ok(GeneralDone::Streamed(reader))
         },
-    );
-    let done = stages.complete_classified(decode_res, crate::error::is_stop_err)?;
+    )?;
 
     match done {
         GeneralDone::Direct {
@@ -917,10 +939,7 @@ pub(crate) fn try_decode_stored_into(
     };
 
     let mut cursor = SpanCursor::new(&spans);
-    let zeros = match crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes) {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (height as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
 
@@ -931,7 +950,7 @@ pub(crate) fn try_decode_stored_into(
 
         if fb != 0 {
             if y == 0 {
-                if let Err(e) = row::unfilter_row(fb, &mut dst[..raw_row_bytes], &zeros, bpp) {
+                if let Err(e) = row::unfilter_first_row(fb, &mut dst[..raw_row_bytes], bpp) {
                     return Some(Err(e));
                 }
             } else {
@@ -943,11 +962,11 @@ pub(crate) fn try_decode_stored_into(
                 }
             }
         }
-        if let Err(e) = paced.step(1) {
+        if observe && let Err(e) = paced.step(1) {
             return Some(Err(at!(PngError::from(e))));
         }
     }
-    if let Err(e) = paced.finish() {
+    if observe && let Err(e) = paced.finish() {
         return Some(Err(at!(PngError::from(e))));
     }
 
@@ -998,10 +1017,7 @@ fn try_decode_stored(
     };
 
     let mut cursor = SpanCursor::new(&spans);
-    let zeros = match crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes) {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (height as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
 
@@ -1019,8 +1035,7 @@ fn try_decode_stored(
         // Unfilter if needed
         if fb != 0 {
             if y == 0 {
-                if let Err(e) = row::unfilter_row(fb, &mut all_pixels[..raw_row_bytes], &zeros, bpp)
-                {
+                if let Err(e) = row::unfilter_first_row(fb, &mut all_pixels[..raw_row_bytes], bpp) {
                     return Some(Err(e));
                 }
             } else {
@@ -1031,11 +1046,11 @@ fn try_decode_stored(
                 }
             }
         }
-        if let Err(e) = paced.step(1) {
+        if observe && let Err(e) = paced.step(1) {
             return Some(Err(at!(PngError::from(e))));
         }
     }
-    if let Err(e) = paced.finish() {
+    if observe && let Err(e) = paced.finish() {
         return Some(Err(at!(PngError::from(e))));
     }
 

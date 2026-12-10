@@ -191,3 +191,7 @@ required-features = ["_dev"]
 name = "stream_and_apng"
 harness = false
 
+[[bench]]
+name = "hotpaths"
+harness = false
+

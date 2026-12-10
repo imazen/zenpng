@@ -202,6 +202,23 @@ pub(crate) fn is_stop_err(err: &At<PngError>) -> bool {
     enough::AsStopReason::as_stop_reason(err.error()).is_some()
 }
 
+/// Execute a single named progress stage without allocating `Stages` tracking
+/// state when `pulse` does not report progress (`!pulse.may_report()`).
+#[inline]
+pub(crate) fn run_single_stage<T>(
+    pulse: &dyn how_far::Pulse,
+    spec: how_far::PhaseSpec<'_>,
+    body: impl FnOnce(&dyn how_far::Pulse) -> Result<T>,
+) -> Result<T> {
+    if !pulse.may_report() {
+        return body(pulse);
+    }
+    let (mut stages, [key]) = how_far::Stages::define(pulse, [spec]);
+    let stage = stages.begin(key);
+    let res = how_far::Complete::complete_with_classified(stage, is_stop_err, |s| body(s));
+    how_far::Complete::complete_classified(stages, res, is_stop_err)
+}
+
 impl From<zencodec::UnsupportedOperation> for PngError {
     fn from(op: zencodec::UnsupportedOperation) -> Self {
         PngError::Unsupported(op)

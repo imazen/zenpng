@@ -17,7 +17,7 @@ use crate::error::PngError;
 use whereat::at;
 
 use super::postprocess::{OutputFormat, RowExpander, build_pixel_data};
-use super::row::{ChunkSource, unfilter_row};
+use super::row::{ChunkSource, unfilter_first_row_from, unfilter_row_from};
 
 // ── Raw frame output ────────────────────────────────────────────────
 
@@ -283,84 +283,12 @@ impl<'a> ApngDecoder<'a> {
         fctl: &FrameControl,
         pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
-        // For frame 0, the IDAT data covers the full canvas (IHDR dimensions).
-        // The fcTL for frame 0 must have the same dimensions as IHDR.
-        let frame_ihdr = Ihdr {
-            width: fctl.width,
-            height: fctl.height,
-            bit_depth: self.ihdr.bit_depth,
-            color_type: self.ihdr.color_type,
-            interlace: 0,
-        };
-
-        let stride = frame_ihdr.stride()?;
-        let raw_row_bytes = frame_ihdr.raw_row_bytes()?;
-        let bpp = frame_ihdr.filter_bpp();
-
-        let capacity = crate::alloc_util::decode_buffer_capacity(stride, frame_ihdr.height)?;
         let source = ChunkSource::idat(
             Cow::Borrowed(self.file_data),
             self.first_idat_pos,
             self.config.skip_critical_chunk_crc,
         )?;
-        let mut decompressor = zenflate::StreamDecompressor::zlib(source, capacity)
-            .with_skip_checksum(self.config.skip_decompression_checksum);
-
-        let fmt = OutputFormat::from_ihdr(&frame_ihdr, &self.ancillary)?;
-        let w = fctl.width as usize;
-        let h = fctl.height as usize;
-        let pixel_bytes = fmt.channels * fmt.bytes_per_channel;
-
-        // Frame buffer is sized from the (untrusted) fcTL → default fallible;
-        // the two one-row scratches are bounded by the row width → default
-        // infallible. See `crate::alloc_util`. The output row can be far wider
-        // than the raw row (1-bit indexed → RGBA8 is 32×): checked on 32-bit.
-        let too_large = || {
-            at!(PngError::OutOfMemory(
-                "APNG frame too large for this platform".into()
-            ))
-        };
-        let out_row_bytes = w.checked_mul(pixel_bytes).ok_or_else(too_large)?;
-        let out_total = out_row_bytes.checked_mul(h).ok_or_else(too_large)?;
-        let mut all_pixels =
-            crate::alloc_util::vec_with_capacity(self.config.alloc_pref, true, out_total)?;
-        let mut prev_row =
-            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
-        let mut current_row =
-            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
-        let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
-        let mut row_buf = vec![0u8; expander.out_row_bytes()];
-
-        let row_pace = (h as u64 / 32).clamp(1, 16);
-        let mut paced = how_far::Paced::new(pulse, row_pace);
-        for y in 0..h {
-            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
-
-            let peeked = decompressor.peek();
-            let filter_byte = peeked[0];
-            current_row[..raw_row_bytes].copy_from_slice(&peeked[1..stride]);
-            decompressor.advance(stride);
-
-            unfilter_row(
-                filter_byte,
-                &mut current_row[..raw_row_bytes],
-                &prev_row,
-                bpp,
-            )?;
-            expander.expand(&current_row[..raw_row_bytes], &mut row_buf);
-            all_pixels.extend_from_slice(&row_buf);
-
-            core::mem::swap(&mut current_row, &mut prev_row);
-            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
-        }
-        paced.finish().map_err(|e| at!(PngError::from(e)))?;
-        super::row::drain_stream(
-            &mut decompressor,
-            !self.config.skip_decompression_checksum,
-            pulse,
-        )?;
-
-        build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
+        self.decode_frame_from_source(fctl, source, pulse)
     }
 
     /// Validate frame framing before sending chunk payloads to the inflater.
@@ -425,6 +353,27 @@ impl<'a> ApngDecoder<'a> {
         frame_end: usize,
         pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
+        let source = ChunkSource::fdat(
+            self.file_data,
+            first_fdat,
+            frame_end,
+            self.config.skip_critical_chunk_crc,
+        )
+        .map_err(|e| at!(e))?;
+        self.decode_frame_from_source(fctl, source, pulse)
+    }
+
+    /// Shared frame decode for both IDAT (frame 0) and fdAT subframes.
+    ///
+    /// When `expander.is_copy()` holds (RGBA8/RGB8/Gray8/GrayAlpha8 without tRNS),
+    /// unfilters directly from the inflate window into `all_pixels` with zero
+    /// per-row scratch allocations and zero intermediate copies.
+    fn decode_frame_from_source(
+        &self,
+        fctl: &FrameControl,
+        source: ChunkSource<'_>,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::error::Result<PixelBuf> {
         let frame_ihdr = Ihdr {
             width: fctl.width,
             height: fctl.height,
@@ -437,13 +386,6 @@ impl<'a> ApngDecoder<'a> {
         let raw_row_bytes = frame_ihdr.raw_row_bytes()?;
         let bpp = frame_ihdr.filter_bpp();
 
-        let source = ChunkSource::fdat(
-            self.file_data,
-            first_fdat,
-            frame_end,
-            self.config.skip_critical_chunk_crc,
-        )
-        .map_err(|e| at!(e))?;
         let capacity = crate::alloc_util::decode_buffer_capacity(stride, frame_ihdr.height)?;
         let mut decompressor = zenflate::StreamDecompressor::zlib(source, capacity)
             .with_skip_checksum(self.config.skip_decompression_checksum);
@@ -453,8 +395,10 @@ impl<'a> ApngDecoder<'a> {
         let h = fctl.height as usize;
         let pixel_bytes = fmt.channels * fmt.bytes_per_channel;
 
-        // Same allocation policy as `decode_idat_frame`: fallible frame buffer,
-        // infallible one-row scratch, checked output-row math.
+        // Frame buffer is sized from the (untrusted) fcTL → default fallible;
+        // any one-row scratch is bounded by the row width → default infallible.
+        // The output row can be far wider than the raw row (1-bit indexed →
+        // RGBA8 is 32×): checked on 32-bit.
         let too_large = || {
             at!(PngError::OutOfMemory(
                 "APNG frame too large for this platform".into()
@@ -463,37 +407,99 @@ impl<'a> ApngDecoder<'a> {
         let out_row_bytes = w.checked_mul(pixel_bytes).ok_or_else(too_large)?;
         let out_total = out_row_bytes.checked_mul(h).ok_or_else(too_large)?;
         let mut all_pixels =
-            crate::alloc_util::vec_with_capacity(self.config.alloc_pref, true, out_total)?;
-        let mut prev_row =
-            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
-        let mut current_row =
-            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
+            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, true, out_total)?;
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
-        let mut row_buf = vec![0u8; expander.out_row_bytes()];
 
+        let observe = pulse.may_report() || pulse.may_stop();
         let row_pace = (h as u64 / 32).clamp(1, 16);
         let mut paced = how_far::Paced::new(pulse, row_pace);
-        for y in 0..h {
-            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
 
-            let peeked = decompressor.peek();
-            let filter_byte = peeked[0];
-            current_row[..raw_row_bytes].copy_from_slice(&peeked[1..stride]);
-            decompressor.advance(stride);
-
-            unfilter_row(
-                filter_byte,
-                &mut current_row[..raw_row_bytes],
-                &prev_row,
-                bpp,
-            )?;
-            expander.expand(&current_row[..raw_row_bytes], &mut row_buf);
-            all_pixels.extend_from_slice(&row_buf);
-
-            core::mem::swap(&mut current_row, &mut prev_row);
-            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        if expander.is_copy() {
+            debug_assert_eq!(out_row_bytes, raw_row_bytes);
+            if h > 0 {
+                super::row::fill_row(&mut decompressor, stride, 0, pulse)?;
+                let peeked = decompressor.peek();
+                let res = unfilter_first_row_from(
+                    peeked[0],
+                    &peeked[1..stride],
+                    &mut all_pixels[..raw_row_bytes],
+                    bpp,
+                );
+                decompressor.advance(stride);
+                res?;
+                if observe {
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            }
+            for y in 1..h {
+                super::row::fill_row(&mut decompressor, stride, y, pulse)?;
+                let peeked = decompressor.peek();
+                let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
+                let prev = &prev_part[(y - 1) * raw_row_bytes..];
+                let res = unfilter_row_from(
+                    peeked[0],
+                    &peeked[1..stride],
+                    &mut cur_part[..raw_row_bytes],
+                    prev,
+                    bpp,
+                );
+                decompressor.advance(stride);
+                res?;
+                if observe {
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            }
+        } else {
+            let mut prev_row =
+                crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
+            let mut current_row =
+                crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
+            if h > 0 {
+                super::row::fill_row(&mut decompressor, stride, 0, pulse)?;
+                let peeked = decompressor.peek();
+                let res = unfilter_first_row_from(
+                    peeked[0],
+                    &peeked[1..stride],
+                    &mut current_row[..raw_row_bytes],
+                    bpp,
+                );
+                decompressor.advance(stride);
+                res?;
+                expander.expand(
+                    &current_row[..raw_row_bytes],
+                    &mut all_pixels[..out_row_bytes],
+                );
+                core::mem::swap(&mut current_row, &mut prev_row);
+                if observe {
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            }
+            for y in 1..h {
+                super::row::fill_row(&mut decompressor, stride, y, pulse)?;
+                let peeked = decompressor.peek();
+                let res = unfilter_row_from(
+                    peeked[0],
+                    &peeked[1..stride],
+                    &mut current_row[..raw_row_bytes],
+                    &prev_row,
+                    bpp,
+                );
+                decompressor.advance(stride);
+                res?;
+                let row_off = y * out_row_bytes;
+                expander.expand(
+                    &current_row[..raw_row_bytes],
+                    &mut all_pixels[row_off..row_off + out_row_bytes],
+                );
+                core::mem::swap(&mut current_row, &mut prev_row);
+                if observe {
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            }
         }
-        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+        if observe {
+            paced.finish().map_err(|e| at!(PngError::from(e)))?;
+        }
         super::row::drain_stream(
             &mut decompressor,
             !self.config.skip_decompression_checksum,
@@ -626,7 +632,7 @@ pub(crate) fn decode_apng_composed_with_pulse(
     config: &PngDecodeConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<ComposedApng> {
-    use how_far::{Complete, PhaseSpec, Stages, Total};
+    use how_far::{PhaseSpec, Total};
     pulse.check().map_err(|e| at!(PngError::from(e)))?;
     let mut decoder = ApngDecoder::new(data, config)?;
     let mut compositor = ApngCompositor::new(decoder.ihdr(), config)?;
@@ -643,13 +649,9 @@ pub(crate) fn decode_apng_composed_with_pulse(
     let per_frame_bytes = compositor.canvas().tight_byte_len() as u64;
     let mut total_frame_bytes: u64 = 0;
 
-    let (mut stages, [frames_key]) = Stages::define(
+    crate::error::run_single_stage(
         pulse,
-        [PhaseSpec::new("apng_decode", 1, Total::Unknown).units("rows")],
-    );
-    let stage = stages.begin(frames_key);
-    let stage_res = stage.complete_with_classified(
-        crate::error::is_stop_err,
+        PhaseSpec::new("apng_decode", 1, Total::Unknown).units("rows"),
         |stage_pulse| -> crate::error::Result<()> {
             while let Some(frame) = decoder.next_frame_with_pulse(stage_pulse)? {
                 compositor.render(&frame, stage_pulse)?;
@@ -680,8 +682,7 @@ pub(crate) fn decode_apng_composed_with_pulse(
             }
             Ok(())
         },
-    );
-    stages.complete_classified(stage_res, crate::error::is_stop_err)?;
+    )?;
 
     let ihdr = *decoder.ihdr();
     let ancillary = decoder.ancillary().clone();

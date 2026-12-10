@@ -189,42 +189,184 @@ fn filter_image_heuristic(
     strategy: Strategy,
     out: &mut Vec<u8>,
 ) {
-    let mut prev_row = vec![0u8; row_bytes];
+    if let Strategy::Single(f) = strategy {
+        filter_image_single(packed_rows, row_bytes, height, bpp, f, out);
+        return;
+    }
+
+    let Strategy::Adaptive(heuristic) = strategy else {
+        unreachable!()
+    };
+
+    if height == 0 {
+        return;
+    }
+
+    let zero_row = vec![0u8; row_bytes];
     let mut candidates: Vec<Vec<u8>> = (0..5).map(|_| vec![0u8; row_bytes]).collect();
 
     // Pre-allocate scratch buffers for heuristics that need them.
     // Previously these were allocated per-row inside pick_best_filter,
     // causing massive allocation churn (e.g. BigEnt: 256KB × height).
-    let mut scratch = match strategy {
-        Strategy::Adaptive(h) => Some(HeuristicScratch::new(h)),
-        _ => None,
-    };
+    let mut scratch = HeuristicScratch::new(heuristic);
+    out.reserve(height * (1 + row_bytes));
 
     for y in 0..height {
         let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y == 0 {
+            &zero_row[..]
+        } else {
+            &packed_rows[(y - 1) * row_bytes..y * row_bytes]
+        };
 
-        match strategy {
-            Strategy::Single(f) => {
-                out.push(f);
-                apply_filter(f, row, &prev_row, bpp, &mut candidates[0]);
-                out.extend_from_slice(&candidates[0]);
-            }
-            Strategy::Adaptive(heuristic) => {
-                for f in 0..5u8 {
-                    apply_filter(f, row, &prev_row, bpp, &mut candidates[f as usize]);
-                }
-                let best_f = pick_best_filter(&candidates, heuristic, scratch.as_mut().unwrap());
-                out.push(best_f);
-                out.extend_from_slice(&candidates[best_f as usize]);
-            }
-            Strategy::BruteForce { .. }
-            | Strategy::BruteForceBlock { .. }
-            | Strategy::BruteForceFork { .. }
-            | Strategy::AdaptiveFork { .. }
-            | Strategy::BruteForceBeam { .. } => unreachable!(),
+        for f in 0..5u8 {
+            apply_filter(f, row, prev, bpp, &mut candidates[f as usize]);
         }
+        let best_f = pick_best_filter(&candidates, heuristic, &mut scratch);
+        out.push(best_f);
+        out.extend_from_slice(&candidates[best_f as usize]);
+    }
+}
 
-        prev_row.copy_from_slice(row);
+/// Zero-allocation direct-to-`out` single-filter pass for `Strategy::Single(f)`.
+///
+/// Writes directly into `out` without allocating `prev_row` or candidate scratch
+/// buffers, borrowing `packed_rows[(y - 1) * row_bytes..]` for `y > 0` and
+/// using the exact row-0 identities (`Up == None`, `Paeth == Sub` when `prev == 0`)
+/// while preserving the exact filter byte `filter` on row 0.
+fn filter_image_single(
+    packed_rows: &[u8],
+    row_bytes: usize,
+    height: usize,
+    bpp: usize,
+    filter: u8,
+    out: &mut Vec<u8>,
+) {
+    if height == 0 {
+        return;
+    }
+    let base = out.len();
+    out.resize(base + height * (1 + row_bytes), 0);
+    filter_image_single_autovec(
+        packed_rows,
+        row_bytes,
+        height,
+        bpp,
+        filter,
+        &mut out[base..],
+    );
+}
+
+#[autoversion]
+#[cfg_attr(target_arch = "x86", allow(unused_imports))]
+fn filter_image_single_autovec(
+    packed_rows: &[u8],
+    row_bytes: usize,
+    height: usize,
+    bpp: usize,
+    filter: u8,
+    out: &mut [u8],
+) {
+    let stride = 1 + row_bytes;
+    let b = bpp.min(row_bytes);
+
+    // Row 0: implicit all-zero predecessor, preserving the requested filter byte `filter`.
+    {
+        let row0 = &packed_rows[..row_bytes];
+        let dst = &mut out[..stride];
+        dst[0] = filter;
+        let out_row = &mut dst[1..];
+        match filter {
+            0 | 2 => out_row.copy_from_slice(row0),
+            1 | 4 => {
+                out_row[..b].copy_from_slice(&row0[..b]);
+                for i in b..row_bytes {
+                    out_row[i] = row0[i].wrapping_sub(row0[i - bpp]);
+                }
+            }
+            3 => {
+                out_row[..b].copy_from_slice(&row0[..b]);
+                for i in b..row_bytes {
+                    out_row[i] = row0[i].wrapping_sub(row0[i - bpp] >> 1);
+                }
+            }
+            _ => out_row.copy_from_slice(row0),
+        }
+    }
+
+    match filter {
+        0 => {
+            for y in 1..height {
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = 0;
+                dst[1..].copy_from_slice(row);
+            }
+        }
+        1 => {
+            for y in 1..height {
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = 1;
+                let out_row = &mut dst[1..];
+                out_row[..b].copy_from_slice(&row[..b]);
+                for i in b..row_bytes {
+                    out_row[i] = row[i].wrapping_sub(row[i - bpp]);
+                }
+            }
+        }
+        2 => {
+            for y in 1..height {
+                let prev = &packed_rows[(y - 1) * row_bytes..y * row_bytes];
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = 2;
+                let out_row = &mut dst[1..];
+                for i in 0..row_bytes {
+                    out_row[i] = row[i].wrapping_sub(prev[i]);
+                }
+            }
+        }
+        3 => {
+            for y in 1..height {
+                let prev = &packed_rows[(y - 1) * row_bytes..y * row_bytes];
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = 3;
+                let out_row = &mut dst[1..];
+                for i in 0..b {
+                    out_row[i] = row[i].wrapping_sub(prev[i] >> 1);
+                }
+                for i in b..row_bytes {
+                    let avg = ((row[i - bpp] as u16 + prev[i] as u16) >> 1) as u8;
+                    out_row[i] = row[i].wrapping_sub(avg);
+                }
+            }
+        }
+        4 => {
+            for y in 1..height {
+                let prev = &packed_rows[(y - 1) * row_bytes..y * row_bytes];
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = 4;
+                let out_row = &mut dst[1..];
+                for i in 0..b {
+                    out_row[i] = row[i].wrapping_sub(prev[i]);
+                }
+                for i in b..row_bytes {
+                    let pred = paeth_predictor(row[i - bpp], prev[i], prev[i - bpp]);
+                    out_row[i] = row[i].wrapping_sub(pred);
+                }
+            }
+        }
+        _ => {
+            for y in 1..height {
+                let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+                let dst = &mut out[y * stride..(y + 1) * stride];
+                dst[0] = filter;
+                dst[1..].copy_from_slice(row);
+            }
+        }
     }
 }
 
@@ -266,10 +408,15 @@ fn filter_image_brute(
     let mut candidate_data: Vec<Vec<u8>> = (0..5).map(|_| vec![0u8; row_bytes]).collect();
 
     let mut eval_buf = Vec::with_capacity(eval_max_input);
-    let mut prev_row = vec![0u8; row_bytes];
+    let zero_row = vec![0u8; if height > 0 { row_bytes } else { 0 }];
 
     for y in 0..height {
         let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y == 0 {
+            &zero_row[..]
+        } else {
+            &packed_rows[(y - 1) * row_bytes..y * row_bytes]
+        };
 
         // Get trailing context from already-committed filtered output
         let context_start = if out.len() > max_context {
@@ -284,7 +431,7 @@ fn filter_image_brute(
         let mut best_size = usize::MAX;
 
         for f in 0..5u8 {
-            apply_filter(f, row, &prev_row, bpp, &mut candidate_data[f as usize]);
+            apply_filter(f, row, prev, bpp, &mut candidate_data[f as usize]);
 
             eval_buf.clear();
             eval_buf.extend_from_slice(context);
@@ -302,8 +449,6 @@ fn filter_image_brute(
         // Emit winning filter
         out.push(best_f);
         out.extend_from_slice(&candidate_data[best_f as usize]);
-
-        prev_row.copy_from_slice(row);
     }
 }
 
@@ -329,7 +474,7 @@ fn filter_image_brute_fork(
 
     let mut compressor = Compressor::new(CompressionLevel::new(eval_level));
     let mut candidate_data: Vec<Vec<u8>> = (0..5).map(|_| vec![0u8; row_bytes]).collect();
-    let mut prev_row = vec![0u8; row_bytes];
+    let zero_row = vec![0u8; if height > 0 { row_bytes } else { 0 }];
 
     // Output buffer for incremental compression — sized for one row's worth
     let compress_bound = Compressor::deflate_compress_bound(filtered_row_size * height);
@@ -340,6 +485,11 @@ fn filter_image_brute_fork(
 
     for y in 0..height {
         let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y == 0 {
+            &zero_row[..]
+        } else {
+            &packed_rows[(y - 1) * row_bytes..y * row_bytes]
+        };
         let is_final = y == height - 1;
 
         // Try all 5 filters
@@ -362,7 +512,7 @@ fn filter_image_brute_fork(
                 return;
             }
 
-            apply_filter(f, row, &prev_row, bpp, &mut candidate_data[f as usize]);
+            apply_filter(f, row, prev, bpp, &mut candidate_data[f as usize]);
 
             // Restore to pre-row state and try this filter.
             if f < 4 {
@@ -403,8 +553,6 @@ fn filter_image_brute_fork(
             compressor.restore(winner_snap);
             cumulative_output += size;
         }
-
-        prev_row.copy_from_slice(row);
     }
 }
 
@@ -442,7 +590,7 @@ fn filter_image_adaptive_fork(
 
     let mut compressor = Compressor::new(CompressionLevel::new(eval_level));
     let mut candidate_data: Vec<Vec<u8>> = (0..5).map(|_| vec![0u8; row_bytes]).collect();
-    let mut prev_row = vec![0u8; row_bytes];
+    let zero_row = vec![0u8; if height > 0 { row_bytes } else { 0 }];
 
     let compress_bound = Compressor::deflate_compress_bound(filtered_row_size * height);
     let mut compress_buf = vec![0u8; compress_bound];
@@ -459,6 +607,11 @@ fn filter_image_adaptive_fork(
 
     for y in 0..height {
         let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y == 0 {
+            &zero_row[..]
+        } else {
+            &packed_rows[(y - 1) * row_bytes..y * row_bytes]
+        };
         let is_final = y == height - 1;
 
         if cancel.check().is_err() {
@@ -471,7 +624,7 @@ fn filter_image_adaptive_fork(
 
         // Apply all 5 filters (cheap, needed for data regardless)
         for f in 0..5u8 {
-            apply_filter(f, row, &prev_row, bpp, &mut candidate_data[f as usize]);
+            apply_filter(f, row, prev, bpp, &mut candidate_data[f as usize]);
         }
 
         // Snapshot before estimation. Wrapped in Option so the last Phase 2
@@ -556,8 +709,6 @@ fn filter_image_adaptive_fork(
             *score = score.saturating_sub(1);
         }
         filter_score[best_f as usize] = win_score;
-
-        prev_row.copy_from_slice(row);
     }
 }
 
@@ -607,7 +758,7 @@ fn filter_image_brute_beam(
     }];
 
     let mut candidate_data: Vec<Vec<u8>> = (0..5).map(|_| vec![0u8; row_bytes]).collect();
-    let mut prev_row = vec![0u8; row_bytes];
+    let zero_row = vec![0u8; row_bytes];
 
     // (cumulative_size, beam_idx, filter, snapshot)
     let mut candidates: Vec<(usize, usize, u8, CompressorSnapshot)> =
@@ -615,11 +766,16 @@ fn filter_image_brute_beam(
 
     for y in 0..height {
         let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let prev = if y == 0 {
+            &zero_row[..]
+        } else {
+            &packed_rows[(y - 1) * row_bytes..y * row_bytes]
+        };
         let is_final = y == height - 1;
 
         // Compute all 5 filter variants for this row
         for f in 0..5u8 {
-            apply_filter(f, row, &prev_row, bpp, &mut candidate_data[f as usize]);
+            apply_filter(f, row, prev, bpp, &mut candidate_data[f as usize]);
         }
 
         // Evaluate all beam × filter combinations
@@ -688,7 +844,6 @@ fn filter_image_brute_beam(
                 entry.filtered.push(0);
                 entry.filtered.extend_from_slice(&candidate_data[0]);
             }
-            prev_row.copy_from_slice(row);
             continue;
         }
 
@@ -726,7 +881,6 @@ fn filter_image_brute_beam(
         }
 
         beam = new_beam;
-        prev_row.copy_from_slice(row);
     }
 
     // Output best beam entry's filtered data
@@ -750,8 +904,8 @@ pub(crate) fn precompute_all_filters(
 }
 
 /// `precompute_all_filters` writing into a caller-provided buffer. Every byte
-/// of `buf` is overwritten by `apply_filter`, so recycled scratch needs no
-/// scrubbing — `resize` only touches the growth tail.
+/// of `buf` is overwritten, so recycled scratch needs no scrubbing — `resize`
+/// only touches the growth tail.
 pub(crate) fn precompute_all_filters_into(
     buf: &mut Vec<u8>,
     packed_rows: &[u8],
@@ -760,15 +914,78 @@ pub(crate) fn precompute_all_filters_into(
     bpp: usize,
 ) {
     buf.resize(5 * height * row_bytes, 0);
-    let mut prev_row = vec![0u8; row_bytes];
+    if height == 0 || row_bytes == 0 {
+        return;
+    }
+    precompute_all_filters_autovec(buf, packed_rows, row_bytes, height, bpp);
+}
 
-    for y in 0..height {
-        let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
-        for f in 0..5u8 {
-            let offset = (y * 5 + f as usize) * row_bytes;
-            apply_filter(f, row, &prev_row, bpp, &mut buf[offset..offset + row_bytes]);
+#[autoversion]
+#[cfg_attr(target_arch = "x86", allow(unused_imports))]
+fn precompute_all_filters_autovec(
+    buf: &mut [u8],
+    packed_rows: &[u8],
+    row_bytes: usize,
+    height: usize,
+    bpp: usize,
+) {
+    let b = bpp.min(row_bytes);
+
+    // Row 0: implicit all-zero predecessor (`Up == None`, `Paeth == Sub`).
+    {
+        let row0 = &packed_rows[..row_bytes];
+        let (f0, rest) = buf[..5 * row_bytes].split_at_mut(row_bytes);
+        let (f1, rest) = rest.split_at_mut(row_bytes);
+        let (f2, rest) = rest.split_at_mut(row_bytes);
+        let (f3, f4) = rest.split_at_mut(row_bytes);
+
+        f0.copy_from_slice(row0);
+        f2.copy_from_slice(row0);
+        f1[..b].copy_from_slice(&row0[..b]);
+        f3[..b].copy_from_slice(&row0[..b]);
+        f4[..b].copy_from_slice(&row0[..b]);
+
+        for i in b..row_bytes {
+            let x = row0[i];
+            let a = row0[i - bpp];
+            let sub = x.wrapping_sub(a);
+            f1[i] = sub;
+            f3[i] = x.wrapping_sub(a >> 1);
+            f4[i] = sub;
         }
-        prev_row.copy_from_slice(row);
+    }
+
+    // Rows 1..height: single fused pass loads `row[i]`, `row[i - bpp]`,
+    // `prev[i]`, `prev[i - bpp]` once for all four non-trivial filters.
+    for y in 1..height {
+        let prev = &packed_rows[(y - 1) * row_bytes..y * row_bytes];
+        let row = &packed_rows[y * row_bytes..(y + 1) * row_bytes];
+        let base = y * 5 * row_bytes;
+        let (f0, rest) = buf[base..base + 5 * row_bytes].split_at_mut(row_bytes);
+        let (f1, rest) = rest.split_at_mut(row_bytes);
+        let (f2, rest) = rest.split_at_mut(row_bytes);
+        let (f3, f4) = rest.split_at_mut(row_bytes);
+
+        f0.copy_from_slice(row);
+        for i in 0..b {
+            let x = row[i];
+            let up = prev[i];
+            let diff_up = x.wrapping_sub(up);
+            f1[i] = x;
+            f2[i] = diff_up;
+            f3[i] = x.wrapping_sub(up >> 1);
+            f4[i] = diff_up;
+        }
+        for i in b..row_bytes {
+            let x = row[i];
+            let a = row[i - bpp];
+            let up = prev[i];
+            let c = prev[i - bpp];
+            f1[i] = x.wrapping_sub(a);
+            f2[i] = x.wrapping_sub(up);
+            f3[i] = x.wrapping_sub(((a as u16 + up as u16) >> 1) as u8);
+            f4[i] = x.wrapping_sub(paeth_predictor(a, up, c));
+        }
     }
 }
 
@@ -796,6 +1013,7 @@ pub(crate) fn filter_image_from_precomputed(
     scratch: &mut HeuristicScratch,
     out: &mut Vec<u8>,
 ) {
+    out.reserve(height * (1 + row_bytes));
     match strategy {
         Strategy::Single(f) => {
             for y in 0..height {
@@ -1205,20 +1423,19 @@ pub(crate) fn apply_filter(filter: u8, row: &[u8], prev_row: &[u8], bpp: usize, 
     }
 }
 
+#[inline(always)]
 fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
-    let a = a as i16;
-    let b = b as i16;
-    let c = c as i16;
-    let p = a + b - c;
-    let pa = (p - a).unsigned_abs();
-    let pb = (p - b).unsigned_abs();
-    let pc = (p - c).unsigned_abs();
+    let da = a as i16 - c as i16;
+    let db = b as i16 - c as i16;
+    let pa = db.unsigned_abs();
+    let pb = da.unsigned_abs();
+    let pc = (da + db).unsigned_abs();
     if pa <= pb && pa <= pc {
-        a as u8
+        a
     } else if pb <= pc {
-        b as u8
+        b
     } else {
-        c as u8
+        c
     }
 }
 
@@ -2046,6 +2263,114 @@ mod tests {
             let mut out = Vec::new();
             filter_image(&data, row_bytes, 3, 4, strategy, &Unstoppable, &mut out);
             assert_eq!(out.len(), 3 * (1 + row_bytes));
+        }
+    }
+
+    #[test]
+    fn paeth_predictor_matches_spec_exhaustively() {
+        fn spec_paeth(a: u8, b: u8, c: u8) -> u8 {
+            let a = a as i32;
+            let b = b as i32;
+            let c = c as i32;
+            let p = a + b - c;
+            let pa = (p - a).abs();
+            let pb = (p - b).abs();
+            let pc = (p - c).abs();
+            if pa <= pb && pa <= pc {
+                a as u8
+            } else if pb <= pc {
+                b as u8
+            } else {
+                c as u8
+            }
+        }
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                for c in 0..=255u8 {
+                    assert_eq!(
+                        paeth_predictor(a, b, c),
+                        spec_paeth(a, b, c),
+                        "mismatch at ({a}, {b}, {c})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_single_and_precompute_match_apply_filter_reference() {
+        for bpp in [1usize, 2, 3, 4, 6, 8] {
+            for &(w, h) in &[(1, 1), (3, 5), (17, 9), (64, 16)] {
+                let (data, row_bytes) = make_test_image(w, h, bpp);
+
+                // Reference precompute using explicit zeroed prev_row + apply_filter.
+                let mut ref_pre = vec![0u8; 5 * h * row_bytes];
+                let mut prev = vec![0u8; row_bytes];
+                for y in 0..h {
+                    let row = &data[y * row_bytes..(y + 1) * row_bytes];
+                    for f in 0..5u8 {
+                        let off = (y * 5 + f as usize) * row_bytes;
+                        apply_filter(f, row, &prev, bpp, &mut ref_pre[off..off + row_bytes]);
+                    }
+                    prev.copy_from_slice(row);
+                }
+
+                let got_pre = precompute_all_filters(&data, row_bytes, h, bpp);
+                assert_eq!(
+                    got_pre, ref_pre,
+                    "precompute mismatch for bpp={bpp} {w}x{h}"
+                );
+
+                // Verify Strategy::Single(0..=4) matches reference row-by-row output verbatim.
+                for f in 0..5u8 {
+                    let mut ref_single = Vec::with_capacity(h * (1 + row_bytes));
+                    for y in 0..h {
+                        ref_single.push(f);
+                        let off = (y * 5 + f as usize) * row_bytes;
+                        ref_single.extend_from_slice(&ref_pre[off..off + row_bytes]);
+                    }
+                    let mut got_single = Vec::new();
+                    filter_image(
+                        &data,
+                        row_bytes,
+                        h,
+                        bpp,
+                        Strategy::Single(f),
+                        &Unstoppable,
+                        &mut got_single,
+                    );
+                    assert_eq!(
+                        got_single, ref_single,
+                        "Single({f}) mismatch for bpp={bpp} {w}x{h}"
+                    );
+                }
+
+                // Verify Adaptive(MinSum) matches filter_image_from_precomputed verbatim.
+                let mut from_pre = Vec::new();
+                let mut scratch = HeuristicScratch::new_universal();
+                filter_image_from_precomputed(
+                    &ref_pre,
+                    row_bytes,
+                    h,
+                    Strategy::Adaptive(AdaptiveHeuristic::MinSum),
+                    &mut scratch,
+                    &mut from_pre,
+                );
+                let mut direct = Vec::new();
+                filter_image(
+                    &data,
+                    row_bytes,
+                    h,
+                    bpp,
+                    Strategy::Adaptive(AdaptiveHeuristic::MinSum),
+                    &Unstoppable,
+                    &mut direct,
+                );
+                assert_eq!(
+                    direct, from_pre,
+                    "Adaptive(MinSum) mismatch for bpp={bpp} {w}x{h}"
+                );
+            }
         }
     }
 }

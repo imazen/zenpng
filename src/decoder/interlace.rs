@@ -4,7 +4,7 @@ use alloc::borrow::Cow;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use how_far::{Complete, Paced, PhaseSpec, Pulse, Stages, Total};
+use how_far::{Paced, PhaseSpec, Pulse, Total};
 
 use crate::chunk::ancillary::PngAncillary;
 use crate::chunk::ihdr::Ihdr;
@@ -155,18 +155,11 @@ pub(crate) fn decode_interlaced(
         })
         .sum();
     let row_pace = (total_pass_rows / 32).clamp(1, 16);
-    let (mut stages, [interlace_key]) = Stages::define(
+    crate::error::run_single_stage(
         pulse,
-        [PhaseSpec::new(
-            "interlace",
-            1,
-            Total::Exact(total_pass_rows),
-        )],
-    );
-    let stage = stages.begin(interlace_key);
-    let stage_res = stage.complete_with_classified(
-        crate::error::is_stop_err,
+        PhaseSpec::new("interlace", 1, Total::Exact(total_pass_rows)),
         |stage_pulse| -> crate::error::Result<()> {
+            let observe = stage_pulse.may_report() || stage_pulse.may_stop();
             let mut paced = Paced::new(stage_pulse, row_pace);
             // Process each Adam7 pass
             for (pass, &(x_off, y_off, x_step, y_step)) in ADAM7_PASSES.iter().enumerate() {
@@ -202,13 +195,22 @@ pub(crate) fn decode_interlaced(
 
                     let peeked = decompressor.peek();
                     let filter_byte = peeked[0];
-                    let res = unfilter_row_from(
-                        filter_byte,
-                        &peeked[1..pass_stride],
-                        &mut current_row[..raw_row_bytes],
-                        &prev_row,
-                        bpp,
-                    );
+                    let res = if pass_y == 0 {
+                        super::row::unfilter_first_row_from(
+                            filter_byte,
+                            &peeked[1..pass_stride],
+                            &mut current_row[..raw_row_bytes],
+                            bpp,
+                        )
+                    } else {
+                        unfilter_row_from(
+                            filter_byte,
+                            &peeked[1..pass_stride],
+                            &mut current_row[..raw_row_bytes],
+                            &prev_row,
+                            bpp,
+                        )
+                    };
                     decompressor.advance(pass_stride);
                     res?;
 
@@ -228,10 +230,14 @@ pub(crate) fn decode_interlaced(
                     }
 
                     core::mem::swap(&mut current_row, &mut prev_row);
-                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    if observe {
+                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                    }
                 }
             }
-            paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            if observe {
+                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            }
 
             // Verify the zlib footer (strict) or note a mismatch (default).
             super::row::drain_stream(
@@ -241,8 +247,7 @@ pub(crate) fn decode_interlaced(
             )?;
             Ok(())
         },
-    );
-    stages.complete_classified(stage_res, crate::error::is_stop_err)?;
+    )?;
 
     // Collect post-IDAT metadata: scan forward from first_idat_pos, skip IDATs
     {
