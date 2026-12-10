@@ -326,12 +326,12 @@ fn animation_inherits_frame_icc_and_enforces_decode_job_limits() {
     let source = pixels();
     let spec = PixelFormat::new(
         source.format().layout(),
-        ColorSpace::Icc {
-            profile: Arc::from(icc),
-            color_channels: 3,
-            alpha: source.format().color().alpha(),
-            intent: zenpixels::RenderingIntent::default(),
-        },
+        ColorSpace::icc(
+            Arc::from(icc),
+            3,
+            source.format().color().alpha(),
+            zenpixels::RenderingIntent::default(),
+        ),
     )
     .unwrap();
     let source = source.relabel_format(spec).unwrap();

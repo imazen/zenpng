@@ -49,6 +49,8 @@ mod checked_policy;
 
 #[path = "integration/decode_policy.rs"]
 mod decode_policy;
+#[path = "integration/decoder_contract.rs"]
+mod decoder_contract;
 
 #[path = "integration/encode_carrier_policy.rs"]
 mod encode_carrier_policy;
@@ -67,3 +69,6 @@ whereat::define_at_crate_info!(path = "zenpng/tests/");
 
 #[path = "integration/zenpixels_color.rs"]
 mod zenpixels_color;
+
+#[path = "integration/release_020_contracts.rs"]
+mod release_020_contracts;

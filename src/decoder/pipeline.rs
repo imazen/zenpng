@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use std::sync::mpsc;
 
 #[cfg(not(target_arch = "wasm32"))]
-use enough::Stop;
+use how_far::{Paced, Pulse};
 #[cfg(not(target_arch = "wasm32"))]
 use whereat::at;
 
@@ -142,10 +142,10 @@ pub(crate) fn worth_it(_ihdr: &crate::chunk::ihdr::Ihdr, _max_threads: usize) ->
 pub(crate) fn run<'a>(
     reader: RowDecoder<'a>,
     rows: usize,
-    cancel: &dyn Stop,
+    pulse: &dyn Pulse,
     mut consume: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<RowDecoder<'a>> {
-    run_chunks(reader, rows, cancel, |y, stride, chunk| {
+    run_chunks(reader, rows, pulse, |y, stride, chunk| {
         for (r, row) in chunk.chunks_exact(stride).enumerate() {
             consume(y + r, row)?;
         }
@@ -158,7 +158,7 @@ pub(crate) fn run<'a>(
 pub(crate) fn run_chunks<'a>(
     mut reader: RowDecoder<'a>,
     rows: usize,
-    cancel: &dyn Stop,
+    pulse: &dyn Pulse,
     mut consume: impl FnMut(usize, usize, &[u8]) -> Result<()>,
 ) -> Result<RowDecoder<'a>> {
     count_run();
@@ -173,6 +173,10 @@ pub(crate) fn run_chunks<'a>(
             .expect("receiver alive");
     }
 
+    // Producer thread checks cancellation only (consumer thread reports row
+    // progress on `pulse` so units are counted once, without cross-thread skew).
+    let producer_stop = how_far::StopOnly::borrowed(pulse);
+
     std::thread::scope(|s| {
         let producer = s.spawn(move || -> (RowDecoder<'a>, bool) {
             let mut y = 0;
@@ -183,7 +187,9 @@ pub(crate) fn run_chunks<'a>(
                 let n = per_chunk.min(rows - y);
                 let mut res = Ok(());
                 for r in 0..n {
-                    match reader.next_filtered_row(&mut buf[r * stride..(r + 1) * stride]) {
+                    match reader
+                        .next_filtered_row(&mut buf[r * stride..(r + 1) * stride], &producer_stop)
+                    {
                         Some(Ok(())) => {}
                         Some(Err(e)) => {
                             res = Err(e);
@@ -204,7 +210,7 @@ pub(crate) fn run_chunks<'a>(
                 }
                 y += n;
             }
-            let drained = reader.finish_stream();
+            let drained = reader.finish_stream_with_pulse(&producer_stop);
             let ok = drained.is_ok();
             if let Err(e) = drained {
                 let _ = full_tx.send(Err(e));
@@ -214,6 +220,7 @@ pub(crate) fn run_chunks<'a>(
 
         let mut y = 0;
         let mut outcome = Ok(());
+        let mut paced = Paced::new(pulse, 1);
         while y < rows {
             let (buf, n) = match full_rx.recv() {
                 Ok(Ok(chunk)) => chunk,
@@ -231,7 +238,7 @@ pub(crate) fn run_chunks<'a>(
             };
             // Cancellation is checked here, on the caller's thread; the
             // producer stops when this side hangs up.
-            if let Err(e) = cancel.check() {
+            if let Err(e) = pulse.check() {
                 outcome = Err(at!(PngError::from(e)));
                 break;
             }
@@ -239,8 +246,17 @@ pub(crate) fn run_chunks<'a>(
                 outcome = Err(e);
                 break;
             }
+            if let Err(e) = paced.step(n as u64) {
+                outcome = Err(at!(PngError::from(e)));
+                break;
+            }
             y += n;
             let _ = empty_tx.send(buf);
+        }
+        if outcome.is_ok()
+            && let Err(e) = paced.finish()
+        {
+            outcome = Err(at!(PngError::from(e)));
         }
         // Stop the producer if we bailed, then collect it.
         drop(empty_tx);
@@ -332,7 +348,10 @@ impl Piped {
                 let n = per_chunk.min(rows - y);
                 let mut res = Ok(());
                 for r in 0..n {
-                    match reader.next_filtered_row(&mut buf[r * stride..(r + 1) * stride]) {
+                    match reader.next_filtered_row(
+                        &mut buf[r * stride..(r + 1) * stride],
+                        &how_far::NoPulse,
+                    ) {
                         Some(Ok(())) => {}
                         Some(Err(e)) => {
                             res = Err(e);

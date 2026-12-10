@@ -46,12 +46,12 @@ impl Raster {
     }
 
     fn slice(&self, descriptor: PixelFormat) -> PixelView<'_> {
-        PixelView::new_with_format_cow(
+        PixelView::new(
             &self.buf[self.start..],
             W,
             H,
             self.stride,
-            zenpixels::FormatCow::from_owned(descriptor),
+            descriptor.clone(),
         )
         .unwrap()
     }
@@ -171,12 +171,12 @@ fn checked_request_binds_the_current_pixel_colour() {
     let icc = raster.slice(
         PixelFormat::new(
             zenpixels::SampleLayout::RGB8,
-            ColorSpace::Icc {
-                profile: Arc::from(DISPLAY_P3_V4),
-                color_channels: 3,
-                alpha: zenpixels::AlphaMode::None,
-                intent: zenpixels::RenderingIntent::default(),
-            },
+            ColorSpace::icc(
+                Arc::from(DISPLAY_P3_V4),
+                3,
+                zenpixels::AlphaMode::None,
+                zenpixels::RenderingIntent::default(),
+            ),
         )
         .unwrap(),
     );

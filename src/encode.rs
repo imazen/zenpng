@@ -155,7 +155,20 @@ pub struct EncodeConfig {
     /// [`crate::chunk::OwnedAncillaryChunk::is_safe_to_copy`]) permits copying it past the
     /// changes this encode makes to critical image data.
     pub unknown_chunks: Vec<crate::chunk::OwnedAncillaryChunk>,
+    /// Minimum effort floor time budget in milliseconds (`0` = disabled).
+    /// Raises small-image effort without ever lowering the caller's effort.
+    pub(crate) min_effort_time_budget_ms: u32,
+    /// Optional pixel threshold for buffering small images at effort 0 so
+    /// lossless downcasts run (`0` = keep effort 0 streaming; effort 1 always
+    /// buffers small images up to `DEFAULT_SMALL_IMAGE_E1_BUFFER_PIXELS`
+    /// whenever downcasts are enabled since effort 1 already holds filtered rows).
+    pub(crate) small_image_buffer_pixels: u64,
 }
+
+/// Default small-image pixel threshold (256×256) below which effort 1 buffers
+/// raw rows instead of pre-filtered rows so lossless downcasts run at zero
+/// extra memory cost (`PreFilteredState` already retains every filtered row).
+pub(crate) const DEFAULT_SMALL_IMAGE_E1_BUFFER_PIXELS: u64 = 256 * 256;
 
 impl Default for EncodeConfig {
     fn default() -> Self {
@@ -182,6 +195,8 @@ impl Default for EncodeConfig {
             decode_segments: 0,
             downcast: DowncastFlags::default(),
             unknown_chunks: Vec::new(),
+            min_effort_time_budget_ms: 0,
+            small_image_buffer_pixels: 0,
         }
     }
 }
@@ -190,7 +205,7 @@ impl Default for EncodeConfig {
 ///
 /// These predicates run once over the input. Most early-exit on the first
 /// disqualifying pixel — on photographic content they bail in row 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct DowncastFlags {
     /// Detect all-opaque RGBA and emit RGB (drops the alpha channel).
@@ -406,6 +421,86 @@ impl EncodeConfig {
     pub fn with_downcast(mut self, flags: DowncastFlags) -> Self {
         self.downcast = flags;
         self
+    }
+
+    /// Set a portable small-image effort floor by time budget (in milliseconds).
+    ///
+    /// When non-zero, small images whose predicted p90 encode time fits inside
+    /// `budget_ms` are automatically raised to a higher effort (up to effort 19)
+    /// for smaller files. Never lowers the caller's configured [`compression`](Self::compression)
+    /// effort. Default: `0` (disabled).
+    #[must_use]
+    pub const fn with_min_effort_time_budget_ms(mut self, budget_ms: u32) -> Self {
+        self.min_effort_time_budget_ms = budget_ms;
+        self
+    }
+
+    /// Configured small-image effort-floor time budget in milliseconds (`0` = disabled).
+    #[must_use]
+    pub const fn min_effort_time_budget_ms(&self) -> u32 {
+        self.min_effort_time_budget_ms
+    }
+
+    /// Buffer small row-push images up to `max_pixels` at effort 0 (and raise the
+    /// effort 1 threshold above its 256×256 default) so lossless downcasts run
+    /// (`RGBA -> RGB`, `RGB -> Gray`, indexed, `alpha -> tRNS`, `16 -> 8`).
+    ///
+    /// When `max_pixels == 0` (the default), effort 0 remains true streaming
+    /// (`OutputTiming::streaming(0)`) while effort 1 still buffers images up to
+    /// 256×256 pixels whenever downcasts are enabled (costing zero extra memory
+    /// vs pre-filtered buffering).
+    #[must_use]
+    pub const fn with_small_image_buffer_pixels(mut self, max_pixels: u64) -> Self {
+        self.small_image_buffer_pixels = max_pixels;
+        self
+    }
+
+    /// Configured pixel threshold for small-image effort-0 row buffering (`0` = disabled).
+    #[must_use]
+    pub const fn small_image_buffer_pixels(&self) -> u64 {
+        self.small_image_buffer_pixels
+    }
+
+    /// Compute the effective effort for an image of `width × height` with
+    /// `channels` color/alpha channels, honoring [`min_effort_time_budget_ms`](Self::min_effort_time_budget_ms).
+    ///
+    /// Uses a portable integer fixed-cost + per-byte model calibrated on small
+    /// images (24²–512²) so output is deterministic across hosts and never
+    /// lowers the caller's configured effort.
+    pub(crate) fn effective_effort_for_image(
+        &self,
+        width: u32,
+        height: u32,
+        channels: usize,
+    ) -> u32 {
+        let requested = self.compression.effort();
+        if self.min_effort_time_budget_ms == 0 || width == 0 || height == 0 {
+            return requested;
+        }
+        let budget_us = u64::from(self.min_effort_time_budget_ms).saturating_mul(1_000);
+        let bytes = u64::from(width)
+            .saturating_mul(u64::from(height))
+            .saturating_mul(channels.max(1) as u64);
+        // (effort, fixed_overhead_us, ns_per_sample_byte) fitted to p90 small-image curves.
+        const RUNGS: [(u32, u64, u64); 7] = [
+            (19, 2_400, 750),
+            (17, 1_100, 500),
+            (15, 480, 270),
+            (13, 380, 200),
+            (7, 140, 52),
+            (2, 60, 28),
+            (1, 25, 9),
+        ];
+        for (effort, fixed_us, ns_per_byte) in RUNGS {
+            if effort <= requested {
+                break;
+            }
+            let est_us = fixed_us.saturating_add(bytes.saturating_mul(ns_per_byte) / 1_000);
+            if est_us <= budget_us {
+                return effort;
+            }
+        }
+        requested
     }
 
     /// Build compression options from this config and caller-provided stops.
@@ -757,130 +852,212 @@ pub(crate) fn encode_raw(
     cancel: &dyn Stop,
     deadline: &dyn Stop,
 ) -> crate::error::Result<Vec<u8>> {
-    let effort = config.compression.effort();
+    let pulse = how_far::StopOnly::borrowed(cancel);
+    encode_raw_with_pulse(
+        bytes, width, height, color_type, bit_depth, metadata, config, &pulse, deadline,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_raw_with_pulse(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    color_type: ColorType,
+    bit_depth: BitDepth,
+    metadata: Option<&Metadata>,
+    config: &EncodeConfig,
+    pulse: &dyn how_far::Pulse,
+    deadline: &dyn Stop,
+) -> crate::error::Result<Vec<u8>> {
+    use how_far::{Complete, PhaseSpec, ProgressExt, Stages, Total};
+
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
+    let effort =
+        config.effective_effort_for_image(width, height, usize::from(color_type.channels()));
+
+    let (mut stages, [prepare_key, compress_key]) = Stages::define(
+        pulse,
+        [
+            PhaseSpec::new("prepare", 1, Total::Exact(1)),
+            PhaseSpec::new("compress", 3, Total::Exact(u64::from(height).max(1))),
+        ],
+    );
 
     let mut write_meta = png_write_meta(metadata, config)?;
 
     let w = width as usize;
     let h = height as usize;
 
-    // Gamut downcast: rewrite a wider-gamut buffer into sRGB primaries
-    // when every pixel fits losslessly. Gated on (a) the explicit flag,
-    // (b) compression.effort() >= 7 (this pass is more expensive than
-    // the byte-level predicates per CLAUDE.md design), (c) 8-bit RGB or
-    // RGBA, and (d) a detectable source gamut from cICP. On success the
-    // rewritten buffer takes over and wide-gamut metadata is dropped.
-    let gamut_bytes;
-    let bytes = if config.downcast.gamut_downcast
-        && effort >= 7
-        && bit_depth == BitDepth::Eight
-        && (color_type == ColorType::Rgb || color_type == ColorType::Rgba)
-        && let Some(cicp) = write_meta.cicp
-        && let Some(src_gamut) = crate::gamut::SourceGamut::from_cicp(cicp)
-    {
-        let downcast = match color_type {
-            ColorType::Rgb => crate::gamut::try_downcast_rgb8_to_srgb(bytes, src_gamut),
-            ColorType::Rgba => crate::gamut::try_downcast_rgba8_to_srgb(bytes, src_gamut),
-            _ => None,
-        };
-        match downcast {
-            Some(out) => {
-                gamut_bytes = out;
-                // Re-tag as sRGB: drop wide-gamut signals.
-                write_meta.cicp = None;
-                write_meta.chromaticities = None;
-                write_meta.source_gamma = None;
-                if write_meta.srgb_intent.is_none() {
-                    // Default to perceptual rendering intent.
-                    write_meta.srgb_intent = Some(0);
-                }
-                &gamut_bytes
-            }
-            None => bytes,
-        }
-    } else {
-        bytes
-    };
-
-    // Near-lossless: quantize LSBs for better compression (8-bit only)
-    let nl_bytes;
-    let bytes = if config.near_lossless_bits > 0 && bit_depth == BitDepth::Eight {
-        let channels: usize = match color_type {
-            ColorType::Grayscale => 1,
-            ColorType::Rgb => 3,
-            ColorType::GrayscaleAlpha => 2,
-            ColorType::Rgba => 4,
-        };
-        nl_bytes =
-            crate::optimize::near_lossless_quantize(bytes, channels, config.near_lossless_bits);
-        &nl_bytes
-    } else {
-        bytes
-    };
-
-    // Auto-optimize color type and bit depth (gated on downcast flags).
-    let dc = &downcast_for_icc(&config.downcast, &write_meta);
-    let optimization = match (color_type, bit_depth) {
-        (ColorType::Rgba, BitDepth::Eight) => crate::optimize::optimize_rgba8(bytes, w, h, dc),
-        (ColorType::Rgb, BitDepth::Eight) => crate::optimize::optimize_rgb8(bytes, w, h, dc),
-        (_, BitDepth::Sixteen) => {
-            crate::optimize::optimize_16bit(bytes, w, h, color_type.to_png_byte(), dc)
-        }
-        _ => crate::optimize::OptimalEncoding::Original,
-    };
-
-    match optimization {
-        crate::optimize::OptimalEncoding::Indexed {
-            palette_rgb,
-            palette_alpha,
-            indices,
-        } => {
-            let opts = config.compress_options(cancel, deadline, None);
-            Ok(crate::encoder::write_indexed_png(
-                &indices,
-                width,
-                height,
-                &palette_rgb,
-                palette_alpha.as_deref(),
-                &write_meta,
-                effort,
-                opts,
-            )?)
-        }
-        crate::optimize::OptimalEncoding::Truecolor {
-            bytes: opt_bytes,
-            color_type: opt_ct,
-            bit_depth: opt_bd,
-            trns,
-        } => {
-            let opts = config.compress_options(cancel, deadline, None);
-            Ok(crate::encoder::write_truecolor_png(
-                &opt_bytes,
-                width,
-                height,
-                opt_ct,
-                opt_bd,
-                trns.as_deref(),
-                &write_meta,
-                effort,
-                opts,
-            )?)
-        }
-        crate::optimize::OptimalEncoding::Original => {
-            let opts = config.compress_options(cancel, deadline, None);
-            Ok(crate::encoder::write_truecolor_png(
-                bytes,
-                width,
-                height,
-                color_type.to_png_byte(),
-                bit_depth.to_png_byte(),
-                None,
-                &write_meta,
-                effort,
-                opts,
-            )?)
-        }
+    struct EncodePrep {
+        gamut_bytes: Option<Vec<u8>>,
+        nl_bytes: Option<Vec<u8>>,
+        optimization: crate::optimize::OptimalEncoding,
     }
+
+    let prepare_stage = stages.begin(prepare_key);
+    let prep = prepare_stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<EncodePrep> {
+            stage_pulse.check().map_err(|e| at!(PngError::from(e)))?;
+            // Gamut downcast: rewrite a wider-gamut buffer into sRGB primaries
+            // when every pixel fits losslessly. Gated on (a) the explicit flag,
+            // (b) compression.effort() >= 7 (this pass is more expensive than
+            // the byte-level predicates per CLAUDE.md design), (c) 8-bit RGB or
+            // RGBA, and (d) a detectable source gamut from cICP. On success the
+            // rewritten buffer takes over and wide-gamut metadata is dropped.
+            let mut gamut_bytes = None;
+            let bytes = if config.downcast.gamut_downcast
+                && effort >= 7
+                && bit_depth == BitDepth::Eight
+                && (color_type == ColorType::Rgb || color_type == ColorType::Rgba)
+                && let Some(cicp) = write_meta.cicp
+                && let Some(src_gamut) = crate::gamut::SourceGamut::from_cicp(cicp)
+            {
+                let downcast = match color_type {
+                    ColorType::Rgb => crate::gamut::try_downcast_rgb8_to_srgb(bytes, src_gamut),
+                    ColorType::Rgba => crate::gamut::try_downcast_rgba8_to_srgb(bytes, src_gamut),
+                    _ => None,
+                };
+                match downcast {
+                    Some(out) => {
+                        gamut_bytes = Some(out);
+                        // Re-tag as sRGB: drop wide-gamut signals.
+                        write_meta.cicp = None;
+                        write_meta.chromaticities = None;
+                        write_meta.source_gamma = None;
+                        if write_meta.srgb_intent.is_none() {
+                            // Default to perceptual rendering intent.
+                            write_meta.srgb_intent = Some(0);
+                        }
+                        gamut_bytes.as_deref().unwrap()
+                    }
+                    None => bytes,
+                }
+            } else {
+                bytes
+            };
+
+            // Near-lossless: quantize LSBs for better compression (8-bit only)
+            let mut nl_bytes = None;
+            let bytes = if config.near_lossless_bits > 0 && bit_depth == BitDepth::Eight {
+                let channels: usize = match color_type {
+                    ColorType::Grayscale => 1,
+                    ColorType::Rgb => 3,
+                    ColorType::GrayscaleAlpha => 2,
+                    ColorType::Rgba => 4,
+                };
+                nl_bytes = Some(crate::optimize::near_lossless_quantize(
+                    bytes,
+                    channels,
+                    config.near_lossless_bits,
+                ));
+                nl_bytes.as_deref().unwrap()
+            } else {
+                bytes
+            };
+
+            // Auto-optimize color type and bit depth (gated on downcast flags).
+            let dc = &downcast_for_icc(&config.downcast, &write_meta);
+            let optimization = match (color_type, bit_depth) {
+                (ColorType::Rgba, BitDepth::Eight) => {
+                    crate::optimize::optimize_rgba8(bytes, w, h, dc)
+                }
+                (ColorType::Rgb, BitDepth::Eight) => {
+                    crate::optimize::optimize_rgb8(bytes, w, h, dc)
+                }
+                (_, BitDepth::Sixteen) => {
+                    crate::optimize::optimize_16bit(bytes, w, h, color_type.to_png_byte(), dc)
+                }
+                _ => crate::optimize::OptimalEncoding::Original,
+            };
+            stage_pulse.step(1).map_err(|e| at!(PngError::from(e)))?;
+            Ok(EncodePrep {
+                gamut_bytes,
+                nl_bytes,
+                optimization,
+            })
+        },
+    );
+    let EncodePrep {
+        gamut_bytes,
+        nl_bytes,
+        optimization,
+    } = match prep {
+        Ok(v) => v,
+        Err(e) => {
+            return stages.complete_classified(Err(e), crate::error::is_stop_err);
+        }
+    };
+    let effective_bytes = nl_bytes
+        .as_deref()
+        .or(gamut_bytes.as_deref())
+        .unwrap_or(bytes);
+
+    let compress_stage = stages.begin(compress_key);
+    let out = compress_stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<Vec<u8>> {
+            let cancel: &dyn Stop = stage_pulse;
+            let encoded = match optimization {
+                crate::optimize::OptimalEncoding::Indexed {
+                    palette_rgb,
+                    palette_alpha,
+                    indices,
+                } => {
+                    let opts = config.compress_options(cancel, deadline, None);
+                    crate::encoder::write_indexed_png(
+                        &indices,
+                        width,
+                        height,
+                        &palette_rgb,
+                        palette_alpha.as_deref(),
+                        &write_meta,
+                        effort,
+                        opts,
+                    )?
+                }
+                crate::optimize::OptimalEncoding::Truecolor {
+                    bytes: opt_bytes,
+                    color_type: opt_ct,
+                    bit_depth: opt_bd,
+                    trns,
+                } => {
+                    let opts = config.compress_options(cancel, deadline, None);
+                    crate::encoder::write_truecolor_png(
+                        &opt_bytes,
+                        width,
+                        height,
+                        opt_ct,
+                        opt_bd,
+                        trns.as_deref(),
+                        &write_meta,
+                        effort,
+                        opts,
+                    )?
+                }
+                crate::optimize::OptimalEncoding::Original => {
+                    let opts = config.compress_options(cancel, deadline, None);
+                    crate::encoder::write_truecolor_png(
+                        effective_bytes,
+                        width,
+                        height,
+                        color_type.to_png_byte(),
+                        bit_depth.to_png_byte(),
+                        None,
+                        &write_meta,
+                        effort,
+                        opts,
+                    )?
+                }
+            };
+            stage_pulse
+                .step(u64::from(height).max(1))
+                .map_err(|e| at!(PngError::from(e)))?;
+            Ok(encoded)
+        },
+    );
+    stages.complete_classified(out, crate::error::is_stop_err)
 }
 
 /// Encode RGB8 pixels to PNG, returning per-phase compression statistics.

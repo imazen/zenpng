@@ -6,28 +6,28 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 483 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,unchecked,zencodec,zopfli) | zenpng.internal.txt 99 lines (119 hidden + 34 excluded-feature)
+# files: zenpng.txt 517 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli) | zenpng.internal.txt 101 lines (120 hidden + 35 excluded-feature)
 
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        54
-#   pub consts/statics                         11
+#   pub types (struct/enum/trait/alias)        55
+#   pub consts/statics                         28
 #   free functions                             28
-#   inherent methods                           86
-#   struct fields                             167
-#   enum variants                              69
-#   trait roster entries (type × trait)       180
-#   auto-trait-complete types                  41
+#   inherent methods                           95
+#   struct fields                             171
+#   enum variants                              71
+#   trait roster entries (type × trait)       188
+#   auto-trait-complete types                  42
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          332
-#   detect                           41
+#   (root)                          363
+#   detect                           43
 #   heuristics                       13
 #   sweep                            33
 
-## items (419 lines)
+## items (452 lines)
 
 pub mod zenpng
 pub mod detect
@@ -52,8 +52,9 @@ pub detect::Recommendation::ConvertToIndexed::estimated_colors: u32
 pub detect::Recommendation::DropUnusedAlpha
 pub detect::Recommendation::ReduceBitDepth
 pub detect::Recommendation::RemoveInterlacing
-pub struct detect::PngProbe
+#[non_exhaustive] pub struct detect::PngProbe
 pub detect::PngProbe::bit_depth: u8
+pub detect::PngProbe::chromaticities: core::option::Option<PngChromaticities>
 pub detect::PngProbe::color_type: detect::ColorType
 pub detect::PngProbe::compressed_data_size: u64
 pub detect::PngProbe::compression_assessment: detect::CompressionAssessment
@@ -66,6 +67,7 @@ pub detect::PngProbe::palette_size: u16
 pub detect::PngProbe::raw_data_size: u64
 pub detect::PngProbe::recommendations: alloc::vec::Vec<detect::Recommendation>
 pub detect::PngProbe::sequence: zencodec::info::ImageSequence
+pub detect::PngProbe::source_gamma: core::option::Option<u32>
 pub detect::PngProbe::width: u32
 pub fn detect::PngProbe::bits_per_pixel(&self) -> u16
 pub fn detect::PngProbe::from_info(&PngInfo) -> Self
@@ -166,10 +168,14 @@ pub PngError::Truncated(alloc::string::String)
 pub PngError::Unsupported(zencodec::capabilities::UnsupportedOperation)
 pub PngError::UnsupportedFeature(alloc::string::String)
 #[non_exhaustive] pub enum PngWarning
+pub PngWarning::AncillaryCrcMismatch
+pub PngWarning::AncillaryCrcMismatch::chunk_type: [u8; 4]
+pub PngWarning::AncillaryCrcMismatch::offset: usize
 pub PngWarning::CicpChrmConflict
 pub PngWarning::CicpIccpConflict
 pub PngWarning::DecompressionChecksumSkipped
 pub PngWarning::IccpSrgbConflict
+pub PngWarning::InvalidIccProfile
 pub PngWarning::SrgbChrmMismatch
 pub PngWarning::SrgbCicpConflict
 pub PngWarning::SrgbGamaMismatch
@@ -212,7 +218,7 @@ pub ApngEncodeParams::metadata: core::option::Option<&'a zencodec::metadata::Met
 pub ApngEncodeParams::quantizer: &'a dyn Quantizer
 #[non_exhaustive] pub struct ApngFrame
 pub ApngFrame::frame_info: ApngFrameInfo
-pub ApngFrame::pixels: zenpixels::buffer::PixelBuf
+pub ApngFrame::pixels: zenpixels::pixel::buf::PixelBuf
 #[non_exhaustive] pub struct ApngFrameInfo
 pub ApngFrameInfo::delay_den: u16
 pub ApngFrameInfo::delay_num: u16
@@ -261,6 +267,8 @@ pub EncodeConfig::source_gamma: core::option::Option<u32>
 pub EncodeConfig::srgb_intent: core::option::Option<u8>
 pub EncodeConfig::text_chunks: alloc::vec::Vec<TextChunk>
 pub EncodeConfig::unknown_chunks: alloc::vec::Vec<OwnedAncillaryChunk>
+pub const fn EncodeConfig::min_effort_time_budget_ms(&self) -> u32
+pub const fn EncodeConfig::small_image_buffer_pixels(&self) -> u64
 pub fn EncodeConfig::with_chromaticities(self, core::option::Option<PngChromaticities>) -> Self
 pub fn EncodeConfig::with_cicp(self, core::option::Option<zenpixels::cicp::Cicp>) -> Self
 pub fn EncodeConfig::with_compression(self, Compression) -> Self
@@ -272,10 +280,12 @@ pub fn EncodeConfig::with_filter(self, Filter) -> Self
 pub fn EncodeConfig::with_last_modified(self, PngTime) -> Self
 pub fn EncodeConfig::with_mastering_display(self, core::option::Option<zenpixels::hdr::MasteringDisplay>) -> Self
 pub fn EncodeConfig::with_mastering_display_raw(self, core::option::Option<[u8; 24]>) -> Self
+pub const fn EncodeConfig::with_min_effort_time_budget_ms(self, u32) -> Self
 pub fn EncodeConfig::with_near_lossless_bits(self, u8) -> Self
 pub fn EncodeConfig::with_parallel(self, bool) -> Self
 pub fn EncodeConfig::with_phys(self, u32, u32, PhysUnit) -> Self
 pub fn EncodeConfig::with_preserve_transparent_rgb(self, bool) -> Self
+pub const fn EncodeConfig::with_small_image_buffer_pixels(self, u64) -> Self
 pub fn EncodeConfig::with_source_gamma(self, core::option::Option<u32>) -> Self
 pub fn EncodeConfig::with_srgb_intent(self, core::option::Option<u8>) -> Self
 pub fn EncodeConfig::with_text(self, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> Self
@@ -301,6 +311,24 @@ pub PngChromaticities::red_x: i32
 pub PngChromaticities::red_y: i32
 pub PngChromaticities::white_x: i32
 pub PngChromaticities::white_y: i32
+#[non_exhaustive] pub struct PngCustomParams
+pub const fn PngCustomParams::compression(&self) -> core::option::Option<Compression>
+pub const fn PngCustomParams::decode_segments(&self) -> core::option::Option<u32>
+pub const fn PngCustomParams::downcast(&self) -> core::option::Option<DowncastFlags>
+pub const fn PngCustomParams::filter(&self) -> core::option::Option<Filter>
+pub const fn PngCustomParams::near_lossless_bits(&self) -> core::option::Option<u8>
+pub const fn PngCustomParams::new() -> Self
+pub const fn PngCustomParams::preserve_transparent_rgb(&self) -> core::option::Option<bool>
+pub fn PngCustomParams::text_chunks(&self) -> core::option::Option<&[TextChunk]>
+pub fn PngCustomParams::unknown_chunks(&self) -> core::option::Option<&[OwnedAncillaryChunk]>
+pub const fn PngCustomParams::with_compression(self, Compression) -> Self
+pub const fn PngCustomParams::with_decode_segments(self, u32) -> Self
+pub const fn PngCustomParams::with_downcast(self, DowncastFlags) -> Self
+pub const fn PngCustomParams::with_filter(self, Filter) -> Self
+pub const fn PngCustomParams::with_near_lossless_bits(self, u8) -> Self
+pub const fn PngCustomParams::with_preserve_transparent_rgb(self, bool) -> Self
+pub fn PngCustomParams::with_text_chunks(self, alloc::vec::Vec<TextChunk>) -> Self
+pub fn PngCustomParams::with_unknown_chunks(self, alloc::vec::Vec<OwnedAncillaryChunk>) -> Self
 #[non_exhaustive] pub struct PngDecodeConfig
 pub PngDecodeConfig::collect_unknown_chunks: bool
 pub PngDecodeConfig::max_memory_bytes: core::option::Option<u64>
@@ -310,6 +338,7 @@ pub PngDecodeConfig::skip_critical_chunk_crc: bool
 pub PngDecodeConfig::skip_decompression_checksum: bool
 pub const PngDecodeConfig::DEFAULT_MAX_MEMORY: u64
 pub const PngDecodeConfig::DEFAULT_MAX_PIXELS: u64
+pub fn PngDecodeConfig::decode_rgba8(&self, &[u8], &dyn enough::Stop) -> core::result::Result<imgref::ImgVec<rgb::formats::rgba::Rgba<u8>>, whereat::at::At<PngError>>
 pub const fn PngDecodeConfig::lenient() -> Self
 pub const fn PngDecodeConfig::none() -> Self
 pub const fn PngDecodeConfig::strict() -> Self
@@ -322,7 +351,7 @@ pub const fn PngDecodeConfig::with_skip_decompression_checksum(self, bool) -> Se
 pub struct PngDecodeJob
 #[non_exhaustive] pub struct PngDecodeOutput
 pub PngDecodeOutput::info: PngInfo
-pub PngDecodeOutput::pixels: zenpixels::buffer::PixelBuf
+pub PngDecodeOutput::pixels: zenpixels::pixel::buf::PixelBuf
 pub PngDecodeOutput::warnings: alloc::vec::Vec<PngWarning>
 pub struct PngDecoder<'a>
 pub struct PngDecoderConfig
@@ -350,7 +379,9 @@ pub fn PngEncoderConfig::encode_rgb_f32(&self, imgref::ImgRef<'_, rgb::formats::
 pub fn PngEncoderConfig::encode_rgba16(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<u16>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
 pub fn PngEncoderConfig::encode_rgba8(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<u8>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
 pub fn PngEncoderConfig::encode_rgba_f32(&self, imgref::ImgRef<'_, rgb::formats::rgba::Rgba<f32>>) -> core::result::Result<zencodec::output::EncodeOutput, whereat::at::At<PngError>>
+pub fn PngEncoderConfig::min_effort_time_budget_ms(&self) -> u32
 pub fn PngEncoderConfig::new() -> Self
+pub fn PngEncoderConfig::small_image_buffer_pixels(&self) -> u64
 pub fn PngEncoderConfig::with_cicp(self, core::option::Option<zenpixels::cicp::Cicp>) -> Self
 pub fn PngEncoderConfig::with_compression(self, Compression) -> Self
 pub fn PngEncoderConfig::with_content_light_level(self, core::option::Option<zenpixels::hdr::ContentLightLevel>) -> Self
@@ -359,8 +390,10 @@ pub fn PngEncoderConfig::with_downcast(self, DowncastFlags) -> Self
 pub fn PngEncoderConfig::with_filter(self, Filter) -> Self
 pub fn PngEncoderConfig::with_mastering_display_raw(self, core::option::Option<[u8; 24]>) -> Self
 pub fn PngEncoderConfig::with_max_threads(self, usize) -> Self
+pub fn PngEncoderConfig::with_min_effort_time_budget_ms(self, u32) -> Self
 pub fn PngEncoderConfig::with_near_lossless_bits(self, u8) -> Self
 pub fn PngEncoderConfig::with_preserve_transparent_rgb(self, bool) -> Self
+pub fn PngEncoderConfig::with_small_image_buffer_pixels(self, u64) -> Self
 pub fn PngEncoderConfig::with_threading(self, zencodec::limits::ThreadingPolicy) -> Self
 pub fn PngEncoderConfig::with_unknown_chunks(self, alloc::vec::Vec<OwnedAncillaryChunk>) -> Self
 pub fn PngEncoderConfig::generic_quality(&self) -> core::option::Option<f32>
@@ -449,7 +482,7 @@ pub fn probe(&[u8]) -> core::result::Result<PngInfo, whereat::at::At<PngError>>
 pub fn quantizer_by_name(&str) -> core::result::Result<alloc::boxed::Box<dyn Quantizer>, whereat::at::At<PngError>>
 pub type PngLimits = PngDecodeConfig
 
-## trait impls (52 types)
+## trait impls (53 types)
 
 AncillaryChunk<'a>: Clone, Copy, Debug
 AncillaryChunks<'a>: Iterator
@@ -461,7 +494,7 @@ ApngFrameInfo: Clone, Copy, Debug, Eq, PartialEq
 ApngFrameInput<'a>: Clone, Copy, Debug
 AutoEncodeResult: Debug
 Compression: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
-DowncastFlags: Clone, Copy, Debug, Default, Eq, PartialEq
+DowncastFlags: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 EncodeConfig: Clone, Debug, Default
 Filter: Clone, Copy, Debug, Default, Eq, Hash, PartialEq
 MultiFrameOutput: Clone, Debug
@@ -471,6 +504,7 @@ PngAnimationFrameDecoder: zencodec::traits::decoder::AnimationFrameDecoder
 PngAnimationFrameEncoder: zencodec::traits::encoder::AnimationFrameEncoder
 PngBackground: Clone, Copy, Debug, Eq, Hash, PartialEq
 PngChromaticities: Clone, Copy, Debug, Eq, Hash, PartialEq
+PngCustomParams: Clone, Debug, Default, Eq, PartialEq, zencodec::operating_point::CustomCodecParams
 PngDecodeConfig: Clone, Debug, Default
 PngDecodeJob: zencodec::traits::decoding::DecodeJob<'a>
 PngDecodeOutput: Debug
@@ -479,7 +513,7 @@ PngDecoderConfig: Clone, Debug, Default, zencodec::traits::decoding::DecoderConf
 PngEncodeJob: Clone, zencodec::traits::encoding::EncodeJob
 PngEncoder: zencodec::traits::encoder::Encoder
 PngEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
-PngError: Debug, Display, Error, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, From<zenquant::error::QuantizeError>, zencodec::error::CategorizedError
+PngError: Debug, Display, Error, From<enough::reason::StopReason>, From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>, From<zenquant::error::QuantizeError>, enough::reason::AsStopReason, zencodec::error::CategorizedError
 PngInfo: Clone, Debug
 PngRowEncoder: zencodec::traits::encoder::RowEncoder
 PngTime: Clone, Copy, Debug, Eq, Hash, PartialEq
@@ -506,7 +540,7 @@ whereat::at::At<zencodec::error::CodecError>: From<PngError>
 
 ## auto traits
 
-41 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+42 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 ApngDecodeOutput: !RefUnwindSafe !UnwindSafe
 ApngEncodeParams<'a>: !RefUnwindSafe !UnwindSafe
 ApngFrame: !RefUnwindSafe !UnwindSafe

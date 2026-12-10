@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 
 /// Result of probing a PNG file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PngProbe {
     /// Image width in pixels.
     pub width: u32,
@@ -55,6 +56,10 @@ pub struct PngProbe {
     pub palette_size: u16,
     /// Software/tool that created this PNG, if detectable.
     pub creating_tool: Option<String>,
+    /// Original gAMA value, in PNG's units of 1/100,000.
+    pub source_gamma: Option<u32>,
+    /// Original cHRM chromaticities. Higher-priority chunks may govern rendering.
+    pub chromaticities: Option<crate::decode::PngChromaticities>,
     /// Total IDAT compressed data size in bytes.
     pub compressed_data_size: u64,
     /// Total raw (uncompressed) image data size in bytes.
@@ -185,133 +190,9 @@ pub fn probe(data: &[u8]) -> Result<PngProbe, ProbeError> {
     if &data[12..16] != b"IHDR" || ihdr_len != 13 || data.len() < 33 {
         return Err(ProbeError::Truncated);
     }
-    let ihdr_data = &data[16..29];
-    let width = u32::from_be_bytes(ihdr_data[0..4].try_into().unwrap());
-    let height = u32::from_be_bytes(ihdr_data[4..8].try_into().unwrap());
-    let bit_depth = ihdr_data[8];
-    let color_type_raw = ihdr_data[9];
-    let interlace = ihdr_data[12];
-
-    let color_type = ColorType::from_png(color_type_raw);
-    let interlaced = interlace == 1;
-
-    // Scan chunks for metadata
-    let mut creating_tool: Option<String> = None;
-    let mut idat_total: u64 = 0;
-    let mut has_trns = false;
-    let mut palette_size: u16 = 0;
-    let mut sequence = zencodec::ImageSequence::Single;
-
-    let mut pos: usize = 8; // skip PNG signature
-    // `chunk_len` is an attacker-controlled u32; on 32-bit targets `pos`/
-    // `chunk_data_start + chunk_len` can overflow usize and wrap past these
-    // bounds. checked_add on the loop guard + saturating_add on the
-    // length-derived offsets keep the walk panic-free on i686/wasm32.
-    while pos.checked_add(12).is_some_and(|end| end <= data.len()) {
-        let chunk_len = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-        let chunk_type = &data[pos + 4..pos + 8];
-        let chunk_data_start = pos + 8;
-        let chunk_data_end = chunk_data_start.saturating_add(chunk_len).min(data.len());
-
-        match chunk_type {
-            b"IDAT" | b"fdAT" => {
-                idat_total += chunk_len as u64;
-            }
-            b"PLTE" => {
-                palette_size = (chunk_len / 3) as u16;
-            }
-            b"tRNS" => {
-                has_trns = true;
-            }
-            b"acTL" => {
-                let frame_count = if chunk_data_end - chunk_data_start >= 4 {
-                    Some(u32::from_be_bytes(
-                        data[chunk_data_start..chunk_data_start + 4]
-                            .try_into()
-                            .unwrap(),
-                    ))
-                } else {
-                    None
-                };
-                sequence = zencodec::ImageSequence::Animation {
-                    frame_count,
-                    loop_count: None,
-                    random_access: false,
-                };
-            }
-            b"tEXt"
-                // Parse tEXt: keyword\0value
-                if chunk_data_end > chunk_data_start =>
-            {
-                let chunk_bytes = &data[chunk_data_start..chunk_data_end];
-                if let Some(null_pos) = memchr::memchr(0, chunk_bytes) {
-                    let keyword = core::str::from_utf8(&chunk_bytes[..null_pos]).ok();
-                    let value_bytes = &chunk_bytes[null_pos + 1..];
-                    let value = core::str::from_utf8(value_bytes).ok();
-
-                    if let (Some(kw), Some(val)) = (keyword, value)
-                        && (kw == "Software" || kw == "Creator" || kw == "Comment")
-                        && creating_tool.is_none()
-                    {
-                        creating_tool = Some(String::from(val));
-                    }
-                }
-            }
-            b"iTXt"
-                // Parse iTXt: keyword\0compression_flag\0method\0lang\0translated_kw\0text
-                if chunk_data_end > chunk_data_start =>
-            {
-                let chunk_bytes = &data[chunk_data_start..chunk_data_end];
-                if let Some(null_pos) = memchr::memchr(0, chunk_bytes) {
-                    let keyword = core::str::from_utf8(&chunk_bytes[..null_pos]).ok();
-                    if let Some(kw) = keyword
-                        && (kw == "Software" || kw == "Creator")
-                        && creating_tool.is_none()
-                    {
-                        // Skip compression_flag, method, lang_tag\0, translated_kw\0
-                        let rest = &chunk_bytes[null_pos + 1..];
-                        if rest.len() >= 2 {
-                            let after_method = &rest[2..];
-                            // Skip lang_tag\0
-                            if let Some(p1) = memchr::memchr(0, after_method) {
-                                let after_lang = &after_method[p1 + 1..];
-                                // Skip translated_keyword\0
-                                if let Some(p2) = memchr::memchr(0, after_lang) {
-                                    let text = &after_lang[p2 + 1..];
-                                    if let Ok(s) = core::str::from_utf8(text) {
-                                        creating_tool = Some(String::from(s));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        // Advance: length + type(4) + data(chunk_len) + crc(4).
-        // saturating_add: an oversized chunk_len saturates `pos`, and the
-        // checked loop guard above then ends the walk (no 32-bit overflow).
-        pos = chunk_data_start.saturating_add(chunk_len).saturating_add(4);
-    }
-
-    let has_alpha =
-        color_type == ColorType::GrayscaleAlpha || color_type == ColorType::Rgba || has_trns;
-
-    Ok(assemble_probe(ProbeInputs {
-        width,
-        height,
-        color_type,
-        bit_depth,
-        has_alpha,
-        has_trns,
-        interlaced,
-        sequence,
-        palette_size,
-        creating_tool,
-        idat_total,
-    }))
+    crate::decoder::probe_png_with(data, true)
+        .map(|info| PngProbe::from_info(&info))
+        .map_err(|_| ProbeError::Truncated)
 }
 
 /// Fields pulled together from a chunk scan or from decoder state, used to
@@ -327,6 +208,8 @@ struct ProbeInputs {
     sequence: zencodec::ImageSequence,
     palette_size: u16,
     creating_tool: Option<String>,
+    source_gamma: Option<u32>,
+    chromaticities: Option<crate::decode::PngChromaticities>,
     idat_total: u64,
 }
 
@@ -399,6 +282,8 @@ fn assemble_probe(inp: ProbeInputs) -> PngProbe {
         sequence: inp.sequence,
         palette_size: inp.palette_size,
         creating_tool: inp.creating_tool,
+        source_gamma: inp.source_gamma,
+        chromaticities: inp.chromaticities,
         compressed_data_size: inp.idat_total,
         raw_data_size,
         compression_ratio,
@@ -437,6 +322,8 @@ impl PngProbe {
             sequence: info.sequence.clone(),
             palette_size: info.palette_size.unwrap_or(0),
             creating_tool: info.creating_tool.clone(),
+            source_gamma: info.source_gamma,
+            chromaticities: info.chromaticities,
             idat_total: info.compressed_data_size,
         })
     }

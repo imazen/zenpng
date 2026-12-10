@@ -186,7 +186,7 @@ pub(crate) fn probe_png_with(
                 idat_bytes = idat_bytes.saturating_add(chunk.data.len() as u64);
                 break;
             }
-            b"IEND" => break,
+            b"IEND" => return Ok(build_png_info(&ihdr, &mut ancillary)),
             _ => {
                 ancillary.collect(&chunk)?;
             }
@@ -328,7 +328,7 @@ pub(crate) fn unfilter_tail_and_expand(
     bpp: usize,
     expander: &RowExpander,
     alloc_pref: zencodec::resources::AllocPreference,
-    cancel: &dyn Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<()> {
     debug_assert!(out_row_bytes >= stride);
     debug_assert!(tail_start + height * stride <= out.len());
@@ -337,6 +337,8 @@ pub(crate) fn unfilter_tail_and_expand(
     }
     let mut prev = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
     let mut cur = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+    let row_pace = (height as u64 / 32).clamp(1, 16);
+    let mut paced = how_far::Paced::new(pulse, row_pace);
     for y in 0..height {
         let f_off = tail_start + y * stride;
         let fb = out[f_off];
@@ -344,8 +346,9 @@ pub(crate) fn unfilter_tail_and_expand(
         let dst_off = y * out_row_bytes;
         expander.expand(&cur, &mut out[dst_off..dst_off + out_row_bytes]);
         core::mem::swap(&mut cur, &mut prev);
-        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
     }
+    paced.finish().map_err(|e| at!(PngError::from(e)))?;
     Ok(())
 }
 
@@ -357,15 +360,28 @@ pub(crate) fn decode_png(
     limits: &crate::decode::PngDecodeConfig,
     cancel: &dyn Stop,
 ) -> crate::error::Result<PngDecodeOutput> {
+    let pulse = how_far::StopOnly::borrowed(cancel);
+    decode_png_with_pulse(data, limits, &pulse)
+}
+
+/// Decode PNG to pixels while reporting progress and checking cancellation on `pulse`.
+pub(crate) fn decode_png_with_pulse(
+    data: &[u8],
+    limits: &crate::decode::PngDecodeConfig,
+    pulse: &dyn how_far::Pulse,
+) -> crate::error::Result<PngDecodeOutput> {
+    use how_far::{Complete, Paced, PhaseSpec, Stages, Total};
+
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
     // Check for interlacing first
     if data.len() >= 29 && data[..8] == PNG_SIGNATURE {
         let interlace = data[28]; // IHDR interlace byte
         if interlace == 1 {
-            return decode_interlaced_to_output(data, limits, cancel);
+            return decode_interlaced_to_output(data, limits, pulse);
         }
     }
 
-    let mut parsed = row::parse_header(data, limits)?;
+    let parsed = row::parse_header(data, limits)?;
     let ihdr = parsed.ihdr;
     let has_trns = parsed.ancillary.trns.is_some();
 
@@ -389,64 +405,147 @@ pub(crate) fn decode_png(
         let bpp = parsed.bpp;
         let first_idat_pos = parsed.first_idat_pos;
 
-        // Try stored-block fast path before allocating a StreamDecompressor.
-        if let Some(all_pixels) = try_decode_stored(
-            data,
-            first_idat_pos,
-            limits.skip_critical_chunk_crc,
-            limits.skip_decompression_checksum,
-            h,
-            stride,
-            raw_row_bytes,
-            bpp,
-            alloc_pref,
-            cancel,
-        ) {
-            let all_pixels = all_pixels?;
-            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
-            let mut warnings = parsed.chunk_warnings;
-            let info = build_png_info(&ihdr, &mut parsed.ancillary);
-            warnings.extend(crate::decode::detect_color_warnings(
-                parsed.ancillary.srgb_intent,
-                parsed.ancillary.gamma,
-                parsed.ancillary.chrm.as_ref(),
-                parsed.ancillary.cicp.as_ref(),
-                parsed.ancillary.icc_profile.as_deref(),
-            ));
-            let pixels =
-                build_pixel_buffer(&ihdr, &parsed.ancillary, OutBuf::U8(all_pixels), w, h)?;
-            return Ok(PngDecodeOutput {
-                pixels,
-                info,
-                warnings,
-            });
+        let (mut stages, [decode_key]) =
+            Stages::define(pulse, [PhaseSpec::new("decode", 1, Total::Exact(h as u64))]);
+        let stage = stages.begin(decode_key);
+
+        enum PassthroughDone<'a> {
+            Direct {
+                all_pixels: Vec<u8>,
+                parsed: row::ParsedHeader,
+            },
+            Streamed {
+                all_pixels: Vec<u8>,
+                reader: RowDecoder<'a>,
+            },
         }
 
-        // Parallel `iDOT` decode: run before constructing StreamDecompressor.
-        #[cfg(not(target_arch = "wasm32"))]
-        let want_idot = parsed.idot.as_deref().is_some_and(|segs| {
-            idot::plan_workers(segs, stride, limits.max_threads, None).is_some()
-        });
-        #[cfg(target_arch = "wasm32")]
-        let want_idot = false;
-
-        if want_idot {
-            let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
-            if matches!(
-                try_idot_parallel_parsed(
+        let decode_res = stage.complete_with_classified(
+            crate::error::is_stop_err,
+            |stage_pulse| -> crate::error::Result<PassthroughDone<'_>> {
+                // Try stored-block fast path before allocating a StreamDecompressor.
+                if let Some(all_pixels) = try_decode_stored(
                     data,
-                    &ihdr,
-                    parsed.idot.as_deref(),
-                    limits,
-                    idot::Sink::Raw,
-                    &mut all_pixels,
+                    first_idat_pos,
+                    limits.skip_critical_chunk_crc,
+                    limits.skip_decompression_checksum,
+                    h,
+                    stride,
                     raw_row_bytes,
-                    cancel,
-                )?,
-                idot::Outcome::Done
-            ) {
-                row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+                    bpp,
+                    alloc_pref,
+                    stage_pulse,
+                ) {
+                    return Ok(PassthroughDone::Direct {
+                        all_pixels: all_pixels?,
+                        parsed,
+                    });
+                }
+
+                // Parallel `iDOT` decode: run before constructing StreamDecompressor.
+                #[cfg(not(target_arch = "wasm32"))]
+                let want_idot = parsed.idot.as_deref().is_some_and(|segs| {
+                    idot::plan_workers(segs, stride, limits.max_threads, None).is_some()
+                });
+                #[cfg(target_arch = "wasm32")]
+                let want_idot = false;
+
+                if want_idot {
+                    let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
+                    if matches!(
+                        try_idot_parallel_parsed(
+                            data,
+                            &ihdr,
+                            parsed.idot.as_deref(),
+                            limits,
+                            idot::Sink::Raw,
+                            &mut all_pixels,
+                            raw_row_bytes,
+                            stage_pulse,
+                        )?,
+                        idot::Outcome::Done
+                    ) {
+                        return Ok(PassthroughDone::Direct { all_pixels, parsed });
+                    }
+                }
+
+                // Standard streaming / 2t pipelined path. (One-shot passthrough was
+                // measured slower than L2-resident streaming on 12 MP RGB8 images
+                // because inflating 36 MiB into RAM and re-sweeping to unfilter exceeds
+                // L3 cache.)
+                let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+                let mut reader =
+                    RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
+                let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
+                let row_pace = (h as u64 / 32).clamp(1, 16);
+
+                // `pipeline::run` and its thread code are never instantiated on wasm32.
+                #[cfg(not(target_arch = "wasm32"))]
+                if pipelined {
+                    let bpp = reader.bpp();
+                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+                    reader = pipeline::run(reader, h, stage_pulse, |y, f| {
+                        pipeline::unfilter_into(&mut all_pixels, y, raw_row_bytes, f, &zeros, bpp)
+                    })?;
+                    return Ok(PassthroughDone::Streamed { all_pixels, reader });
+                }
+
+                let mut paced = Paced::new(stage_pulse, row_pace);
+                // Row 0: prev is zeros (already zeroed by alloc_zeroed)
+                if h > 0 {
+                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
+                    match reader.next_raw_row_direct_with_pulse(
+                        &mut all_pixels[..raw_row_bytes],
+                        &zeros,
+                        stage_pulse,
+                    ) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => return Err(e),
+                        None => {
+                            return Err(at!(PngError::Truncated(
+                                "image data ends at row 0".into()
+                            )));
+                        }
+                    }
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+
+                // Rows 1..h: prev is the previous row in the output buffer
+                for y in 1..h {
+                    let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
+                    let prev = &prev_part[(y - 1) * raw_row_bytes..];
+                    let dest = &mut cur_part[..raw_row_bytes];
+                    match reader.next_raw_row_direct_with_pulse(dest, prev, stage_pulse) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => return Err(e),
+                        None => {
+                            return Err(at!(PngError::Truncated(alloc::format!(
+                                "image data ends at row {y}"
+                            ))));
+                        }
+                    }
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+                reader.finish_stream_with_pulse(stage_pulse)?;
+                Ok(PassthroughDone::Streamed { all_pixels, reader })
+            },
+        );
+        let done = stages.complete_classified(decode_res, crate::error::is_stop_err)?;
+
+        return match done {
+            PassthroughDone::Direct {
+                all_pixels,
+                mut parsed,
+            } => {
                 let mut warnings = parsed.chunk_warnings;
+                row::finish_metadata_from_data(
+                    data,
+                    first_idat_pos,
+                    &mut parsed.ancillary,
+                    limits.skip_critical_chunk_crc,
+                    &mut warnings,
+                );
                 let info = build_png_info(&ihdr, &mut parsed.ancillary);
                 warnings.extend(crate::decode::detect_color_warnings(
                     parsed.ancillary.srgb_intent,
@@ -457,86 +556,35 @@ pub(crate) fn decode_png(
                 ));
                 let pixels =
                     build_pixel_buffer(&ihdr, &parsed.ancillary, OutBuf::U8(all_pixels), w, h)?;
-                return Ok(PngDecodeOutput {
+                Ok(PngDecodeOutput {
                     pixels,
                     info,
                     warnings,
-                });
+                })
             }
-        }
-
-        // Standard streaming / 2t pipelined path. (One-shot passthrough was
-        // measured slower than L2-resident streaming on 12 MP RGB8 images
-        // because inflating 36 MiB into RAM and re-sweeping to unfilter exceeds
-        // L3 cache.)
-        let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
-        let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
-        let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
-
-        // `pipeline::run` and its thread code are never instantiated on wasm32.
-        #[cfg(not(target_arch = "wasm32"))]
-        if pipelined {
-            let bpp = reader.bpp();
-            let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
-            reader = pipeline::run(reader, h, cancel, |y, f| {
-                pipeline::unfilter_into(&mut all_pixels, y, raw_row_bytes, f, &zeros, bpp)
-            })?;
-        }
-
-        // Row 0: prev is zeros (already zeroed by alloc_zeroed)
-        if h > 0 && !pipelined {
-            let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
-            match reader.next_raw_row_direct(&mut all_pixels[..raw_row_bytes], &zeros) {
-                Some(Ok(())) => {}
-                Some(Err(e)) => return Err(e),
-                None => {
-                    return Err(at!(PngError::Truncated("image data ends at row 0".into())));
-                }
+            PassthroughDone::Streamed {
+                all_pixels,
+                mut reader,
+            } => {
+                reader.finish_metadata();
+                let mut warnings = reader.collect_decode_warnings();
+                let ancillary = reader.ancillary_mut();
+                let info = build_png_info(&ihdr, ancillary);
+                warnings.extend(crate::decode::detect_color_warnings(
+                    ancillary.srgb_intent,
+                    ancillary.gamma,
+                    ancillary.chrm.as_ref(),
+                    ancillary.cicp.as_ref(),
+                    ancillary.icc_profile.as_deref(),
+                ));
+                let pixels = build_pixel_buffer(&ihdr, ancillary, OutBuf::U8(all_pixels), w, h)?;
+                Ok(PngDecodeOutput {
+                    pixels,
+                    info,
+                    warnings,
+                })
             }
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
-
-        // Rows 1..h: prev is the previous row in the output buffer
-        for y in (1..h).filter(|_| !pipelined) {
-            let (prev_part, cur_part) = all_pixels.split_at_mut(y * raw_row_bytes);
-            let prev = &prev_part[(y - 1) * raw_row_bytes..];
-            let dest = &mut cur_part[..raw_row_bytes];
-            match reader.next_raw_row_direct(dest, prev) {
-                Some(Ok(())) => {}
-                Some(Err(e)) => return Err(e),
-                None => {
-                    return Err(at!(PngError::Truncated(alloc::format!(
-                        "image data ends at row {y}"
-                    ))));
-                }
-            }
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-        }
-
-        if !pipelined {
-            reader.finish_stream()?;
-        }
-        reader.finish_metadata();
-
-        let mut warnings = reader.collect_decode_warnings();
-        let ancillary = reader.ancillary_mut();
-        let info = build_png_info(&ihdr, ancillary);
-
-        warnings.extend(crate::decode::detect_color_warnings(
-            ancillary.srgb_intent,
-            ancillary.gamma,
-            ancillary.chrm.as_ref(),
-            ancillary.cicp.as_ref(),
-            ancillary.icc_profile.as_deref(),
-        ));
-
-        let pixels = build_pixel_buffer(&ihdr, ancillary, OutBuf::U8(all_pixels), w, h)?;
-
-        return Ok(PngDecodeOutput {
-            pixels,
-            info,
-            warnings,
-        });
+        };
     }
 
     // General path for all other formats: each unfiltered row is expanded
@@ -556,83 +604,172 @@ pub(crate) fn decode_png(
     // Full-image buffer sized from the (untrusted) IHDR → default fallible.
     let mut buf = OutBuf::alloc(alloc_pref, out_total, ihdr.bit_depth == 16)?;
 
-    // Parallel decode of an `iDOT` segment table, when present and worth it.
-    let sink = if expander.is_copy() {
-        idot::Sink::Raw
-    } else {
-        idot::Sink::Post {
-            expander: &expander,
-        }
-    };
-    let parallel_done = matches!(
-        try_idot_parallel_parsed(
-            data,
-            &ihdr,
-            parsed.idot.as_deref(),
-            limits,
-            sink,
-            buf.bytes_mut(),
-            out_row_bytes,
-            cancel,
-        )?,
-        idot::Outcome::Done
-    );
+    let (mut stages, [decode_key]) =
+        Stages::define(pulse, [PhaseSpec::new("decode", 1, Total::Exact(h as u64))]);
+    let stage = stages.begin(decode_key);
 
-    if parallel_done {
-        row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
-        let mut warnings = parsed.chunk_warnings;
-        let info = build_png_info(&ihdr, &mut parsed.ancillary);
-        let pixels = build_pixel_buffer(&ihdr, &parsed.ancillary, buf, w, h)?;
-        warnings.extend(crate::decode::detect_color_warnings(
-            parsed.ancillary.srgb_intent,
-            parsed.ancillary.gamma,
-            parsed.ancillary.chrm.as_ref(),
-            parsed.ancillary.cicp.as_ref(),
-            parsed.ancillary.icc_profile.as_deref(),
-        ));
-        return Ok(PngDecodeOutput {
-            pixels,
-            info,
-            warnings,
-        });
+    enum GeneralDone<'a> {
+        Direct {
+            parsed: row::ParsedHeader,
+            checksum_matched: Option<bool>,
+        },
+        Streamed(RowDecoder<'a>),
     }
 
-    let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+    let decode_res = stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<GeneralDone<'_>> {
+            // Parallel decode of an `iDOT` segment table, when present and worth it.
+            let sink = if expander.is_copy() {
+                idot::Sink::Raw
+            } else {
+                idot::Sink::Post {
+                    expander: &expander,
+                }
+            };
+            if matches!(
+                try_idot_parallel_parsed(
+                    data,
+                    &ihdr,
+                    parsed.idot.as_deref(),
+                    limits,
+                    sink,
+                    buf.bytes_mut(),
+                    out_row_bytes,
+                    stage_pulse,
+                )?,
+                idot::Outcome::Done
+            ) {
+                return Ok(GeneralDone::Direct {
+                    parsed,
+                    checksum_matched: None,
+                });
+            }
 
-    // Single-IDAT one-shot tail-of-buffer fast path for expanding formats
-    // (e.g. Palette8 → RGB8/RGBA8, Gray+tRNS, RGB+tRNS, PackedGray) where the
-    // filtered stream fits in the tail of the output buffer with zero extra alloc.
-    if !pipelined
-        && !expander.is_copy()
-        && out_row_bytes >= stride
-        && h > 0
-        && let Some(idat) = single_idat_slice(data, first_idat_pos)
-        && let Some(filtered_total) = stride.checked_mul(h)
-        && filtered_total <= out_total
-    {
-        let tail_start = out_total - filtered_total;
-        let policy = checksum_policy_for(limits.skip_decompression_checksum, false);
-        if let OneshotOutcome::Done { checksum_matched } = try_oneshot_inflate(
-            idat,
-            &mut buf.bytes_mut()[tail_start..out_total],
-            filtered_total,
-            policy,
-            cancel,
-        )? {
-            unfilter_tail_and_expand(
-                buf.bytes_mut(),
-                tail_start,
-                h,
-                stride,
-                raw_row_bytes,
-                out_row_bytes,
-                bpp,
-                &expander,
-                alloc_pref,
-                cancel,
-            )?;
-            row::finish_metadata_from_data(data, first_idat_pos, &mut parsed.ancillary);
+            let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+
+            // Single-IDAT one-shot tail-of-buffer fast path for expanding formats
+            // (e.g. Palette8 → RGB8/RGBA8, Gray+tRNS, RGB+tRNS, PackedGray) where the
+            // filtered stream fits in the tail of the output buffer with zero extra alloc.
+            if !pipelined
+                && !expander.is_copy()
+                && out_row_bytes >= stride
+                && h > 0
+                && let Some(idat) = single_idat_slice(data, first_idat_pos)
+                && let Some(filtered_total) = stride.checked_mul(h)
+                && filtered_total <= out_total
+            {
+                let tail_start = out_total - filtered_total;
+                let policy = checksum_policy_for(limits.skip_decompression_checksum, false);
+                if let OneshotOutcome::Done { checksum_matched } = try_oneshot_inflate(
+                    idat,
+                    &mut buf.bytes_mut()[tail_start..out_total],
+                    filtered_total,
+                    policy,
+                    stage_pulse,
+                )? {
+                    unfilter_tail_and_expand(
+                        buf.bytes_mut(),
+                        tail_start,
+                        h,
+                        stride,
+                        raw_row_bytes,
+                        out_row_bytes,
+                        bpp,
+                        &expander,
+                        alloc_pref,
+                        stage_pulse,
+                    )?;
+                    return Ok(GeneralDone::Direct {
+                        parsed,
+                        checksum_matched,
+                    });
+                }
+            }
+
+            let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
+            let row_pace = (h as u64 / 32).clamp(1, 16);
+
+            // `pipeline::run` and its thread code are never instantiated on wasm32.
+            #[cfg(not(target_arch = "wasm32"))]
+            if pipelined {
+                let bpp = reader.bpp();
+                let out = buf.bytes_mut();
+                if expander.is_copy() {
+                    let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
+                    reader = pipeline::run(reader, h, stage_pulse, |y, f| {
+                        pipeline::unfilter_into(out, y, out_row_bytes, f, &zeros, bpp)
+                    })?;
+                } else {
+                    let mut prev = alloc::vec![0u8; raw_row_bytes];
+                    let mut cur = alloc::vec![0u8; raw_row_bytes];
+                    reader = pipeline::run(reader, h, stage_pulse, |y, f| {
+                        row::unfilter_row_from(f[0], &f[1..], &mut cur, &prev, bpp)?;
+                        expander.expand(&cur, &mut out[y * out_row_bytes..(y + 1) * out_row_bytes]);
+                        core::mem::swap(&mut cur, &mut prev);
+                        Ok(())
+                    })?;
+                }
+                return Ok(GeneralDone::Streamed(reader));
+            }
+
+            let out = buf.bytes_mut();
+            let end = |y: usize| {
+                at!(PngError::Truncated(alloc::format!(
+                    "image data ends at row {y}"
+                )))
+            };
+            let mut paced = Paced::new(stage_pulse, row_pace);
+            if expander.is_copy() {
+                // Output rows are the raw rows: unfilter in place, using the
+                // previous output row as the filter's predecessor.
+                let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
+                for y in 0..h {
+                    let (done, rest) = out.split_at_mut(y * out_row_bytes);
+                    let prev = if y == 0 {
+                        &zeros[..]
+                    } else {
+                        &done[(y - 1) * out_row_bytes..]
+                    };
+                    match reader.next_raw_row_direct_with_pulse(
+                        &mut rest[..out_row_bytes],
+                        prev,
+                        stage_pulse,
+                    ) {
+                        Some(r) => r?,
+                        None => return Err(end(y)),
+                    }
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            } else {
+                for (y, row) in out.chunks_exact_mut(out_row_bytes).enumerate() {
+                    match reader.next_raw_row_with_pulse(stage_pulse) {
+                        Some(r) => expander.expand(r?, row),
+                        None => return Err(end(y)),
+                    }
+                    paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                }
+            }
+            paced.finish().map_err(|e| at!(PngError::from(e)))?;
+            reader.finish_stream_with_pulse(stage_pulse)?;
+            Ok(GeneralDone::Streamed(reader))
+        },
+    );
+    let done = stages.complete_classified(decode_res, crate::error::is_stop_err)?;
+
+    match done {
+        GeneralDone::Direct {
+            mut parsed,
+            checksum_matched,
+        } => {
             let mut warnings = parsed.chunk_warnings;
+            row::finish_metadata_from_data(
+                data,
+                first_idat_pos,
+                &mut parsed.ancillary,
+                limits.skip_critical_chunk_crc,
+                &mut warnings,
+            );
             if checksum_matched == Some(false) {
                 warnings.push(crate::decode::PngWarning::DecompressionChecksumSkipped);
             }
@@ -645,97 +782,32 @@ pub(crate) fn decode_png(
                 parsed.ancillary.cicp.as_ref(),
                 parsed.ancillary.icc_profile.as_deref(),
             ));
-            return Ok(PngDecodeOutput {
+            Ok(PngDecodeOutput {
                 pixels,
                 info,
                 warnings,
-            });
+            })
+        }
+        GeneralDone::Streamed(mut reader) => {
+            reader.finish_metadata();
+            let mut warnings = reader.collect_decode_warnings();
+            let ancillary = reader.ancillary_mut();
+            let info = build_png_info(&ihdr, ancillary);
+            let pixels = build_pixel_buffer(&ihdr, ancillary, buf, w, h)?;
+            warnings.extend(crate::decode::detect_color_warnings(
+                ancillary.srgb_intent,
+                ancillary.gamma,
+                ancillary.chrm.as_ref(),
+                ancillary.cicp.as_ref(),
+                ancillary.icc_profile.as_deref(),
+            ));
+            Ok(PngDecodeOutput {
+                pixels,
+                info,
+                warnings,
+            })
         }
     }
-
-    let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
-
-    // `pipeline::run` and its thread code are never instantiated on wasm32.
-    #[cfg(not(target_arch = "wasm32"))]
-    if pipelined {
-        let bpp = reader.bpp();
-        let out = buf.bytes_mut();
-        if expander.is_copy() {
-            let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
-            reader = pipeline::run(reader, h, cancel, |y, f| {
-                pipeline::unfilter_into(out, y, out_row_bytes, f, &zeros, bpp)
-            })?;
-        } else {
-            let mut prev = alloc::vec![0u8; raw_row_bytes];
-            let mut cur = alloc::vec![0u8; raw_row_bytes];
-            reader = pipeline::run(reader, h, cancel, |y, f| {
-                row::unfilter_row_from(f[0], &f[1..], &mut cur, &prev, bpp)?;
-                expander.expand(&cur, &mut out[y * out_row_bytes..(y + 1) * out_row_bytes]);
-                core::mem::swap(&mut cur, &mut prev);
-                Ok(())
-            })?;
-        }
-    }
-
-    if !pipelined {
-        let out = buf.bytes_mut();
-        let end = |y: usize| {
-            at!(PngError::Truncated(alloc::format!(
-                "image data ends at row {y}"
-            )))
-        };
-        if expander.is_copy() {
-            // Output rows are the raw rows: unfilter in place, using the
-            // previous output row as the filter's predecessor.
-            let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, out_row_bytes)?;
-            for y in 0..h {
-                let (done, rest) = out.split_at_mut(y * out_row_bytes);
-                let prev = if y == 0 {
-                    &zeros[..]
-                } else {
-                    &done[(y - 1) * out_row_bytes..]
-                };
-                match reader.next_raw_row_direct(&mut rest[..out_row_bytes], prev) {
-                    Some(r) => r?,
-                    None => return Err(end(y)),
-                }
-                cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            }
-        } else {
-            for (y, row) in out.chunks_exact_mut(out_row_bytes).enumerate() {
-                match reader.next_raw_row() {
-                    Some(r) => expander.expand(r?, row),
-                    None => return Err(end(y)),
-                }
-                cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            }
-        }
-    }
-
-    if !pipelined {
-        reader.finish_stream()?;
-    }
-    reader.finish_metadata();
-
-    let mut warnings = reader.collect_decode_warnings();
-
-    let ancillary = reader.ancillary_mut();
-    let info = build_png_info(&ihdr, ancillary);
-    let pixels = build_pixel_buffer(&ihdr, ancillary, buf, w, h)?;
-
-    warnings.extend(crate::decode::detect_color_warnings(
-        ancillary.srgb_intent,
-        ancillary.gamma,
-        ancillary.chrm.as_ref(),
-        ancillary.cicp.as_ref(),
-        ancillary.icc_profile.as_deref(),
-    ));
-
-    Ok(PngDecodeOutput {
-        pixels,
-        info,
-        warnings,
-    })
 }
 
 /// Run the `iDOT` parallel decoder if the file has a usable segment table and
@@ -749,14 +821,14 @@ pub(crate) fn try_idot_parallel_parsed(
     sink: idot::Sink<'_>,
     out: &mut [u8],
     dst_stride: usize,
-    cancel: &dyn Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<idot::Outcome> {
     // wasm32 never plans parallel workers (`idot::plan_workers` is `None`
     // there); returning early also keeps `decode_parallel`'s thread code out
     // of wasm builds entirely.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (data, ihdr, segs, limits, sink, out, dst_stride, cancel);
+        let _ = (data, ihdr, segs, limits, sink, out, dst_stride, pulse);
         return Ok(idot::Outcome::Fallback);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -793,7 +865,7 @@ pub(crate) fn try_idot_parallel_parsed(
             dst_stride,
             limits.skip_critical_chunk_crc,
             pin.as_ref(),
-            cancel,
+            pulse,
         )
     }
 }
@@ -825,7 +897,7 @@ pub(crate) fn try_decode_stored_into(
     dst_stride: usize,
     bpp: usize,
     alloc_pref: zencodec::resources::AllocPreference,
-    cancel: &dyn Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> Option<crate::error::Result<()>> {
     let (zlib_owned, zlib_ref, spans) = match parse_stored_stream(
         file_data,
@@ -849,6 +921,8 @@ pub(crate) fn try_decode_stored_into(
         Ok(v) => v,
         Err(e) => return Some(Err(e)),
     };
+    let row_pace = (height as u64 / 32).clamp(1, 16);
+    let mut paced = how_far::Paced::new(pulse, row_pace);
 
     for y in 0..height {
         let fb = cursor.read_byte(zlib);
@@ -869,9 +943,12 @@ pub(crate) fn try_decode_stored_into(
                 }
             }
         }
-        if let Err(e) = cancel.check() {
+        if let Err(e) = paced.step(1) {
             return Some(Err(at!(PngError::from(e))));
         }
+    }
+    if let Err(e) = paced.finish() {
+        return Some(Err(at!(PngError::from(e))));
     }
 
     Some(Ok(()))
@@ -888,7 +965,7 @@ fn try_decode_stored(
     raw_row_bytes: usize,
     bpp: usize,
     alloc_pref: zencodec::resources::AllocPreference,
-    cancel: &dyn Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> Option<crate::error::Result<Vec<u8>>> {
     let (zlib_owned, zlib_ref, spans) = match parse_stored_stream(
         file_data,
@@ -925,6 +1002,8 @@ fn try_decode_stored(
         Ok(v) => v,
         Err(e) => return Some(Err(e)),
     };
+    let row_pace = (height as u64 / 32).clamp(1, 16);
+    let mut paced = how_far::Paced::new(pulse, row_pace);
 
     for y in 0..height {
         // Read filter byte
@@ -952,9 +1031,12 @@ fn try_decode_stored(
                 }
             }
         }
-        if let Err(e) = cancel.check() {
+        if let Err(e) = paced.step(1) {
             return Some(Err(at!(PngError::from(e))));
         }
+    }
+    if let Err(e) = paced.finish() {
+        return Some(Err(at!(PngError::from(e))));
     }
 
     Some(Ok(all_pixels))
@@ -1194,10 +1276,9 @@ impl<'a> SpanCursor<'a> {
 fn decode_interlaced_to_output(
     data: &[u8],
     config: &crate::decode::PngDecodeConfig,
-    cancel: &dyn Stop,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngDecodeOutput> {
-    let (ihdr, mut ancillary, pixels, _fmt, mut warnings) =
-        decode_interlaced(data, config, cancel)?;
+    let (ihdr, mut ancillary, pixels, _fmt, mut warnings) = decode_interlaced(data, config, pulse)?;
     let w = ihdr.width as usize;
     let h = ihdr.height as usize;
     let info = build_png_info(&ihdr, &mut ancillary);

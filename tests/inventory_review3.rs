@@ -379,7 +379,9 @@ fn r3_stream_breaks_after_the_last_row() {
         idat.detail(),
         leaf_over(&inv, &with, SECRET)
     );
-    assert_eq!(pixels(&a.unwrap()), pixels(&b));
+    assert!(a.is_err(), "malformed DEFLATE must fail in permissive mode");
+    assert!(s.is_err(), "malformed DEFLATE must fail in strict mode");
+    assert_eq!(pixels(&b), raw[1..]);
     // The fix's claim: nothing after the rows is consumed.
     assert!(
         !consumed_over(&inv, &with, SECRET),
@@ -395,10 +397,9 @@ fn r3_stream_breaks_after_the_last_row() {
     eprintln!("children: {kids:?}");
 }
 
-/// fcTL followed by a non-fdAT chunk: FdatSource::new does not check the type, so the
-/// animation decoder reads that chunk's data as frame data.
+/// Only fdAT chunks can supply compressed APNG frame data.
 #[test]
-fn r3_chunk_after_fctl_is_read_as_frame_data() {
+fn r3_chunk_after_fctl_must_have_the_frame_data_type() {
     let fctl = |seq: u32| {
         let mut d = seq.to_be_bytes().to_vec();
         d.extend_from_slice(&2u32.to_be_bytes());
@@ -422,23 +423,16 @@ fn r3_chunk_after_fctl_is_read_as_frame_data() {
     };
     let real = mk(b"fdAT");
     let fake = mk(b"zzZz");
-    let fr = frames(&real);
-    let ff = frames(&fake);
+    assert_eq!(frames(&real).len(), 2);
+    let error = zenpng::decode_apng(
+        &fake,
+        &zenpng::PngDecodeConfig::default(),
+        &enough::Unstoppable,
+    )
+    .expect_err("private ancillary chunk cannot substitute for fdAT");
+    assert!(error.to_string().contains("frame has no fdAT"), "{error}");
     let inv = inv_with(&fake, None);
-    let p = &parts_of(&inv, b"zzZz")[0];
-    eprintln!(
-        "frames equal={} ; zzZz part {:?} {:?}",
-        fr == ff,
-        p.disposition(),
-        p.detail()
-    );
-    assert_eq!(fr, ff, "the decoder reads the zzZz chunk as frame data");
-    assert_eq!(p.disposition(), D::ImageData, "{inv}");
-    assert!(
-        p.detail()
-            .unwrap()
-            .contains("does not check the chunk type")
-    );
+    assert_ne!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
 }
 
 /// Frame accounting: acTL=1 with a pre-IDAT fcTL (IDAT is frame 0); a later fcTL+fdAT is
@@ -500,10 +494,9 @@ fn r3_small_frame_excess_is_cut() {
     assert!(!consumed_over(&inv, &v, SECRET));
 }
 
-/// The chunk after an fcTL is frame data whatever its type, so junk after its zlib stream gets
-/// the same end placement as an fdAT.
+/// An unrelated ancillary chunk never contributes APNG frame data.
 #[test]
-fn r3_untyped_frame_chunk_gets_zlib_end_placement() {
+fn r3_untyped_frame_chunk_is_not_frame_data() {
     let fctl = {
         let mut d = 1u32.to_be_bytes().to_vec();
         d.extend_from_slice(&2u32.to_be_bytes());
@@ -524,7 +517,10 @@ fn r3_untyped_frame_chunk_gets_zlib_end_placement() {
     v.extend(chunk(b"zzZz", &fd));
     v.extend(chunk(b"IEND", &[]));
     let inv = inv_with(&v, None);
-    assert_eq!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
+    assert_ne!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
+    assert!(
+        zenpng::decode_apng(&v, &zenpng::PngDecodeConfig::strict(), &enough::Unstoppable).is_err()
+    );
     assert!(!consumed_over(&inv, &v, SECRET), "{inv}");
 }
 

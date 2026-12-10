@@ -22,8 +22,8 @@
 //! compression **effort** ([`Compression`]) — exactly the one axis
 //! [`crate::sweep::SweepVariant`] varies. `parallel` is included because
 //! it is a public encoder setter ([`EncodeConfig::with_parallel`]) that a
-//! picker may want to drive, even though the byte-identity sweep pins it
-//! off (thread-dependent chunking is not a rate-distortion knob — see
+//! picker may want to drive. The sweep pins serial execution by default
+//! and identifies explicit parallel experiments separately (see
 //! `crate::sweep`).
 
 #![cfg(feature = "__expert")]

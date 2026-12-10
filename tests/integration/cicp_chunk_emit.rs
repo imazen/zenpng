@@ -165,7 +165,7 @@ fn grey_pixels_with_an_rgb_icc_stay_rgb() {
                 &bytes,
                 w,
                 h,
-                &PixelFormat::new(
+                PixelFormat::new(
                     zenpixels::SampleLayout::RGB8,
                     zenpixels::ColorSpace::DISPLAY_P3,
                 )

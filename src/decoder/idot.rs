@@ -24,7 +24,7 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 
 #[cfg(not(target_arch = "wasm32"))]
-use enough::Stop;
+use how_far::{Complete, Execution, Outcome as PulseOutcome, Paced, PhaseSpec, Pulse, Total};
 #[allow(unused_imports)]
 use whereat::at;
 
@@ -280,7 +280,7 @@ pub(crate) fn decode_parallel(
     dst_stride: usize,
     skip_crc: bool,
     pin: Option<&crate::affinity::Pin>,
-    cancel: &dyn Stop,
+    pulse: &dyn Pulse,
 ) -> Result<Outcome, whereat::At<PngError>> {
     let raw_row_bytes = ihdr.raw_row_bytes()?;
     let stride = ihdr.stride()?;
@@ -302,20 +302,28 @@ pub(crate) fn decode_parallel(
         ihdr.height == 0 || out.len() >= (ihdr.height as usize - 1) * dst_stride + out_row_bytes
     );
 
-    // One work unit per segment, claimed dynamically: a worker on a fast
-    // core simply takes more segments. The last segment takes the remainder
-    // of `out` because strided caller buffers need not include trailing
-    // padding after the final row.
+    // One work unit + dedicated child pulse span per segment, claimed dynamically.
+    let specs: Vec<PhaseSpec<'_>> = segs
+        .iter()
+        .map(|seg| {
+            PhaseSpec::new(
+                "strip",
+                u64::from(seg.rows).max(1),
+                Total::Exact(u64::from(seg.rows)),
+            )
+        })
+        .collect();
+    let children = pulse.plan(Execution::ForkJoin, &specs);
     let mut units = Vec::with_capacity(segs.len());
     let mut rest = out;
     let last_idx = segs.len().saturating_sub(1);
-    for (i, seg) in segs.iter().enumerate() {
+    for ((i, seg), child) in segs.iter().enumerate().zip(children) {
         if i == last_idx {
-            units.push((i, rest));
+            units.push((i, rest, child));
             break;
         }
         let (a, b) = rest.split_at_mut(seg.rows as usize * dst_stride);
-        units.push((i, a));
+        units.push((i, a, child));
         rest = b;
     }
     let queue = std::sync::Mutex::new(units.into_iter());
@@ -333,9 +341,16 @@ pub(crate) fn decode_parallel(
             if abort.load(core::sync::atomic::Ordering::Relaxed) {
                 break;
             }
-            let Some((i, slice)) = queue.lock().ok().and_then(|mut q| q.next()) else {
+            let Some((i, slice, child)) = queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
+            else {
                 break;
             };
+            if let Err(err) = child.start() {
+                pulse.record_issue(err);
+            }
             let r = run_worker(
                 file,
                 &segs[i..=i],
@@ -344,10 +359,18 @@ pub(crate) fn decode_parallel(
                 geo,
                 sink,
                 slice,
-                cancel,
+                &child,
             );
-            if r.is_err() {
-                abort.store(true, core::sync::atomic::Ordering::Relaxed);
+            match &r {
+                Ok(_) => child.complete_as(PulseOutcome::Succeeded),
+                Err(WorkerErr::Cancelled(_)) => {
+                    child.complete_as(PulseOutcome::Cancelled);
+                    abort.store(true, core::sync::atomic::Ordering::Relaxed);
+                }
+                Err(WorkerErr::Fallback) => {
+                    child.complete_as(PulseOutcome::Failed);
+                    abort.store(true, core::sync::atomic::Ordering::Relaxed);
+                }
             }
             done.push((i, r));
         }
@@ -396,6 +419,13 @@ pub(crate) fn decode_parallel(
         }
         all
     });
+    // Discharge any unclaimed segment child spans so none are recorded as Abandoned.
+    for (_, _, child) in queue
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        child.complete_inferred(PulseOutcome::NotRun);
+    }
     results.sort_by_key(|r| r.0);
     if results.len() != n {
         // Aborted before every segment ran; the failure is in `results`.
@@ -459,7 +489,7 @@ fn run_worker(
     geo: Geometry,
     sink: Sink<'_>,
     out: &mut [u8],
-    cancel: &dyn Stop,
+    pulse: &dyn Pulse,
 ) -> Result<WorkerOk, WorkerErr> {
     let mut adlers = Vec::with_capacity(segs.len());
     let mut footer = None;
@@ -487,15 +517,27 @@ fn run_worker(
             geo.skip_crc,
         )
         .map_err(|_| WorkerErr::Fallback)?;
-        let mut dec = zenflate::png::StripDecoder::new(source, is_image_first, geo.capacity);
+        let mut dec = if is_image_first {
+            zenflate::png::StripDecoder::first_strip(source)
+        } else {
+            zenflate::png::StripDecoder::continuation_strip(source)
+        }
+        .with_capacity(geo.capacity);
+        let row_pace = (u64::from(seg.rows) / 16).clamp(1, 16);
+        let mut paced = Paced::new(pulse, row_pace);
 
-        for r in 0..seg.rows as usize {
+        for _r in 0..seg.rows as usize {
             // Fill until a whole filtered row is available.
             while dec.peek().len() < geo.stride {
                 if dec.is_done() {
                     return Err(WorkerErr::Fallback);
                 }
-                dec.fill().map_err(|_| WorkerErr::Fallback)?;
+                dec.fill_with_pulse(pulse).map_err(|e| match e {
+                    zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                        reason,
+                    )) => WorkerErr::Cancelled(at!(PngError::from(reason))),
+                    _ => WorkerErr::Fallback,
+                })?;
             }
             let peeked = dec.peek();
             let filter = peeked[0];
@@ -539,16 +581,25 @@ fn run_worker(
             }
             dec.advance(geo.stride);
             out_row += 1;
-            if r % 16 == 0 {
-                cancel
-                    .check()
-                    .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
-            }
+            paced
+                .step(1)
+                .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
         }
+        paced
+            .finish()
+            .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
 
         // Drain: the segment must end exactly here, with no extra rows.
         while !dec.is_done() {
-            let n = dec.fill().map_err(|_| WorkerErr::Fallback)?.len();
+            let n = dec
+                .fill_with_pulse(pulse)
+                .map_err(|e| match e {
+                    zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                        reason,
+                    )) => WorkerErr::Cancelled(at!(PngError::from(reason))),
+                    _ => WorkerErr::Fallback,
+                })?
+                .len();
             if n > 0 {
                 return Err(WorkerErr::Fallback);
             }

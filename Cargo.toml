@@ -11,48 +11,45 @@ repository = "https://github.com/imazen/zenpng"
 readme = "README.crates.md"
 include = [
     "/src/**",
-    "/examples/**",
     "/README.crates.md",
     "/CHANGELOG.md",
     "/LICENSE*",
 ]
 
 [dependencies]
-# The zencodec 0.2 family: version edges, resolved by each root's own
-# [patch.crates-io] (dependency patch tables do not propagate).
-zencodec-coroutine = { version = "0.1.0", optional = true }
-zenmeta = { version = "0.1.0", default-features = false }
+zencodec-coroutine = { version = "0.1", optional = true }
+zenmeta = { version = "0.1", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 rgb = { version = "0.8.53", default-features = false, features = ["as-bytes"] }
 imgref = "1.12.3"
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
 enough = "0.4.5"
 zencodec = { version = ">=0.2.0, <0.3.0" }
-zenpixels = { version = ">=0.5.0, <0.6.0", default-features = false, features = ["icc", "imgref"] }
+zenpixels = { version = ">=0.6.0, <0.7.0", default-features = false, features = ["icc", "imgref"] }
 # Balanced PNG emission has supplied PQ ICC companions even without `cms`.
-# In 0.5 the profile database is opt-in, so preserve that contract explicitly.
-zenpixels-convert = { version = ">=0.5.0, <0.6.0", features = ["icc-db", "imgref", "rgb"] }
-zenquant = { version = "0.1.3", optional = true }
+# The profile database is opt-in, so preserve that contract explicitly.
+zenpixels-convert = { version = ">=0.6.1, <0.7.0", features = ["icc-db", "imgref", "rgb"] }
+zenquant = { version = "0.1.4", optional = true }
 imagequant = { version = "4", optional = true }
 quantette = { version = "0.6.0", optional = true, default-features = false, features = ["kmeans", "std"] }
 whereat = "0.1.5"
-zenflate = { version = "0.4.1" }
+zenflate = "0.6.0"
 memchr = { version = "2.8.0", default-features = false }
-garb = { version = "0.2.9" }
+garb = { version = "0.3.0" }
 archmage = { version = "0.9.33", default-features = false, features = ["macros", "std", "avx512"] }
 magetypes = { version = "0.9.33", default-features = false, features = ["std", "w512", "avx512"] }
 safe_unaligned_simd = { version = "0.2.5", default-features = false }
-linear-srgb = "0.6.13"
-zenzop = { version = "0.4.2", optional = true, default-features = false, features = ["zlib", "std"] }
+linear-srgb = "0.7.1"
+how-far = "0.1.0"
 # zennode = { git = "https://github.com/imazen/zennode.git", optional = true, default-features = false, features = ["derive"] }
-almost-enough = { version = "0.4.5", features = ["std"] }
 
 # Pins parallel-decode workers to one CPU core tier (safe syscall wrappers).
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.5", default-features = false, features = ["std", "thread"] }
 
 [dev-dependencies]
-zencodec-io = { version = "0.1.0", features = ["std"] }
+almost-enough = { version = "0.4.5", features = ["std"] }
+zencodec-io = { version = "0.1", features = ["std"] }
 png = "0.18"
 # image-rs/image-png main, for benches/vs_png.rs (pinned commit; 2026-10-05).
 png_main = { package = "png", git = "https://github.com/image-rs/image-png", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
@@ -63,12 +60,14 @@ miniz_oxide = "0.9.1"
 fdeflate = "0.3.7"
 zopfli = "0.8"
 lodepng = "3.12.2"
-# The root patch keeps the conformance harness and codec on one trait source.
 zencodec-testkit = ">=0.2.0, <0.3.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 codec-corpus = "1.0.2"
-libdeflater = "1.25"
+# Freeze the comparison oracle and its bundled C library together. Newer sys
+# releases require C11 on MSVC and reject the current cross i686 GCC target.
+libdeflater = "=1.25.2"
+libdeflate-sys = "=1.25.2"
 zenbench = "0.1.12"
 # Pareto-bench competitors (benches/pareto.rs only).
 zune-png = "0.5.2"
@@ -94,8 +93,9 @@ quantize = ["dep:zenquant"]
 imagequant = ["dep:imagequant"]
 quantette = ["dep:quantette"]
 joint = ["quantize", "zenquant/joint"]
-unchecked = ["zenflate/unchecked"]
-zopfli = ["dep:zenzop"]
+# Deprecated compatibility feature: zenflate 0.6.0's built-in Zopfli-beating
+# FullOptimal engine is now always available without an external crate.
+zopfli = []
 # Deprecated no-op stub: `zencodec` has been a required (always-on) dependency
 # since 0.2.0, so this feature gates nothing. Kept for one release cycle so
 # downstream `--features zencodec` (e.g. zenpipe/zencodecs) still resolves
@@ -190,18 +190,4 @@ required-features = ["_dev"]
 [[bench]]
 name = "stream_and_apng"
 harness = false
-
-[patch.crates-io]
-# One zencodec family revision for the zenpixels 0.5 interchange types.
-# These patches also resolve the unpublished I/O, coroutine and metadata crates.
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zencodec-io = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zencodec-coroutine = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zencodec-testkit = { git = "https://github.com/imazen/zencodec", rev = "41b7999542b8f3cbb34e0230139ae4c59e237e0c" }
-zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zenpixels-convert = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
-# Retain main's strip-compression API source.
-zenflate = { git = "https://github.com/imazen/zenflate", rev = "7270e38faca9cdbae793938fa229d40ac4fe4c39" }
 

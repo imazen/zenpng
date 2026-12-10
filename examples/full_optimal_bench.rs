@@ -201,34 +201,36 @@ fn main() {
         );
     }
 
-    // zenzop at various iteration counts
-    #[cfg(feature = "zopfli")]
-    {
-        for &(label, iters) in &[
-            ("zenzop enhanced 15i", 15u64),
-            ("zenzop enhanced 30i", 30),
-            ("zenzop enhanced 60i", 60),
-        ] {
-            let start = Instant::now();
-            let mut options = zenzop::Options::default();
-            options.iteration_count = core::num::NonZeroU64::new(iters).unwrap();
-            options.enhanced = true;
-            let mut encoder =
-                zenzop::ZlibEncoder::with_stop(options, Vec::new(), &Unstoppable).unwrap();
-            std::io::Write::write_all(&mut encoder, &filtered_bytes).unwrap();
-            let result = encoder.finish().unwrap();
-            let len = result.into_inner().len();
-            let elapsed = start.elapsed();
-            let diff = len as f64 - nearopt_size as f64;
-            let delta = format!("{:+.3}%", diff / nearopt_size as f64 * 100.0);
-            println!(
-                "{:<35} {:>10} {:>7.2}s {:>10}",
-                label,
-                len,
-                elapsed.as_secs_f64(),
-                delta
-            );
-        }
+    // Reference zopfli at various iteration counts
+    for &(label, iters) in &[
+        ("zopfli 15i", 15u64),
+        ("zopfli 30i", 30),
+        ("zopfli 60i", 60),
+    ] {
+        let start = Instant::now();
+        let options = zopfli::Options {
+            iteration_count: core::num::NonZeroU64::new(iters).unwrap(),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        zopfli::compress(
+            options,
+            zopfli::Format::Zlib,
+            std::io::Cursor::new(&filtered_bytes),
+            &mut out,
+        )
+        .unwrap();
+        let len = out.len();
+        let elapsed = start.elapsed();
+        let diff = len as f64 - nearopt_size as f64;
+        let delta = format!("{:+.3}%", diff / nearopt_size as f64 * 100.0);
+        println!(
+            "{:<35} {:>10} {:>7.2}s {:>10}",
+            label,
+            len,
+            elapsed.as_secs_f64(),
+            delta
+        );
     }
 }
 

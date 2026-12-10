@@ -320,19 +320,19 @@ fn partial_change_apng_output_is_byte_identical() {
 const EXPECTED: &[(&str, &str)] = &[
     (
         "sprite_on_gradient/rgb8/default/dcdefault/nobegin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgb8/default/dcdefault/begin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgb8/default/dcnone/nobegin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgb8/default/dcnone/begin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgb8/e2/dcdefault/nobegin",
@@ -416,19 +416,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_gradient/rgba8/default/dcdefault/nobegin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgba8/default/dcdefault/begin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/rgba8/default/dcnone/nobegin",
-        "70244705d4a0f0130871fff56149e60231c921b01cee3f4f46de8ecc378fb08d",
+        "e8906adbbfd1f00f517b4676b85652501b82e3ba0a026969375cd4e253a6b58e",
     ),
     (
         "sprite_on_gradient/rgba8/default/dcnone/begin",
-        "70244705d4a0f0130871fff56149e60231c921b01cee3f4f46de8ecc378fb08d",
+        "e8906adbbfd1f00f517b4676b85652501b82e3ba0a026969375cd4e253a6b58e",
     ),
     (
         "sprite_on_gradient/rgba8/e2/dcdefault/nobegin",
@@ -512,19 +512,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_gradient/bgra8/default/dcdefault/nobegin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/bgra8/default/dcdefault/begin",
-        "e63d3a1d079712d64d0f4068fa10a793d9d424c6de6eb272eb369d1de960986e",
+        "475de0cb8636d7a32e5dfafdae14d3fcd8108643699a5499f78285fdadd9c05c",
     ),
     (
         "sprite_on_gradient/bgra8/default/dcnone/nobegin",
-        "70244705d4a0f0130871fff56149e60231c921b01cee3f4f46de8ecc378fb08d",
+        "e8906adbbfd1f00f517b4676b85652501b82e3ba0a026969375cd4e253a6b58e",
     ),
     (
         "sprite_on_gradient/bgra8/default/dcnone/begin",
-        "70244705d4a0f0130871fff56149e60231c921b01cee3f4f46de8ecc378fb08d",
+        "e8906adbbfd1f00f517b4676b85652501b82e3ba0a026969375cd4e253a6b58e",
     ),
     (
         "sprite_on_gradient/bgra8/e2/dcdefault/nobegin",
@@ -768,19 +768,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_noisy_transparent/rgba8/e7/dcdefault/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/rgba8/e7/dcdefault/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/rgba8/e7/dcnone/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/rgba8/e7/dcnone/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/rgba8/e10/dcdefault/nobegin",
@@ -864,19 +864,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_noisy_transparent/bgra8/e7/dcdefault/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/bgra8/e7/dcdefault/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/bgra8/e7/dcnone/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/bgra8/e7/dcnone/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_noisy_transparent/bgra8/e10/dcdefault/nobegin",
@@ -896,19 +896,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_smooth_transparent/rgb8/default/dcdefault/nobegin",
-        "2046b2674754b273dd67d8fe9ca900ce8c5a52b48599c85e4fedf18696b5b9f8",
+        "0663842f298f9bef9d39ca4311b209fe504bdff2d038b318a125d8561107d4a5",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/default/dcdefault/begin",
-        "2046b2674754b273dd67d8fe9ca900ce8c5a52b48599c85e4fedf18696b5b9f8",
+        "0663842f298f9bef9d39ca4311b209fe504bdff2d038b318a125d8561107d4a5",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/default/dcnone/nobegin",
-        "2046b2674754b273dd67d8fe9ca900ce8c5a52b48599c85e4fedf18696b5b9f8",
+        "0663842f298f9bef9d39ca4311b209fe504bdff2d038b318a125d8561107d4a5",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/default/dcnone/begin",
-        "2046b2674754b273dd67d8fe9ca900ce8c5a52b48599c85e4fedf18696b5b9f8",
+        "0663842f298f9bef9d39ca4311b209fe504bdff2d038b318a125d8561107d4a5",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e2/dcdefault/nobegin",
@@ -960,19 +960,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e7/dcdefault/nobegin",
-        "e168fb099e2a4050aee0da94cf45be887256c6a79d3e0f9885d0a842435d9b59",
+        "91487befbe6c07efbbc7ead8789c6bc5123f1ef82cc3e43eca403a1a8a4305f4",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e7/dcdefault/begin",
-        "e168fb099e2a4050aee0da94cf45be887256c6a79d3e0f9885d0a842435d9b59",
+        "91487befbe6c07efbbc7ead8789c6bc5123f1ef82cc3e43eca403a1a8a4305f4",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e7/dcnone/nobegin",
-        "e168fb099e2a4050aee0da94cf45be887256c6a79d3e0f9885d0a842435d9b59",
+        "91487befbe6c07efbbc7ead8789c6bc5123f1ef82cc3e43eca403a1a8a4305f4",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e7/dcnone/begin",
-        "e168fb099e2a4050aee0da94cf45be887256c6a79d3e0f9885d0a842435d9b59",
+        "91487befbe6c07efbbc7ead8789c6bc5123f1ef82cc3e43eca403a1a8a4305f4",
     ),
     (
         "sprite_on_smooth_transparent/rgb8/e10/dcdefault/nobegin",
@@ -1056,19 +1056,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_smooth_transparent/rgba8/e7/dcdefault/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/rgba8/e7/dcdefault/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/rgba8/e7/dcnone/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/rgba8/e7/dcnone/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/rgba8/e10/dcdefault/nobegin",
@@ -1152,19 +1152,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "sprite_on_smooth_transparent/bgra8/e7/dcdefault/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/bgra8/e7/dcdefault/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/bgra8/e7/dcnone/nobegin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/bgra8/e7/dcnone/begin",
-        "1d893d2239eed933f34510b47e2488c537aede8aa820adfa6cf5b1583eace86d",
+        "24af6d773e9ca0ff3f20468092d8e7e5389613c347a2bb178f556f90f901c9c3",
     ),
     (
         "sprite_on_smooth_transparent/bgra8/e10/dcdefault/nobegin",
@@ -1184,19 +1184,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "semi_sprite_trail/rgb8/default/dcdefault/nobegin",
-        "7960145216e02216a1dba4eb1fc5e5735ec409fe28e95a8e6edf3b6222cae15e",
+        "05c40053b36dc5aab728e2c4a0e74da1290853c5a5a9431e52273f7d7b37272e",
     ),
     (
         "semi_sprite_trail/rgb8/default/dcdefault/begin",
-        "7960145216e02216a1dba4eb1fc5e5735ec409fe28e95a8e6edf3b6222cae15e",
+        "05c40053b36dc5aab728e2c4a0e74da1290853c5a5a9431e52273f7d7b37272e",
     ),
     (
         "semi_sprite_trail/rgb8/default/dcnone/nobegin",
-        "7960145216e02216a1dba4eb1fc5e5735ec409fe28e95a8e6edf3b6222cae15e",
+        "05c40053b36dc5aab728e2c4a0e74da1290853c5a5a9431e52273f7d7b37272e",
     ),
     (
         "semi_sprite_trail/rgb8/default/dcnone/begin",
-        "7960145216e02216a1dba4eb1fc5e5735ec409fe28e95a8e6edf3b6222cae15e",
+        "05c40053b36dc5aab728e2c4a0e74da1290853c5a5a9431e52273f7d7b37272e",
     ),
     (
         "semi_sprite_trail/rgb8/e2/dcdefault/nobegin",
@@ -1280,19 +1280,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "semi_sprite_trail/rgba8/default/dcdefault/nobegin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/rgba8/default/dcdefault/begin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/rgba8/default/dcnone/nobegin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/rgba8/default/dcnone/begin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/rgba8/e2/dcdefault/nobegin",
@@ -1344,19 +1344,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "semi_sprite_trail/rgba8/e7/dcdefault/nobegin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/rgba8/e7/dcdefault/begin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/rgba8/e7/dcnone/nobegin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/rgba8/e7/dcnone/begin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/rgba8/e10/dcdefault/nobegin",
@@ -1376,19 +1376,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "semi_sprite_trail/bgra8/default/dcdefault/nobegin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/bgra8/default/dcdefault/begin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/bgra8/default/dcnone/nobegin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/bgra8/default/dcnone/begin",
-        "5223c241e7077879c5dfbfdc84e34e507e0ab849381685bf77551dc47e04245d",
+        "0f6d78ed84fa1a8db610e5976c32af42393a6630cccf0638f8a5699c0ff894b4",
     ),
     (
         "semi_sprite_trail/bgra8/e2/dcdefault/nobegin",
@@ -1440,19 +1440,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "semi_sprite_trail/bgra8/e7/dcdefault/nobegin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/bgra8/e7/dcdefault/begin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/bgra8/e7/dcnone/nobegin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/bgra8/e7/dcnone/begin",
-        "b0e6cb540b42ca6ddc09d7b700e60ccf8e414c67bf9af633b956c07ec25d55ea",
+        "4b94c3b813f5dcc4be452c5ecdea630705bcd5169493f3d77a903dddd69ba2b2",
     ),
     (
         "semi_sprite_trail/bgra8/e10/dcdefault/nobegin",
@@ -1632,19 +1632,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "blinking_sprite/rgba8/e7/dcdefault/nobegin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/rgba8/e7/dcdefault/begin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/rgba8/e7/dcnone/nobegin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/rgba8/e7/dcnone/begin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/rgba8/e10/dcdefault/nobegin",
@@ -1728,19 +1728,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "blinking_sprite/bgra8/e7/dcdefault/nobegin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/bgra8/e7/dcdefault/begin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/bgra8/e7/dcnone/nobegin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/bgra8/e7/dcnone/begin",
-        "404fb0ae030abac1ab3714faa13e1635bb9f384455f6bdd6285d5f7a3d43e479",
+        "4818d213d53e526d2375ceb6bb0bdfc7695163cb84ae56b748d21eb46d25576a",
     ),
     (
         "blinking_sprite/bgra8/e10/dcdefault/nobegin",
@@ -1760,19 +1760,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/rgb8/default/dcdefault/nobegin",
-        "1faf45193fbe67cefa56dd5115562cf13c75be9406f2b3eb8cfe4d4579ee08fe",
+        "7faf22736ec950befe17dd4e19b5fe97518fa6372c00127b40d687a1472903d6",
     ),
     (
         "mostly_identical/rgb8/default/dcdefault/begin",
-        "1faf45193fbe67cefa56dd5115562cf13c75be9406f2b3eb8cfe4d4579ee08fe",
+        "7faf22736ec950befe17dd4e19b5fe97518fa6372c00127b40d687a1472903d6",
     ),
     (
         "mostly_identical/rgb8/default/dcnone/nobegin",
-        "1faf45193fbe67cefa56dd5115562cf13c75be9406f2b3eb8cfe4d4579ee08fe",
+        "7faf22736ec950befe17dd4e19b5fe97518fa6372c00127b40d687a1472903d6",
     ),
     (
         "mostly_identical/rgb8/default/dcnone/begin",
-        "1faf45193fbe67cefa56dd5115562cf13c75be9406f2b3eb8cfe4d4579ee08fe",
+        "7faf22736ec950befe17dd4e19b5fe97518fa6372c00127b40d687a1472903d6",
     ),
     (
         "mostly_identical/rgb8/e2/dcdefault/nobegin",
@@ -1824,19 +1824,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/rgb8/e7/dcdefault/nobegin",
-        "b73c246636727b9e453fd2b5c3edbd640b42eeab0ff921991a988e414cc9ee07",
+        "25e95589aec096f4e734ae528a0001a26d775fa7cf65c8d78d3b004251d75981",
     ),
     (
         "mostly_identical/rgb8/e7/dcdefault/begin",
-        "b73c246636727b9e453fd2b5c3edbd640b42eeab0ff921991a988e414cc9ee07",
+        "25e95589aec096f4e734ae528a0001a26d775fa7cf65c8d78d3b004251d75981",
     ),
     (
         "mostly_identical/rgb8/e7/dcnone/nobegin",
-        "b73c246636727b9e453fd2b5c3edbd640b42eeab0ff921991a988e414cc9ee07",
+        "25e95589aec096f4e734ae528a0001a26d775fa7cf65c8d78d3b004251d75981",
     ),
     (
         "mostly_identical/rgb8/e7/dcnone/begin",
-        "b73c246636727b9e453fd2b5c3edbd640b42eeab0ff921991a988e414cc9ee07",
+        "25e95589aec096f4e734ae528a0001a26d775fa7cf65c8d78d3b004251d75981",
     ),
     (
         "mostly_identical/rgb8/e10/dcdefault/nobegin",
@@ -1856,19 +1856,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/rgba8/default/dcdefault/nobegin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/rgba8/default/dcdefault/begin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/rgba8/default/dcnone/nobegin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/rgba8/default/dcnone/begin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/rgba8/e2/dcdefault/nobegin",
@@ -1920,19 +1920,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/rgba8/e7/dcdefault/nobegin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/rgba8/e7/dcdefault/begin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/rgba8/e7/dcnone/nobegin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/rgba8/e7/dcnone/begin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/rgba8/e10/dcdefault/nobegin",
@@ -1952,19 +1952,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/bgra8/default/dcdefault/nobegin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/bgra8/default/dcdefault/begin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/bgra8/default/dcnone/nobegin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/bgra8/default/dcnone/begin",
-        "32f6440cdbf4bc53c80ef323d9aa5951c778a4a5e22f34e4dcb44db9a442e2a2",
+        "ce43de40120e9db13eae2e06e1bde6bf8567bf0824a8e20a2c96f36258d523e7",
     ),
     (
         "mostly_identical/bgra8/e2/dcdefault/nobegin",
@@ -2016,19 +2016,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "mostly_identical/bgra8/e7/dcdefault/nobegin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/bgra8/e7/dcdefault/begin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/bgra8/e7/dcnone/nobegin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/bgra8/e7/dcnone/begin",
-        "4d63eda435bffaf8b0b01320cbdae0b320840a939ed3bb8cd011c10c0fc745c7",
+        "bf66b3ff6b4db870362243f65f04d5ece4709a82b5b74b5e1da1e7de07206979",
     ),
     (
         "mostly_identical/bgra8/e10/dcdefault/nobegin",
@@ -2048,19 +2048,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "odd_padded/rgb8/default/dcdefault/nobegin",
-        "cf8cf500a7507d44529accdf46cd0c5e92f07ce24721008cde032bf677a644df",
+        "e510d93ca41897d7f7e54ae7614f14af571191dc63a8202bf2bd3a8321bac191",
     ),
     (
         "odd_padded/rgb8/default/dcdefault/begin",
-        "cf8cf500a7507d44529accdf46cd0c5e92f07ce24721008cde032bf677a644df",
+        "e510d93ca41897d7f7e54ae7614f14af571191dc63a8202bf2bd3a8321bac191",
     ),
     (
         "odd_padded/rgb8/default/dcnone/nobegin",
-        "cf8cf500a7507d44529accdf46cd0c5e92f07ce24721008cde032bf677a644df",
+        "e510d93ca41897d7f7e54ae7614f14af571191dc63a8202bf2bd3a8321bac191",
     ),
     (
         "odd_padded/rgb8/default/dcnone/begin",
-        "cf8cf500a7507d44529accdf46cd0c5e92f07ce24721008cde032bf677a644df",
+        "e510d93ca41897d7f7e54ae7614f14af571191dc63a8202bf2bd3a8321bac191",
     ),
     (
         "odd_padded/rgb8/e2/dcdefault/nobegin",
@@ -2144,19 +2144,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "odd_padded/rgba8/default/dcdefault/nobegin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/rgba8/default/dcdefault/begin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/rgba8/default/dcnone/nobegin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/rgba8/default/dcnone/begin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/rgba8/e2/dcdefault/nobegin",
@@ -2208,19 +2208,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "odd_padded/rgba8/e7/dcdefault/nobegin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/rgba8/e7/dcdefault/begin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/rgba8/e7/dcnone/nobegin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/rgba8/e7/dcnone/begin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/rgba8/e10/dcdefault/nobegin",
@@ -2240,19 +2240,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "odd_padded/bgra8/default/dcdefault/nobegin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/bgra8/default/dcdefault/begin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/bgra8/default/dcnone/nobegin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/bgra8/default/dcnone/begin",
-        "f520fe31b37b01e0611ca93917b7d26db7131eadeec8543f8c60454e3d4e684f",
+        "f4cd6addd1016845ab02b35212c341b024f76bfe25c49506c772e2e19f26704c",
     ),
     (
         "odd_padded/bgra8/e2/dcdefault/nobegin",
@@ -2304,19 +2304,19 @@ const EXPECTED: &[(&str, &str)] = &[
     ),
     (
         "odd_padded/bgra8/e7/dcdefault/nobegin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/bgra8/e7/dcdefault/begin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/bgra8/e7/dcnone/nobegin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/bgra8/e7/dcnone/begin",
-        "e41c1839dd2ab30d1e760b0d8975a291484c12e374f78b128d98844ef130f24d",
+        "f50995bfed496e13dbc8304488c651125b89bf7fe0375faae866041918c3c6df",
     ),
     (
         "odd_padded/bgra8/e10/dcdefault/nobegin",

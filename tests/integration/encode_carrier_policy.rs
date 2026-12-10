@@ -91,10 +91,7 @@ fn encode_with(
     let data = samples();
     let spec = PixelFormat::new(
         zenpixels::SampleLayout::RGBA8,
-        zenpixels::ColorSpace::Untagged {
-            total_channels: 4,
-            alpha: zenpixels::AlphaMode::Straight,
-        },
+        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
     )
     .unwrap();
     let pixels = || PixelView::new(&data, W, H, W as usize * 4, &spec).unwrap();

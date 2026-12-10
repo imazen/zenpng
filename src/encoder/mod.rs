@@ -30,13 +30,13 @@ pub(crate) struct CompressOptions<'a> {
     pub parallel: bool,
     /// Preserve RGB sample codes even when alpha is zero.
     pub preserve_transparent_rgb: bool,
-    /// Hard cancel — passed into zenflate/zenzop, aborts mid-compression.
+    /// Hard cancel — passed into zenflate, aborts mid-compression.
     pub cancel: &'a dyn Stop,
-    /// Soft deadline — checked between phases/strategies for graceful early return.
+    /// Soft deadline — checked between phases/strategies and at zenflate checkpoints
+    /// for graceful early finalization.
     pub deadline: &'a dyn Stop,
-    /// Optional remaining-time query for zopfli iteration calibration.
+    /// Optional remaining-time query for cooperative zenflate `TimeBudget` sizing.
     /// Returns remaining nanoseconds, or `None` if unknown/unlimited.
-    #[allow(dead_code)] // read only with `zopfli` feature
     pub remaining_ns: Option<&'a dyn Fn() -> Option<u64>>,
     /// Maximum thread count for compression. 0 = no limit, 1 = single-threaded.
     pub max_threads: usize,
@@ -95,6 +95,9 @@ fn finish_idat(
     effort: u32,
     (requested, max_threads, cancel): (u32, usize, &dyn Stop),
 ) -> crate::error::Result<segments::Idat> {
+    if effort == 0 {
+        return Ok(segments::Idat::Single(compressed));
+    }
     let n = segments::plan(requested, row_bytes, height);
     segments::segment(
         compressed,

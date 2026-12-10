@@ -15,8 +15,13 @@
 
 use imgref::ImgRef;
 use rgb::Rgb;
-use zenpng::sweep::{QuantBackend, SweepAxes, plan};
-use zenpng::{DowncastFlags, PngDecodeConfig, decode, encode_rgb8};
+use zencodec::encode::{DecodeComplexity, EncodeParams, EncoderConfig};
+use zencodec::estimate::ImageCharacteristics;
+use zenpixels::PixelFormat;
+use zenpng::sweep::{QuantBackend, SweepAxes, fingerprint, plan};
+use zenpng::{
+    DowncastFlags, PngCustomParams, PngDecodeConfig, PngEncoderConfig, decode, encode_rgb8,
+};
 
 struct Image {
     name: &'static str,
@@ -136,6 +141,23 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
         for img in &images {
             let pixels: &[Rgb<u8>] = bytemuck::cast_slice(&img.rgb);
             let imgr = ImgRef::new(pixels, img.w, img.h);
+            if !is_lossy {
+                let image =
+                    ImageCharacteristics::new(img.w as u32, img.h as u32, PixelFormat::RGB8_SRGB);
+                let params = EncodeParams::new()
+                    .with_decode_complexity(DecodeComplexity::Normal)
+                    .with_custom(PngCustomParams::new().with_compression(cell.variant.compression));
+                let point = PngEncoderConfig::new()
+                    .try_resolve_operating_point_with(&params, &image)
+                    .unwrap_or_else(|e| panic!("resolve {} on {}: {e:?}", cell.id, img.name));
+                assert_eq!(
+                    point.resolved_fingerprint(),
+                    Some(fingerprint(&cell.variant)),
+                    "sweep identity for {} on {}",
+                    cell.id,
+                    img.name
+                );
+            }
             let png = if is_lossy {
                 // Quantize cells palette-reduce the image (lossy). Encode
                 // via the variant's own path so the quantizer runs.
@@ -146,9 +168,8 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                 // Truecolor (lossless) cells. Downcasting (RGB -> gray/
                 // palette when representable) changes the decoded buffer
                 // FORMAT, not the pixels; disable it so the exact-roundtrip
-                // comparison stays byte-shaped. (The sweep variant's own
-                // identity is unaffected — downcast is content-dependent
-                // output negotiation, not a curated axis.)
+                // comparison stays byte-shaped. The identity check above
+                // uses the variant's original downcast settings.
                 let cfg = cell.variant.build().with_downcast(DowncastFlags::none());
                 encode_rgb8(imgr, None, &cfg, &enough::Unstoppable, &enough::Unstoppable)
                     .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
@@ -210,4 +231,83 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+#[cfg(feature = "__expert")]
+#[test]
+fn expert_overrides_diverge_from_the_base_sweep_identity() {
+    use zenpng::sweep::SweepVariant;
+    use zenpng::{Compression, InternalParams};
+
+    let variant = SweepVariant {
+        compression: Compression::Balanced,
+        quantize: None,
+    };
+    let base = fingerprint(&variant);
+    let mut params = InternalParams::default();
+    assert_eq!(
+        variant.fingerprint_with_internal_params(params.clone()),
+        base
+    );
+
+    params.compression = Some(Compression::Effort(13));
+    assert_eq!(
+        variant.fingerprint_with_internal_params(params.clone()),
+        base
+    );
+    params.compression = Some(Compression::Fast);
+    let fast = variant.fingerprint_with_internal_params(params.clone());
+    assert_ne!(fast, base);
+    assert_eq!(
+        fast,
+        fingerprint(&SweepVariant {
+            compression: Compression::Fast,
+            quantize: None
+        })
+    );
+
+    params.compression = None;
+    params.parallel = Some(false);
+    let explicit_serial = variant.fingerprint_with_internal_params(params.clone());
+    params.parallel = Some(true);
+    let explicit_parallel = variant.fingerprint_with_internal_params(params);
+    assert_ne!(explicit_serial, base);
+    assert_ne!(explicit_parallel, base);
+    assert_ne!(explicit_parallel, explicit_serial);
+}
+
+#[cfg(feature = "quantize")]
+#[test]
+fn quality_gated_palettes_keep_their_own_identity() {
+    use zencodec::encode::Fidelity;
+    use zenpng::Compression;
+    use zenpng::sweep::{QuantizeSpec, SweepVariant};
+
+    let image = ImageCharacteristics::new(256, 256, PixelFormat::RGBA8_SRGB);
+    let config = PngEncoderConfig::new();
+    let params = EncodeParams::new().with_fidelity(Fidelity::codec_quality(0.0));
+    let checked = config
+        .try_resolve_operating_point_with(&params, &image)
+        .unwrap();
+    let legacy = |quality| {
+        config
+            .clone()
+            .with_generic_quality(quality)
+            .try_resolve_operating_point(&image)
+            .unwrap()
+            .resolved_fingerprint()
+    };
+    // Legacy values below zero run the same gate. Checked quality also
+    // applies to buffered rows.
+    assert_eq!(legacy(-1.0), legacy(0.0));
+    assert_ne!(checked.resolved_fingerprint(), legacy(0.0));
+
+    let forced = SweepVariant {
+        compression: Compression::Balanced,
+        quantize: Some(QuantizeSpec {
+            backend: QuantBackend::Zenquant,
+            max_colors: 256,
+        }),
+    };
+    assert_ne!(checked.resolved_fingerprint(), Some(fingerprint(&forced)));
 }

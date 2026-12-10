@@ -21,7 +21,7 @@ use super::postprocess::output_bytes_per_pixel;
 /// error literals differ, so `mode` is consulted solely on cold error paths;
 /// the hot `fill_buf` loop reads the resolved `tag`/`payload_off` fields and
 /// carries no mode branch beyond the `end_pos` compare IDAT always had.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ChunkMode {
     Idat,
     Fdat,
@@ -85,9 +85,6 @@ pub(crate) struct ChunkSource<'a> {
     current_range: (usize, usize),
     /// True when we've seen a non-`tag` chunk after the tag run.
     done: bool,
-    /// Position of the first post-`tag`-run chunk (for metadata collection /
-    /// APNG chunk scanning). 0 until set; end_pos-bounded runs leave it 0.
-    pub post_chunk_pos: usize,
     /// Whether to skip CRC validation on tag chunks.
     skip_crc: bool,
     /// Stop before the chunk whose header starts at or after this offset
@@ -130,24 +127,24 @@ impl<'a> ChunkSource<'a> {
         Self::new(data, first_idat_pos, end_pos, skip_crc, ChunkMode::Idat)
     }
 
-    /// Create a new fdAT source positioned at the first fdAT chunk of an
-    /// APNG frame. `first_fdat_pos` is the byte offset of that chunk's
-    /// header. The 4-byte sequence number is skipped per chunk.
-    pub fn fdat(data: &'a [u8], first_fdat_pos: usize, skip_crc: bool) -> Result<Self, PngError> {
+    /// Read fdAT payloads within one validated APNG frame.
+    pub fn fdat(
+        data: &'a [u8],
+        first_fdat_pos: usize,
+        frame_end: usize,
+        skip_crc: bool,
+    ) -> Result<Self, PngError> {
         Self::new(
             Cow::Borrowed(data),
             first_fdat_pos,
-            usize::MAX,
+            frame_end,
             skip_crc,
             ChunkMode::Fdat,
         )
     }
 
-    /// Parse the first chunk inline. Bounds-checked and overflow-safe so the
-    /// path stays sound and 32-bit-clean even if a caller ever passes an
-    /// unvalidated offset. The first chunk's type and CRC are not checked:
-    /// the IDAT path is fed by `ChunkIter` (which already validated it), and
-    /// the fdAT path deliberately accepts whatever follows fcTL.
+    /// Parse the first chunk. The IDAT path comes from ChunkIter, which has
+    /// already validated its type and CRC.
     fn new(
         data: Cow<'a, [u8]>,
         first_pos: usize,
@@ -174,15 +171,24 @@ impl<'a> ChunkSource<'a> {
             return Err(mode.err_truncated("crc"));
         }
 
-        // For fdAT, skip the 4-byte sequence number to reach deflate data;
-        // a payload shorter than that contributes nothing.
+        if mode == ChunkMode::Fdat {
+            if data.get(first_pos + 4..data_start) != Some(b"fdAT") || length < 4 {
+                return Err(PngError::Decode("APNG: invalid first fdAT".into()));
+            }
+            if !skip_crc {
+                let stored = u32::from_be_bytes(data[data_end..next_pos].try_into().unwrap());
+                if stored != crc32(crc32(0, b"fdAT"), &data[data_start..data_end]) {
+                    return Err(mode.err_crc_mismatch());
+                }
+            }
+        }
+
         let payload_start = data_start + mode.payload_off();
         Ok(Self {
             data,
             chunk_pos: next_pos,
             current_range: (payload_start.min(data_end), data_end),
             done: false,
-            post_chunk_pos: 0,
             skip_crc,
             end_pos,
             tag: mode.tag(),
@@ -212,7 +218,6 @@ impl zenflate::InputSource for ChunkSource<'_> {
             }
             if self.chunk_pos + 12 > self.data.len() {
                 self.done = true;
-                self.post_chunk_pos = self.chunk_pos;
                 return Ok(&[]);
             }
 
@@ -237,9 +242,13 @@ impl zenflate::InputSource for ChunkSource<'_> {
             }
 
             if chunk_type != self.tag {
+                if self.mode == ChunkMode::Fdat {
+                    // The frame scan already checked these intervening chunks.
+                    self.chunk_pos = crc_end;
+                    continue;
+                }
                 // Not a tag chunk — we're done with this tag run
                 self.done = true;
-                self.post_chunk_pos = self.chunk_pos;
                 return Ok(&[]);
             }
 
@@ -279,6 +288,7 @@ pub(crate) fn fill_row<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     stride: usize,
     y: usize,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
@@ -289,46 +299,61 @@ where
                 "image data ends at row {y}"
             ))));
         }
-        d.fill().map_err(|e| {
-            at!(PngError::Decode(alloc::format!(
-                "decompression error: {e:?}"
-            )))
+        d.fill_with_pulse(pulse).map_err(|e| match e {
+            zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(reason)) => {
+                at!(PngError::from(reason))
+            }
+            other => at!(PngError::Decode(alloc::format!(
+                "decompression error: {other:?}"
+            ))),
         })?;
     }
     Ok(())
 }
 
 /// Read a zlib stream to its end, discarding output (see
-/// [`RowDecoder::finish_stream`]). `strict`: errors are returned rather than
-/// ignored.
+/// [`RowDecoder::finish_stream`]). A missing footer is tolerated only
+/// with checksum verification disabled. Malformed DEFLATE or input errors
+/// fail regardless of which fill encounters them.
 pub(crate) fn drain_stream<S: zenflate::InputSource>(
     d: &mut zenflate::StreamDecompressor<S>,
     strict: bool,
+    pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<()>
 where
     S::Error: core::fmt::Debug,
 {
     while !d.is_done() {
-        match d.fill() {
+        match d.fill_with_pulse(pulse) {
             Ok(out) => {
                 let n = out.len();
                 d.advance(n);
-                if n == 0 && !d.is_done() && d.fill().map(|o| o.is_empty()).unwrap_or(true) {
-                    // No progress and not finished: the stream ends early.
-                    if strict {
-                        return Err(at!(PngError::Decode(
-                            "zlib stream ends before its checksum".into()
-                        )));
+                if n == 0 && !d.is_done() {
+                    match d.fill_with_pulse(pulse) {
+                        Ok(o) if !o.is_empty() => {}
+                        Err(zenflate::StreamError::Decompress(
+                            zenflate::DecompressionError::Stopped(reason),
+                        )) => return Err(at!(PngError::from(reason))),
+                        _ => {
+                            // No progress and not finished: the stream ends early.
+                            if strict {
+                                return Err(at!(PngError::Decode(
+                                    "zlib stream ends before its checksum".into()
+                                )));
+                            }
+                            return Ok(());
+                        }
                     }
-                    return Ok(());
                 }
             }
-            Err(e) if strict => {
+            Err(zenflate::StreamError::Decompress(zenflate::DecompressionError::Stopped(
+                reason,
+            ))) => return Err(at!(PngError::from(reason))),
+            Err(e) => {
                 return Err(at!(PngError::Decode(alloc::format!(
                     "decompression error after the last row: {e:?}"
                 ))));
             }
-            Err(_) => return Ok(()),
         }
     }
     Ok(())
@@ -419,6 +444,9 @@ pub(crate) fn parse_header(
             });
             continue;
         }
+        if chunk.chunk_type == *b"IEND" {
+            break;
+        }
         if chunk.chunk_type == *b"IDAT" {
             // Record position of the IDAT chunk header
             // The iterator has advanced past this chunk, so back-calculate:
@@ -430,7 +458,10 @@ pub(crate) fn parse_header(
     }
 
     // Collect warnings from chunk CRC validation
-    let chunk_warnings = chunks.warnings;
+    let mut chunk_warnings = chunks.warnings;
+    if ancillary.invalid_icc_profile {
+        chunk_warnings.push(crate::decode::PngWarning::InvalidIccProfile);
+    }
 
     let first_idat_pos =
         first_idat_pos.ok_or_else(|| at!(PngError::Decode("no IDAT chunk found".into())))?;
@@ -474,6 +505,8 @@ pub(crate) fn finish_metadata_from_data(
     data: &[u8],
     first_idat_pos: usize,
     ancillary: &mut PngAncillary,
+    skip_crc: bool,
+    warnings: &mut Vec<crate::decode::PngWarning>,
 ) {
     let mut pos = first_idat_pos;
     let mut idat_bytes: u64 = 0;
@@ -524,6 +557,17 @@ pub(crate) fn finish_metadata_from_data(
         }
 
         let chunk_data = &data[data_start..data_end];
+        if !skip_crc && chunk_type[0] & 0x20 != 0 {
+            let stored = u32::from_be_bytes(data[data_end..crc_end].try_into().unwrap());
+            if stored != crc32(crc32(0, &chunk_type), chunk_data) {
+                warnings.push(crate::decode::PngWarning::AncillaryCrcMismatch {
+                    chunk_type,
+                    offset: pos,
+                });
+                pos = crc_end;
+                continue;
+            }
+        }
         ancillary.collect_late(&ChunkRef {
             chunk_type,
             data: chunk_data,
@@ -633,13 +677,16 @@ impl<'a> RowDecoder<'a> {
         &mut self.ancillary
     }
 
-    /// Yield the next unfiltered raw row, or None if all rows have been read.
-    pub fn next_raw_row(&mut self) -> Option<crate::error::Result<&[u8]>> {
+    /// Yield the next unfiltered raw row while forwarding `pulse` into inflate.
+    pub(crate) fn next_raw_row_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> Option<crate::error::Result<&[u8]>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
 
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
 
@@ -684,11 +731,12 @@ impl<'a> RowDecoder<'a> {
     pub(crate) fn next_filtered_row(
         &mut self,
         dest: &mut [u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Option<crate::error::Result<()>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
         dest[..self.stride].copy_from_slice(&self.decompressor.peek()[..self.stride]);
@@ -709,16 +757,17 @@ impl<'a> RowDecoder<'a> {
         self.bpp
     }
 
-    pub fn next_raw_row_direct(
+    pub(crate) fn next_raw_row_direct_with_pulse(
         &mut self,
         dest: &mut [u8],
         prev: &[u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Option<crate::error::Result<()>> {
         if self.rows_yielded >= self.ihdr.height {
             return None;
         }
 
-        if let Err(e) = self.fill_stride() {
+        if let Err(e) = self.fill_stride(pulse) {
             return Some(Err(e));
         }
 
@@ -744,11 +793,12 @@ impl<'a> RowDecoder<'a> {
     }
 
     /// Fill the decompressor until the next row's stride is available.
-    fn fill_stride(&mut self) -> crate::error::Result<()> {
+    fn fill_stride(&mut self, pulse: &dyn how_far::Pulse) -> crate::error::Result<()> {
         fill_row(
             &mut self.decompressor,
             self.stride,
             self.rows_yielded as usize,
+            pulse,
         )
     }
 
@@ -756,16 +806,30 @@ impl<'a> RowDecoder<'a> {
     /// footer is checked. Rows are complete before the stream is, so without
     /// this the footer was only checked when the last buffer fill happened to
     /// reach it. When the checksum is verified (strict), a mismatch, a missing
-    /// footer or corrupt trailing data is an error; otherwise this only feeds
-    /// the `DecompressionChecksumSkipped` warning and never fails.
+    /// footer is an error. Malformed DEFLATE fails even when checksum errors
+    /// are tolerated.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn finish_stream(&mut self) -> crate::error::Result<()> {
-        drain_stream(&mut self.decompressor, self.verify_checksum)
+        self.finish_stream_with_pulse(&how_far::NoPulse)
+    }
+
+    pub(crate) fn finish_stream_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::error::Result<()> {
+        drain_stream(&mut self.decompressor, self.verify_checksum, pulse)
     }
 
     /// After all rows consumed, parse post-IDAT chunks for late metadata.
     pub fn finish_metadata(&mut self) {
         let data: &[u8] = self.decompressor.source_ref().file_data();
-        finish_metadata_from_data(data, self.first_idat_pos, &mut self.ancillary);
+        finish_metadata_from_data(
+            data,
+            self.first_idat_pos,
+            &mut self.ancillary,
+            self.decompressor.source_ref().skip_crc,
+            &mut self.chunk_warnings,
+        );
     }
 
     /// Consume the reader and return its ancillary metadata (after `finish_metadata`).

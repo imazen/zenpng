@@ -45,6 +45,16 @@ fn read_chunk_header(data: &[u8], pos: usize) -> Option<(usize, [u8; 4], usize, 
     Some((length, chunk_type, data_start, crc_end))
 }
 
+fn check_sequence(sequence: u32, expected: &mut u64) -> crate::error::Result<()> {
+    if u64::from(sequence) != *expected {
+        return Err(at!(PngError::Decode(alloc::format!(
+            "APNG sequence number {sequence}, expected {expected}"
+        ))));
+    }
+    *expected += 1;
+    Ok(())
+}
+
 // ── ApngDecoder ─────────────────────────────────────────────────────
 
 /// Captured state of an [`ApngDecoder`] for O(1) resumption.
@@ -61,6 +71,7 @@ pub(crate) struct ApngDecoderState {
     pub num_plays: u32,
     pub current_frame: u32,
     chunk_pos: usize,
+    next_sequence: u64,
     default_image_is_frame: bool,
     first_idat_pos: usize,
     frame0_fctl: Option<FrameControl>,
@@ -77,6 +88,7 @@ pub(crate) struct ApngDecoder<'a> {
     current_frame: u32,
     /// Scan position in file (byte offset of next chunk to examine).
     chunk_pos: usize,
+    next_sequence: u64,
     /// Whether the default image (IDAT) is frame 0 (fcTL before IDAT).
     default_image_is_frame: bool,
     /// Byte offset of the first IDAT chunk header.
@@ -116,6 +128,7 @@ impl<'a> ApngDecoder<'a> {
         let mut first_idat_pos = None;
         let mut frame0_fctl = None;
         let mut default_image_is_frame = false;
+        let mut next_sequence = 0;
 
         while let Some((length, chunk_type, data_start, crc_end)) = read_chunk_header(data, pos) {
             match &chunk_type {
@@ -139,18 +152,19 @@ impl<'a> ApngDecoder<'a> {
                         ihdr.width,
                         ihdr.height,
                     )?;
+                    if frame0_fctl.is_some() {
+                        return Err(at!(PngError::Decode(
+                            "APNG: duplicate fcTL before IDAT".into()
+                        )));
+                    }
+                    check_sequence(fctl.sequence_number, &mut next_sequence)?;
                     frame0_fctl = Some(fctl);
                     default_image_is_frame = true;
                     pos = crc_end;
                 }
-                b"acTL" => {
-                    // Already handled by ancillary.collect, but we need to call it
-                    let chunk = crate::chunk::ChunkRef {
-                        chunk_type,
-                        data: &data[data_start..data_start + length],
-                    };
-                    ancillary.collect(&chunk)?;
-                    pos = crc_end;
+                b"IEND" => break,
+                b"fdAT" if !config.skip_critical_chunk_crc => {
+                    return Err(at!(PngError::Decode("APNG: fdAT before IDAT".into())));
                 }
                 _ => {
                     let chunk = crate::chunk::ChunkRef {
@@ -186,6 +200,7 @@ impl<'a> ApngDecoder<'a> {
             num_plays,
             current_frame: 0,
             chunk_pos: pos, // positioned right after IDAT chunks
+            next_sequence,
             default_image_is_frame,
             first_idat_pos,
             frame0_fctl,
@@ -203,6 +218,7 @@ impl<'a> ApngDecoder<'a> {
             num_plays: state.num_plays,
             current_frame: state.current_frame,
             chunk_pos: state.chunk_pos,
+            next_sequence: state.next_sequence,
             default_image_is_frame: state.default_image_is_frame,
             first_idat_pos: state.first_idat_pos,
             frame0_fctl: state.frame0_fctl,
@@ -219,6 +235,7 @@ impl<'a> ApngDecoder<'a> {
             num_plays: self.num_plays,
             current_frame: self.current_frame,
             chunk_pos: self.chunk_pos,
+            next_sequence: self.next_sequence,
             default_image_is_frame: self.default_image_is_frame,
             first_idat_pos: self.first_idat_pos,
             frame0_fctl: self.frame0_fctl,
@@ -226,7 +243,17 @@ impl<'a> ApngDecoder<'a> {
     }
 
     /// Decode the next frame. Returns `None` when all frames have been yielded.
+    #[cfg(test)]
     pub fn next_frame(&mut self, cancel: &dyn Stop) -> crate::error::Result<Option<RawFrame>> {
+        let pulse = how_far::StopOnly::borrowed(cancel);
+        self.next_frame_with_pulse(&pulse)
+    }
+
+    /// Decode the next frame while reporting row progress and cancellation on `pulse`.
+    pub(crate) fn next_frame_with_pulse(
+        &mut self,
+        pulse: &dyn how_far::Pulse,
+    ) -> crate::error::Result<Option<RawFrame>> {
         if self.current_frame >= self.num_frames {
             return Ok(None);
         }
@@ -239,21 +266,14 @@ impl<'a> ApngDecoder<'a> {
             let fctl = self
                 .frame0_fctl
                 .ok_or_else(|| at!(PngError::Decode("APNG: frame 0 missing fcTL".into())))?;
-            let pixels = self.decode_idat_frame(&fctl, cancel)?;
+            let pixels = self.decode_idat_frame(&fctl, pulse)?;
             return Ok(Some(RawFrame { pixels, fctl }));
         }
 
-        if frame_idx == 0 && !self.default_image_is_frame {
-            // Default image is NOT part of the animation.
-            // We still need to skip it and find the first fcTL+fdAT.
-            // (This is rare but spec-valid)
-        }
-
-        // Frames 1+ (or frame 0 when default image is not a frame):
-        // Scan for the next fcTL + fdAT sequence
-        let (fctl, fdat_pos) = self.find_next_fctl_fdat()?;
-        self.chunk_pos = fdat_pos; // will be advanced by decode_fdat_frame
-        let pixels = self.decode_fdat_frame(&fctl, cancel)?;
+        let (fctl, first_fdat, frame_end, next_sequence) = self.find_next_fctl_fdat()?;
+        let pixels = self.decode_fdat_frame(&fctl, first_fdat, frame_end, pulse)?;
+        self.chunk_pos = frame_end;
+        self.next_sequence = next_sequence;
         Ok(Some(RawFrame { pixels, fctl }))
     }
 
@@ -261,7 +281,7 @@ impl<'a> ApngDecoder<'a> {
     fn decode_idat_frame(
         &self,
         fctl: &FrameControl,
-        cancel: &dyn Stop,
+        pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
         // For frame 0, the IDAT data covers the full canvas (IHDR dimensions).
         // The fcTL for frame 0 must have the same dimensions as IHDR.
@@ -311,9 +331,10 @@ impl<'a> ApngDecoder<'a> {
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
         let mut row_buf = vec![0u8; expander.out_row_bytes()];
 
+        let row_pace = (h as u64 / 32).clamp(1, 16);
+        let mut paced = how_far::Paced::new(pulse, row_pace);
         for y in 0..h {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y)?;
+            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -330,55 +351,79 @@ impl<'a> ApngDecoder<'a> {
             all_pixels.extend_from_slice(&row_buf);
 
             core::mem::swap(&mut current_row, &mut prev_row);
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
         }
-        if !self.config.skip_decompression_checksum {
-            super::row::drain_stream(&mut decompressor, true)?;
-        }
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+        super::row::drain_stream(
+            &mut decompressor,
+            !self.config.skip_decompression_checksum,
+            pulse,
+        )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
     }
 
-    /// Scan from `self.chunk_pos` to find the next fcTL followed by fdAT.
-    /// Returns the FrameControl and the byte offset of the first fdAT chunk.
-    fn find_next_fctl_fdat(&mut self) -> crate::error::Result<(FrameControl, usize)> {
+    /// Validate frame framing before sending chunk payloads to the inflater.
+    fn find_next_fctl_fdat(&self) -> crate::error::Result<(FrameControl, usize, usize, u64)> {
         let data = self.file_data;
         let mut pos = self.chunk_pos;
+        let mut next_sequence = self.next_sequence;
+        let mut control = None;
+        let mut first_fdat = None;
 
-        loop {
-            let (length, chunk_type, data_start, crc_end) = read_chunk_header(data, pos)
-                .ok_or_else(|| {
-                    at!(PngError::Decode(
-                        "APNG: unexpected end of file scanning for fcTL".into()
-                    ))
-                })?;
-
-            if chunk_type == *b"IEND" {
-                return Err(at!(PngError::Decode(
-                    "APNG: reached IEND before finding expected fcTL".into(),
-                )));
+        while let Some((length, chunk_type, data_start, crc_end)) = read_chunk_header(data, pos) {
+            let body = &data[data_start..data_start + length];
+            match &chunk_type {
+                b"IEND" if control.is_none() => {
+                    return Err(at!(PngError::Decode(
+                        "APNG: reached IEND before finding expected fcTL".into()
+                    )));
+                }
+                b"IEND" => break,
+                b"fcTL" if control.is_some() => break,
+                b"fcTL" => {
+                    let fctl = FrameControl::parse(body, self.ihdr.width, self.ihdr.height)?;
+                    check_sequence(fctl.sequence_number, &mut next_sequence)?;
+                    control = Some(fctl);
+                }
+                b"fdAT" => {
+                    if control.is_none() {
+                        return Err(at!(PngError::Decode(
+                            "APNG: fdAT before frame control".into()
+                        )));
+                    }
+                    let sequence = body.first_chunk::<4>().ok_or_else(|| {
+                        at!(PngError::Truncated(
+                            "short APNG fdAT sequence number".into()
+                        ))
+                    })?;
+                    check_sequence(u32::from_be_bytes(*sequence), &mut next_sequence)?;
+                    first_fdat.get_or_insert(pos);
+                }
+                _ if chunk_type[0] & 0x20 != 0 => {}
+                _ => {
+                    return Err(at!(PngError::Decode(
+                        "unexpected critical chunk in APNG".into()
+                    )));
+                }
             }
-
-            if chunk_type == *b"fcTL" {
-                let fctl = FrameControl::parse(
-                    &data[data_start..data_start + length],
-                    self.ihdr.width,
-                    self.ihdr.height,
-                )?;
-                // The next chunk(s) should be fdAT
-                let fdat_pos = crc_end;
-                self.chunk_pos = crc_end;
-                return Ok((fctl, fdat_pos));
-            }
-
             pos = crc_end;
         }
+
+        let control =
+            control.ok_or_else(|| at!(PngError::Decode("APNG: expected frame control".into())))?;
+        let first_fdat =
+            first_fdat.ok_or_else(|| at!(PngError::Decode("APNG: frame has no fdAT".into())))?;
+        Ok((control, first_fdat, pos, next_sequence))
     }
 
-    /// Decode a frame from fdAT chunks starting at `self.chunk_pos`.
+    /// Decode only the validated fdAT chunks within a frame.
     fn decode_fdat_frame(
         &mut self,
         fctl: &FrameControl,
-        cancel: &dyn Stop,
+        first_fdat: usize,
+        frame_end: usize,
+        pulse: &dyn how_far::Pulse,
     ) -> crate::error::Result<PixelBuf> {
         let frame_ihdr = Ihdr {
             width: fctl.width,
@@ -392,10 +437,10 @@ impl<'a> ApngDecoder<'a> {
         let raw_row_bytes = frame_ihdr.raw_row_bytes()?;
         let bpp = frame_ihdr.filter_bpp();
 
-        let fdat_pos = self.chunk_pos;
         let source = ChunkSource::fdat(
             self.file_data,
-            fdat_pos,
+            first_fdat,
+            frame_end,
             self.config.skip_critical_chunk_crc,
         )
         .map_err(|e| at!(e))?;
@@ -426,9 +471,10 @@ impl<'a> ApngDecoder<'a> {
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
         let mut row_buf = vec![0u8; expander.out_row_bytes()];
 
+        let row_pace = (h as u64 / 32).clamp(1, 16);
+        let mut paced = how_far::Paced::new(pulse, row_pace);
         for y in 0..h {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            super::row::fill_row(&mut decompressor, stride, y)?;
+            super::row::fill_row(&mut decompressor, stride, y, pulse)?;
 
             let peeked = decompressor.peek();
             let filter_byte = peeked[0];
@@ -445,13 +491,14 @@ impl<'a> ApngDecoder<'a> {
             all_pixels.extend_from_slice(&row_buf);
 
             core::mem::swap(&mut current_row, &mut prev_row);
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
         }
-        if !self.config.skip_decompression_checksum {
-            super::row::drain_stream(&mut decompressor, true)?;
-        }
-
-        // Advance chunk_pos past the fdAT chunks we consumed
-        self.chunk_pos = decompressor.source_ref().post_chunk_pos;
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+        super::row::drain_stream(
+            &mut decompressor,
+            !self.config.skip_decompression_checksum,
+            pulse,
+        )?;
 
         build_pixel_data(&frame_ihdr, &self.ancillary, all_pixels, w, h)
     }
@@ -506,7 +553,7 @@ impl ApngCompositor {
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
         let width = self.canvas.width() as usize;
         let mut canvas = self.canvas.as_view_mut();
-        let bytes = canvas.as_strided_bytes_mut();
+        let (bytes, _) = canvas.as_strided_mut().expect("tight APNG canvas");
         if let Some(previous) = self.previous {
             apply_dispose_op(&previous, bytes, &self.saved_region, width, self.is_16bit);
         }
@@ -547,8 +594,8 @@ impl ApngCompositor {
         .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
         output
             .as_view_mut()
-            .as_strided_bytes_mut()
-            .copy_from_slice(self.canvas.as_view().as_strided_bytes());
+            .copy_from(self.canvas.as_view())
+            .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
         Ok(output)
     }
 }
@@ -570,6 +617,17 @@ pub(crate) fn decode_apng_composed(
     config: &PngDecodeConfig,
     cancel: &dyn Stop,
 ) -> crate::error::Result<ComposedApng> {
+    let pulse = how_far::StopOnly::borrowed(cancel);
+    decode_apng_composed_with_pulse(data, config, &pulse)
+}
+
+pub(crate) fn decode_apng_composed_with_pulse(
+    data: &[u8],
+    config: &PngDecodeConfig,
+    pulse: &dyn how_far::Pulse,
+) -> crate::error::Result<ComposedApng> {
+    use how_far::{Complete, PhaseSpec, Stages, Total};
+    pulse.check().map_err(|e| at!(PngError::from(e)))?;
     let mut decoder = ApngDecoder::new(data, config)?;
     let mut compositor = ApngCompositor::new(decoder.ihdr(), config)?;
     let num_frames = decoder.num_frames;
@@ -582,40 +640,55 @@ pub(crate) fn decode_apng_composed(
     // with up to 65535 frames at canvas-sized RGBA can request many TiB of
     // heap via `frames.push` (each frame is a full canvas-sized pixel copy).
     // Apply the same `max_memory_bytes` budget to the cumulative `frames` Vec.
-    let per_frame_bytes = compositor.canvas().as_view().as_strided_bytes().len() as u64;
+    let per_frame_bytes = compositor.canvas().tight_byte_len() as u64;
     let mut total_frame_bytes: u64 = 0;
 
-    while let Some(frame) = decoder.next_frame(cancel)? {
-        compositor.render(&frame, cancel)?;
+    let (mut stages, [frames_key]) = Stages::define(
+        pulse,
+        [PhaseSpec::new("apng_decode", 1, Total::Unknown).units("rows")],
+    );
+    let stage = stages.begin(frames_key);
+    let stage_res = stage.complete_with_classified(
+        crate::error::is_stop_err,
+        |stage_pulse| -> crate::error::Result<()> {
+            while let Some(frame) = decoder.next_frame_with_pulse(stage_pulse)? {
+                compositor.render(&frame, stage_pulse)?;
 
-        // Enforce cumulative-frame memory budget BEFORE allocating the next
-        // frame's canvas-sized pixel copy.
-        if let Some(max_mem) = config.max_memory_bytes {
-            total_frame_bytes = total_frame_bytes.saturating_add(per_frame_bytes);
-            if total_frame_bytes > max_mem {
-                return Err(at!(PngError::LimitExceeded(
-                    zencodec::LimitExceeded::Memory {
-                        actual: total_frame_bytes,
-                        max: max_mem,
+                // Enforce cumulative-frame memory budget BEFORE allocating the next
+                // frame's canvas-sized pixel copy.
+                if let Some(max_mem) = config.max_memory_bytes {
+                    total_frame_bytes = total_frame_bytes.saturating_add(per_frame_bytes);
+                    if total_frame_bytes > max_mem {
+                        return Err(at!(PngError::LimitExceeded(
+                            zencodec::LimitExceeded::Memory {
+                                actual: total_frame_bytes,
+                                max: max_mem,
+                            }
+                        )));
                     }
-                )));
-            }
-        }
+                }
 
-        // Build PixelBuf directly from canvas (single copy, no intermediate Vec)
-        let pixels = compositor.copy_canvas()?;
-        frames.push(crate::decode::ApngFrame {
-            pixels,
-            frame_info: crate::decode::ApngFrameInfo {
-                delay_num: frame.fctl.delay_num,
-                delay_den: frame.fctl.delay_den,
-            },
-        });
-    }
+                // Build PixelBuf directly from canvas (single copy, no intermediate Vec)
+                let pixels = compositor.copy_canvas()?;
+                frames.push(crate::decode::ApngFrame {
+                    pixels,
+                    frame_info: crate::decode::ApngFrameInfo {
+                        delay_num: frame.fctl.delay_num,
+                        delay_den: frame.fctl.delay_den,
+                    },
+                });
+            }
+            Ok(())
+        },
+    );
+    stages.complete_classified(stage_res, crate::error::is_stop_err)?;
 
     let ihdr = *decoder.ihdr();
     let ancillary = decoder.ancillary().clone();
-    let warnings = Vec::new();
+    let mut warnings = Vec::new();
+    if ancillary.invalid_icc_profile {
+        warnings.push(PngWarning::InvalidIccProfile);
+    }
 
     Ok(ComposedApng {
         frames,
@@ -1065,25 +1138,26 @@ mod tests {
 
     // ── APNG corpus tests ───────────────────────────────────────────
 
-    /// Decode all APNG files from the corpus, verify frame count matches acTL, no panics.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apng_corpus_dir() -> std::path::PathBuf {
+        match std::env::var_os("ZENPNG_CODEC_CORPUS") {
+            Some(root) => std::path::PathBuf::from(root).join("apng-conformance"),
+            None => codec_corpus::Corpus::new()
+                .expect("initialize codec corpus")
+                .github_repo("imazen/codec-corpus", "apng-conformance", "v1.1.0")
+                .expect("fetch pinned APNG conformance set"),
+        }
+    }
+
+    /// Decode the valid APNG corpus and verify frame counts.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn apng_corpus_decode_no_panics() {
-        let apng_base = std::env::var("CORPUS_BUILDER_OUTPUT_DIR")
-            .unwrap_or_else(|_| "/mnt/v/output/corpus-builder".to_string());
-        let apng_dir_buf = std::path::PathBuf::from(&apng_base).join("apng");
-        let apng_dir = apng_dir_buf.as_path();
-        if !apng_dir.exists() {
-            eprintln!(
-                "Skipping APNG corpus test: {} not found",
-                apng_dir.display()
-            );
-            return;
-        }
-
+        let apng_dir = apng_corpus_dir().join("valid");
         let mut tested = 0u32;
         let mut failures = Vec::new();
 
-        for entry in std::fs::read_dir(apng_dir).unwrap() {
+        for entry in std::fs::read_dir(&apng_dir).expect("open selected APNG corpus") {
             let entry = entry.unwrap();
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("png") {
@@ -1091,20 +1165,9 @@ mod tests {
             }
 
             let filename = path.file_name().unwrap().to_str().unwrap().to_string();
-            let data = match std::fs::read(&path) {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
-
-            // Probe for expected frame count
-            let probe = match crate::decode::probe(&data) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-
-            if !probe.sequence.is_animation() {
-                continue;
-            }
+            let data = std::fs::read(&path).expect("read selected APNG");
+            let probe = crate::decode::probe(&data).expect("probe valid APNG");
+            assert!(probe.sequence.is_animation(), "{path:?}");
 
             let expected_frames = probe.sequence.count().unwrap_or(0);
 
@@ -1123,9 +1186,7 @@ mod tests {
                     }
                 }
                 Err(e) => {
-                    // Decode errors are expected for corrupt files — this test only checks for panics
-                    eprintln!("  SKIP (decode error): {}: {}", filename, e);
-                    tested += 1; // Still counts — we handled it without panicking
+                    failures.push(alloc::format!("{filename}: {e}"));
                 }
             }
         }
@@ -1151,199 +1212,165 @@ mod tests {
         );
     }
 
-    /// Compare frame-by-frame decode against the `image-png` crate's APNG as reference.
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn apng_corpus_frame_comparison() {
-        let apng_base = std::env::var("CORPUS_BUILDER_OUTPUT_DIR")
-            .unwrap_or_else(|_| "/mnt/v/output/corpus-builder".to_string());
-        let apng_dir_buf = std::path::PathBuf::from(&apng_base).join("apng");
-        let apng_dir = apng_dir_buf.as_path();
-        if !apng_dir.exists() {
-            eprintln!(
-                "Skipping APNG comparison test: {} not found",
-                apng_dir.display()
-            );
-            return;
-        }
-
-        let mut tested = 0u32;
-        let mut mismatches = 0u32;
-        let mut our_errors = 0u32;
-        let mut ref_errors = 0u32;
-
-        for entry in std::fs::read_dir(apng_dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("png") {
-                continue;
-            }
-
-            let filename = path.file_name().unwrap().to_str().unwrap().to_string();
-            let data = match std::fs::read(&path) {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
-
-            let probe = match crate::decode::probe(&data) {
-                Ok(p) => p,
-                Err(_) => continue,
-            };
-            if !probe.sequence.is_animation() {
-                continue;
-            }
-
-            // Decode with our decoder
-            let our_result =
-                crate::decode::decode_apng(&data, &PngDecodeConfig::none(), &Unstoppable);
-            // Decode with reference (image-png crate)
-            let mut frame_match = true;
-            let ref_frames = visit_apng_with_png_crate(&data, |i, ref_frame| {
-                if let Ok(ours) = &our_result
-                    && ours
-                        .frames
-                        .get(i)
-                        .is_some_and(|frame| pixel_data_to_rgba8_bytes(&frame.pixels) != ref_frame)
-                {
-                    frame_match = false;
-                }
-            });
-
-            match (our_result, ref_frames) {
-                (Ok(ours), Ok(ref_count)) => {
-                    if frame_match && ours.frames.len() == ref_count {
-                        tested += 1;
-                    } else {
-                        mismatches += 1;
-                        if mismatches <= 5 {
-                            eprintln!(
-                                "  MISMATCH: {} (ours={} frames, ref={} frames)",
-                                filename,
-                                ours.frames.len(),
-                                ref_count
-                            );
-                        }
-                    }
-                }
-                (Err(_), Ok(_)) => {
-                    our_errors += 1;
-                }
-                (Ok(_), Err(_)) => {
-                    ref_errors += 1;
-                    tested += 1; // We succeeded where ref failed, that's OK
-                }
-                (Err(_), Err(_)) => {
-                    // Both failed, skip
-                }
+        let dir = apng_corpus_dir();
+        let bad_sequence = std::fs::read(dir.join("invalid/bad_sequence.png"))
+            .expect("read invalid APNG sequence case");
+        let error =
+            crate::decode::decode_apng(&bad_sequence, &PngDecodeConfig::strict(), &Unstoppable)
+                .expect_err("bad APNG sequence accepted");
+        assert!(error.to_string().contains("sequence"), "{error}");
+        let mut tested = 0;
+        for folder in ["valid", "edge"] {
+            let mut paths = std::fs::read_dir(dir.join(folder))
+                .expect("open selected APNG corpus directory")
+                .map(|entry| entry.expect("read APNG corpus entry").path())
+                .filter(|p| p.extension().is_some_and(|ext| ext == "png"))
+                .collect::<Vec<_>>();
+            paths.sort_unstable();
+            for path in paths {
+                let data = std::fs::read(&path).expect("read selected APNG corpus file");
+                compare_composed_frames(&data, &path);
+                tested += 1;
             }
         }
-
-        eprintln!(
-            "APNG comparison: {} matched, {} mismatches, {} our-errors, {} ref-errors",
-            tested, mismatches, our_errors, ref_errors
-        );
-
-        // Allow some mismatches due to compositing differences, but not too many
         assert!(
             tested >= 10,
-            "expected at least 10 matching APNG files, got {}",
-            tested
+            "expected at least 10 APNG cases, tested {tested}"
         );
     }
 
-    // ── Reference decoder helper ────────────────────────────────────
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compare_composed_frames(data: &[u8], path: &std::path::Path) {
+        use png::{BlendOp, DisposeOp};
 
-    /// Visit the same reference RGBA8 frames one at a time. The native result
-    /// already owns an animation; the oracle must not retain a second copy.
-    fn visit_apng_with_png_crate(
-        data: &[u8],
-        mut visit: impl FnMut(usize, Vec<u8>),
-    ) -> Result<usize, String> {
-        use std::io::Cursor;
+        let mut reference = png::Decoder::new(std::io::Cursor::new(data));
+        reference.set_transformations(png::Transformations::EXPAND);
+        let mut reader = reference.read_info().expect("reference APNG header");
+        let width = reader.info().width as usize;
+        let height = reader.info().height as usize;
+        let frame_count = reader
+            .info()
+            .animation_control
+            .expect("APNG control")
+            .num_frames;
+        let bit_depth = reader.output_color_type().1;
+        let max = if bit_depth == png::BitDepth::Sixteen {
+            65_535
+        } else {
+            255
+        };
+        let mut canvas = vec![[0u64; 4]; width * height];
+        let mut raw = vec![0; reader.output_buffer_size().expect("APNG output size")];
+        if reader.info().frame_control.is_none() {
+            reader.next_frame(&mut raw).expect("excluded default image");
+        }
 
-        let cursor = Cursor::new(data);
-        let mut decoder = png::Decoder::new(cursor);
-        decoder.set_transformations(png::Transformations::EXPAND);
-        let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
-        let info = reader.info();
-        let w = info.width as usize;
-        let h = info.height as usize;
-
-        let mut frames = 0;
-
-        while let Some(buffer_size) = reader.output_buffer_size() {
-            let mut buf = vec![0u8; buffer_size];
-            let output_info = match reader.next_frame(&mut buf) {
-                Ok(info) => info,
-                Err(png::DecodingError::Parameter(_)) => break,
-                Err(_) => break,
+        let config = PngDecodeConfig::strict();
+        let mut native = ApngDecoder::new(data, &config).expect("native APNG header");
+        let mut compositor = ApngCompositor::new(native.ihdr(), &config).expect("native canvas");
+        assert_eq!(native.num_frames, frame_count, "{path:?}");
+        for frame_index in 0..frame_count {
+            let info = reader.next_frame(&mut raw).expect("reference APNG frame");
+            let fc = reader
+                .info()
+                .frame_control
+                .expect("reference frame control");
+            let sample_bytes = if max == 255 { 1 } else { 2 };
+            let stride = info.color_type.samples() * sample_bytes;
+            let frame_width = fc.width as usize;
+            let x = fc.x_offset as usize;
+            let y = fc.y_offset as usize;
+            let indices = (y..y + fc.height as usize)
+                .flat_map(|row| (row * width + x)..(row * width + x + frame_width));
+            let saved = if fc.dispose_op == DisposeOp::Previous {
+                indices.clone().map(|i| canvas[i]).collect::<Vec<_>>()
+            } else {
+                Vec::new()
             };
-            buf.truncate(output_info.buffer_size());
-
-            // Convert to RGBA8
-            let (ct, bd) = reader.output_color_type();
-            let rgba_bytes = match (ct, bd) {
-                (png::ColorType::Rgba, png::BitDepth::Eight) => buf,
-                (png::ColorType::Rgb, png::BitDepth::Eight) => {
-                    let mut rgba = Vec::with_capacity(buf.len() / 3 * 4);
-                    for chunk in buf.as_chunks::<3>().0.iter() {
-                        rgba.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            for (i, bytes) in indices
+                .clone()
+                .zip(raw[..info.buffer_size()].chunks_exact(stride))
+            {
+                let mut samples = bytes.chunks_exact(sample_bytes).map(|sample| {
+                    if sample_bytes == 1 {
+                        u64::from(sample[0])
+                    } else {
+                        u64::from(u16::from_be_bytes([sample[0], sample[1]]))
                     }
-                    rgba
-                }
-                (png::ColorType::Rgba, png::BitDepth::Sixteen) => {
-                    // Downscale 16-bit to 8-bit
-                    let mut rgba = Vec::with_capacity(buf.len() / 2);
-                    for chunk in buf.as_chunks::<2>().0.iter() {
-                        rgba.push(chunk[0]); // high byte
+                });
+                let first = samples.next().unwrap();
+                let src = match info.color_type {
+                    png::ColorType::Grayscale => [first, first, first, max],
+                    png::ColorType::GrayscaleAlpha => {
+                        [first, first, first, samples.next().unwrap()]
                     }
-                    rgba
-                }
-                _ => {
-                    // For other formats, convert through RGBA8
-                    let mut rgba = Vec::with_capacity(w * h * 4);
-                    for &b in &buf {
-                        rgba.extend_from_slice(&[b, b, b, 255]);
+                    png::ColorType::Rgb => {
+                        [first, samples.next().unwrap(), samples.next().unwrap(), max]
                     }
-                    rgba
-                }
-            };
-
-            visit(frames, rgba_bytes);
-            frames += 1;
-        }
-
-        if frames == 0 {
-            return Err("no frames decoded".into());
-        }
-
-        Ok(frames)
-    }
-
-    /// Extract RGBA8 bytes from PixelBuf for comparison.
-    fn pixel_data_to_rgba8_bytes(pixels: &PixelBuf) -> Vec<u8> {
-        use rgb::ComponentBytes;
-        if let Ok(img) = pixels.as_view().as_imgref::<rgb::Rgba<u8>>() {
-            return img.buf().as_bytes().to_vec();
-        }
-        if let Ok(img) = pixels.as_view().as_imgref::<rgb::Rgb<u8>>() {
-            let mut out = Vec::with_capacity(img.buf().len() * 4);
-            for p in *img.buf() {
-                out.extend_from_slice(&[p.r, p.g, p.b, 255]);
+                    png::ColorType::Rgba => [
+                        first,
+                        samples.next().unwrap(),
+                        samples.next().unwrap(),
+                        samples.next().unwrap(),
+                    ],
+                    png::ColorType::Indexed => panic!("reference palette was not expanded"),
+                };
+                let dst = canvas[i];
+                canvas[i] = if fc.blend_op == BlendOp::Source || src[3] == max {
+                    src
+                } else if src[3] == 0 {
+                    dst
+                } else {
+                    let remaining = max - src[3];
+                    let alpha = src[3] + dst[3] * remaining / max;
+                    let over = |channel| {
+                        (src[channel] * src[3] + dst[channel] * dst[3] * remaining / max) / alpha
+                    };
+                    [over(0).min(max), over(1).min(max), over(2).min(max), alpha]
+                };
             }
-            return out;
-        }
-        if let Ok(img) = pixels.as_view().as_imgref::<rgb::Rgba<u16>>() {
-            let mut out = Vec::with_capacity(img.buf().len() * 4);
-            for p in *img.buf() {
-                out.extend_from_slice(&[
-                    (p.r >> 8) as u8,
-                    (p.g >> 8) as u8,
-                    (p.b >> 8) as u8,
-                    (p.a >> 8) as u8,
-                ]);
+            let frame = native
+                .next_frame(&Unstoppable)
+                .expect("native APNG frame")
+                .expect("native frame count");
+            compositor
+                .render(&frame, &Unstoppable)
+                .expect("composite native APNG frame");
+            let native_canvas = compositor.canvas();
+            for (row, expected) in canvas.chunks_exact(width).enumerate() {
+                let bytes = native_canvas.row(row as u32);
+                assert_eq!(bytes.len(), width * 4 * sample_bytes, "{path:?}");
+                for (sample, (&value, encoded)) in expected
+                    .iter()
+                    .flatten()
+                    .zip(bytes.chunks_exact(sample_bytes))
+                    .enumerate()
+                {
+                    let got = if sample_bytes == 1 {
+                        u64::from(encoded[0])
+                    } else {
+                        u64::from(u16::from_ne_bytes([encoded[0], encoded[1]]))
+                    };
+                    assert_eq!(
+                        got, value,
+                        "{path:?} frame {frame_index}, row {row}, sample {sample}"
+                    );
+                }
             }
-            return out;
+            match fc.dispose_op {
+                DisposeOp::None => {}
+                DisposeOp::Background => indices.for_each(|i| canvas[i] = [0; 4]),
+                DisposeOp::Previous => indices
+                    .zip(saved)
+                    .for_each(|(i, previous)| canvas[i] = previous),
+            }
         }
-        Vec::new()
+        assert!(
+            native.next_frame(&Unstoppable).unwrap().is_none(),
+            "{path:?}"
+        );
     }
 }

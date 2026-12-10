@@ -11,44 +11,28 @@
   </picture>
 </a>
 
-PNG encoder and decoder in pure, safe Rust (`#![forbid(unsafe_code)]`).
-SIMD-accelerated unfiltering, a progressive 4-phase compression engine with 31
-effort presets (plus a fine-grained 0–200 effort dial), APNG support, palette
-auto-quantization, and full metadata roundtrip (ICC / EXIF / XMP / cICP / HDR).
-Compression is backed by [zenflate](https://github.com/imazen/zenflate); palette
-reduction by [zenquant](https://github.com/imazen/zenquant).
+Pure-Rust PNG and APNG encoder and decoder with progressive compression, palette quantization, and full metadata roundtrip (ICC, EXIF, XMP, cICP, and HDR). Supports native 8-bit and 16-bit pixel formats with streaming and codec-trait integration.
 
 ## Quick start
 
 ```toml
 [dependencies]
 zenpng = "0.2"
-zenpixels-convert = { version = "0.5", features = ["imgref"] }
 imgref = "1"     # ImgRef for encode input
-rgb = "0.8"      # rgb::Rgba<u8> + FromSlice::as_rgba
-enough = "0.4"   # Unstoppable / cancellation tokens
-zencodec = "0.3" # zencodec::Metadata, for the `metadata` encode arg (see "Metadata")
+rgb = "0.8"      # RGBA pixel types
+enough = "0.4"   # Cancellation tokens
+zencodec = "0.2" # For encode metadata and the codec traits
 ```
 
 ```rust
-use zenpng::{decode, encode_rgba8, EncodeConfig, Compression, PngDecodeConfig};
 use enough::Unstoppable;
-use zenpixels_convert::{ConvertPolicy, PeakSource, PixelFormat, convert_to_buf_with_peak};
+use zenpng::{Compression, EncodeConfig, PngDecodeConfig, encode_rgba8};
 
-// Decode
-// --- Decode to packed RGBA8 ---
 let png_bytes: &[u8] = &[/* ... */];
-let output = decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
-println!("{}x{}, alpha={}", output.info.width, output.info.height, output.info.has_alpha);
+let rgba = PngDecodeConfig::default().decode_rgba8(png_bytes, &Unstoppable)?;
+println!("{}x{}", rgba.width(), rgba.height());
 
-// Convert the owned native PixelBuf to packed sRGB RGBA8.
-let rgba = convert_to_buf_with_peak(
-    &output.pixels.as_view(),
-    PixelFormat::RGBA8_SRGB,
-    &ConvertPolicy::permissive(),
-    PeakSource::Declared,
-)?;
-let rgba_pixels = rgba.as_view().try_as_imgref::<rgb::Rgba<u8>>()?;
+let rgba_pixels = rgba.as_ref();
 
 // --- Encode RGBA8 back to PNG ---
 // 2nd arg is `metadata: Option<&zencodec::Metadata>`: pass `Some(&meta)` to embed
@@ -63,6 +47,9 @@ let encoded = encode_rgba8(rgba_pixels, None, &EncodeConfig::default(), &Unstopp
 let config = EncodeConfig::default().with_compression(Compression::High);
 let smaller = encode_rgba8(rgba_pixels, None, &config, &Unstoppable, &Unstoppable)?;
 ```
+
+Use `zenpng::decode` to retain the native bit depth, pixel format, and source
+color metadata. The RGBA8 convenience method converts to sRGB.
 
 The `encode_*` family covers every native pixel type: `encode_rgba8`,
 `encode_rgb8`, `encode_gray8`, plus the 16-bit `encode_rgba16` / `encode_rgb16` /
@@ -144,14 +131,15 @@ and `High` 0.5% smaller but 1.5x slower. Line art and documents gain most:
 | `High` | 19 | Thorough + png(30), wider brute-force |
 | `Aggressive` | 22 | + 9 strategies (best 3 refined), recompression, fork brute-force |
 | `Intense` | 24 | + beam search, full brute-force sweep |
-| `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined (zenzop with the `zopfli` feature) |
-| `Maniac` | 30 | + block brute-force, 9 candidates refined (zenzop with the `zopfli` feature) |
-| `Brag` | 31 | Full pipeline + 15 FullOptimal iterations — competitive with ECT-9 |
-| `Minutes` | 200 | Full pipeline + 184 FullOptimal iterations |
+| `Crush` | 27 | + wider fork/beam, adaptive fork, 5 candidates refined |
+| `Maniac` | 30 | + block brute-force, 9 candidates refined |
+| `Brag` | 31 | Full pipeline + zenflate `FullOptimal` recompression (always built in) |
+| `Minutes` | 200 | Full pipeline + 184 `FullOptimal` iterations (always built in) |
 
-Without the `zopfli` feature, `Crush` and `Maniac` skip the zenzop pass (everything else runs); `Brag` uses FullOptimal instead.
-`Minutes` runs the full Maniac pipeline plus FullOptimal recompression at
-maximum iterations — expect minutes per megapixel.
+`Brag` and `Minutes` use zenflate's built-in `FullOptimal` iterative forward-DP
+recompressor (no extra feature or dependency required). `Minutes` runs the full
+Maniac pipeline plus maximum-iteration `FullOptimal` recompression — expect
+minutes per megapixel.
 
 ## Fine-grained effort
 
@@ -162,17 +150,19 @@ let config = EncodeConfig::default()
     .with_compression(Compression::Effort(17));
 ```
 
-Effort 0–30 uses zenflate's standard compression pipeline. Effort 31+ adds
-FullOptimal recompression with iterative forward-DP parsing — the iteration
-count is `effort - 16`, so effort 46 runs 30 iterations, and `Minutes` (effort
-200) runs 184 iterations. Higher iterations find better DEFLATE representations
+Effort 0–30 uses zenflate's standard compression pipeline (turbo, lazy, and
+multi-trajectory `NearOptimal` at e23–30). Effort 31+ adds zenflate's built-in
+`FullOptimal` iterative forward-DP recompression — ramping smoothly from 3
+iterations at effort 31 to 15 iterations at effort 43, enabling peak exact
+cost scoring from effort 60, and reaching 184 iterations at `Minutes` (effort
+200). Phase 4 candidate recompression and strip encoding use zenflate's lazy
+`Checkpoint` co-optimization with deterministic stagnation pruning and
+cooperative `TimeBudget` deadlines. Higher effort finds smaller DEFLATE streams
 at the cost of time.
 
-With the `zopfli` feature enabled, effort 31+ uses zenzop (an enhanced zopfli
-fork with ECT-derived optimizations) instead of zenflate's FullOptimal. On a
-13-image test corpus, effort 31 (15 iterations) compresses within 0.11% of
-ECT at `-9` (60 zopfli iterations + 8 filter strategies). The corpus is small,
-so take that number as a rough indicator rather than a guarantee.
+The `zopfli` Cargo feature is retained only as a deprecated compatibility no-op:
+`zenzop` has been retired because zenflate 0.6's built-in `FullOptimal`
+surpasses it with zero extra dependencies.
 
 ## APNG
 
@@ -441,10 +431,9 @@ if probe.is_improvable() {
 | `quantize` | yes | Auto-indexed encoding via zenquant (perceptual quality metrics, joint optimization) |
 | `imagequant` | no | libimagequant quantizer backend (high-quality dithering) |
 | `quantette` | no | quantette quantizer backend (fast k-means, RGB only) |
-| `zopfli` | no | Zenzop recompression for Crush/Maniac and effort 31+ (enhanced zopfli fork) |
+| `zopfli` | no | Deprecated compatibility no-op (`zenzop` retired; zenflate's built-in `FullOptimal` is always available) |
 | `joint` | no | Joint quantization (requires `quantize`) |
 | `cms` | no | ICC synthesis for the zencodec color-emit path (bundled profile blob + pure-Rust LZ4; covers the full H.273 CICP grid incl. PQ/HLG) |
-| `unchecked` | no | Forward `zenflate/unchecked` (drops some decompression checksum verification for speed) |
 
 The zencodec trait integration (`PngEncoder` / `PngDecoder` / `PngEncoderConfig` /
 `PngDecoderConfig`) is always compiled in — no feature flag required.
@@ -575,21 +564,3 @@ See [LICENSE-COMMERCIAL](https://github.com/imazen/zenpng/blob/main/LICENSE-COMM
 [imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
 [imageflow-node]: https://github.com/imazen/imageflow-node
 [imageflow-go]: https://github.com/imazen/imageflow-go
-
-### Exact HDR content-light metadata
-
-`PngInfo::content_light_level_raw` exposes PNG's `[MaxCLL, MaxFALL]` as two
-`u32` values in 0.0001 cd/m² units. Pass it to
-`EncodeConfig::with_content_light_level_raw` (or the codec configuration method)
-to preserve fractional nits and the full range. Zero means unknown. Raw values
-override the whole-nit compatibility field; calling `with_content_light_level`
-clears that raw override. The generic zencodec whole-nit view remains unchanged.
-See [PNG third-edition cLLI](https://www.w3.org/TR/png-3/#11cLLI).
-
-`PngInfo::mastering_display_raw` retains the exact 24-byte `mDCV` payload.
-Pass it to `EncodeConfig::with_mastering_display_raw` (or the codec configuration)
-for output without a float roundtrip. Raw data overrides the floating-point view;
-setting the typed value clears the raw override. PNG requires accompanying cICP,
-so no mDCV is emitted without it.
-
-Development tools: [profiling and strict format checks](docs/development-profiling.md).
