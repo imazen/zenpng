@@ -238,23 +238,18 @@ pub(crate) fn decode_native_into_strided<'a>(
     if pipelined {
         let bpp = reader.bpp();
         if is_copy {
-            let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
             reader = pipeline::run(reader, h, pulse, |y, f| {
-                pipeline::unfilter_into_strided(
-                    dst_active,
-                    y,
-                    raw_row_bytes,
-                    dst_stride,
-                    f,
-                    &zeros,
-                    bpp,
-                )
+                pipeline::unfilter_into_strided(dst_active, y, raw_row_bytes, dst_stride, f, bpp)
             })?;
         } else {
             let mut prev = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
             let mut cur = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
             reader = pipeline::run(reader, h, pulse, |y, f| {
-                row::unfilter_row_from(f[0], &f[1..1 + raw_row_bytes], &mut cur, &prev, bpp)?;
+                if y == 0 {
+                    row::unfilter_first_row_from(f[0], &f[1..1 + raw_row_bytes], &mut cur, bpp)?;
+                } else {
+                    row::unfilter_row_from(f[0], &f[1..1 + raw_row_bytes], &mut cur, &prev, bpp)?;
+                }
                 let row_start = y * dst_stride;
                 expander.expand(&cur, &mut dst_active[row_start..row_start + out_row_bytes]);
                 core::mem::swap(&mut cur, &mut prev);
@@ -271,19 +266,20 @@ pub(crate) fn decode_native_into_strided<'a>(
         )))
     };
 
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (h as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
     if is_copy {
         // Unfilter straight from the inflate window into caller's strided dst,
         // referencing row `y - 1` directly in `dst_active` via `split_at_mut`.
-        let zeros = crate::alloc_util::alloc_zeroed(alloc_pref, false, raw_row_bytes)?;
-        match reader.next_raw_row_direct_with_pulse(&mut dst_active[..raw_row_bytes], &zeros, pulse)
-        {
+        match reader.next_first_raw_row_direct_with_pulse(&mut dst_active[..raw_row_bytes], pulse) {
             Some(Ok(())) => {}
             Some(Err(e)) => return Err(e),
             None => return Err(end(0)),
         }
-        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        if observe {
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        }
 
         for y in 1..h {
             let row_start = y * dst_stride;
@@ -296,7 +292,9 @@ pub(crate) fn decode_native_into_strided<'a>(
                 Some(Err(e)) => return Err(e),
                 None => return Err(end(y)),
             }
-            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+            if observe {
+                paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+            }
         }
     } else {
         for y in 0..h {
@@ -306,10 +304,14 @@ pub(crate) fn decode_native_into_strided<'a>(
             };
             let row_start = y * dst_stride;
             expander.expand(raw, &mut dst_active[row_start..row_start + out_row_bytes]);
-            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+            if observe {
+                paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+            }
         }
     }
-    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    if observe {
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    }
 
     reader.finish_stream_with_pulse(pulse)?;
     reader.finish_metadata();
@@ -499,6 +501,7 @@ fn decode_fast_u8_to_rgb8_strided(
         return Ok(reader.into_ancillary());
     }
 
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (h as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
     for y in 0..h {
@@ -512,9 +515,13 @@ fn decode_fast_u8_to_rgb8_strided(
         };
         let row_start = y * dst_stride;
         convert_row(raw, &mut dst_bytes[row_start..row_start + out_row_bytes])?;
-        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        if observe {
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        }
     }
-    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    if observe {
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    }
 
     reader.finish_stream_with_pulse(pulse)?;
     reader.finish_metadata();
@@ -644,6 +651,7 @@ fn decode_via_row_converter_strided(
         return Ok(Some(build_png_info(&ihdr, &mut ancillary)));
     }
 
+    let observe = pulse.may_report() || pulse.may_stop();
     let row_pace = (h as u64 / 32).clamp(1, 16);
     let mut paced = how_far::Paced::new(pulse, row_pace);
     for y in 0..h {
@@ -656,9 +664,13 @@ fn decode_via_row_converter_strided(
             }
         };
         emit_row(y, raw);
-        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        if observe {
+            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+        }
     }
-    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    if observe {
+        paced.finish().map_err(|e| at!(PngError::from(e)))?;
+    }
 
     reader.finish_stream_with_pulse(pulse)?;
     reader.finish_metadata();

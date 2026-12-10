@@ -362,6 +362,7 @@ where
 // ── Unfilter ────────────────────────────────────────────────────────
 
 /// Apply inverse filter to a row in-place given the previous (unfiltered) row.
+#[inline]
 pub(crate) fn unfilter_row(
     filter_type: u8,
     row: &mut [u8],
@@ -373,6 +374,7 @@ pub(crate) fn unfilter_row(
 
 /// Fused out-of-place inverse filter: reads filtered bytes from `src` and writes
 /// unfiltered bytes directly to `dst` without an intermediate row copy.
+#[inline]
 pub(crate) fn unfilter_row_from(
     filter_type: u8,
     src: &[u8],
@@ -381,6 +383,27 @@ pub(crate) fn unfilter_row_from(
     bpp: usize,
 ) -> crate::error::Result<()> {
     crate::simd::unfilter_row_from(filter_type, src, dst, prev, bpp)
+}
+
+/// Apply inverse filter to row 0 in-place (implicit all-zero predecessor).
+#[inline]
+pub(crate) fn unfilter_first_row(
+    filter_type: u8,
+    row: &mut [u8],
+    bpp: usize,
+) -> crate::error::Result<()> {
+    crate::simd::unfilter_first_row(filter_type, row, bpp)
+}
+
+/// Fused out-of-place inverse filter for row 0 (implicit all-zero predecessor).
+#[inline]
+pub(crate) fn unfilter_first_row_from(
+    filter_type: u8,
+    src: &[u8],
+    dst: &mut [u8],
+    bpp: usize,
+) -> crate::error::Result<()> {
+    crate::simd::unfilter_first_row_from(filter_type, src, dst, bpp)
 }
 
 // ── Parsed PNG header (pre-IDAT) ────────────────────────────────────
@@ -755,6 +778,39 @@ impl<'a> RowDecoder<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bpp(&self) -> usize {
         self.bpp
+    }
+
+    /// Unfilter row 0 directly into `dest` without allocating a zero predecessor row.
+    pub(crate) fn next_first_raw_row_direct_with_pulse(
+        &mut self,
+        dest: &mut [u8],
+        pulse: &dyn how_far::Pulse,
+    ) -> Option<crate::error::Result<()>> {
+        if self.rows_yielded >= self.ihdr.height {
+            return None;
+        }
+
+        if let Err(e) = self.fill_stride(pulse) {
+            return Some(Err(e));
+        }
+
+        let peeked = self.decompressor.peek();
+        let filter_byte = peeked[0];
+        let raw_row_bytes = self.stride - 1;
+
+        let res = unfilter_first_row_from(
+            filter_byte,
+            &peeked[1..self.stride],
+            &mut dest[..raw_row_bytes],
+            self.bpp,
+        );
+        self.decompressor.advance(self.stride);
+        if let Err(e) = res {
+            return Some(Err(e));
+        }
+
+        self.rows_yielded += 1;
+        Some(Ok(()))
     }
 
     pub(crate) fn next_raw_row_direct_with_pulse(

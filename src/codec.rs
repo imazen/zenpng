@@ -1436,7 +1436,7 @@ impl PngEncoder {
         let meta_ref = effective_meta.as_ref();
         #[cfg(feature = "quantize")]
         if self.config.has_checked_palette() {
-            use how_far::{Complete, PhaseSpec, ProgressExt, Stages, Total};
+            use how_far::{PhaseSpec, ProgressExt, Total};
             debug_assert!(matches!(
                 color_type,
                 crate::encode::ColorType::Rgb | crate::encode::ColorType::Rgba
@@ -1455,13 +1455,9 @@ impl PngEncoder {
             };
             let rgba: &[Rgba<u8>] = bytemuck::cast_slice(rgba_bytes);
             let work_units = u64::from(h).max(1);
-            let (mut stages, [quant_key]) = Stages::define(
+            let result = crate::error::run_single_stage(
                 pulse,
-                [PhaseSpec::new("quantize_encode", 1, Total::Exact(work_units)).units("rows")],
-            );
-            let stage = stages.begin(quant_key);
-            let stage_res = stage.complete_with_classified(
-                crate::error::is_stop_err,
+                PhaseSpec::new("quantize_encode", 1, Total::Exact(work_units)).units("rows"),
                 |stage_pulse| -> Result<crate::AutoEncodeResult, At<PngError>> {
                     let result = crate::encode_auto(
                         imgref::Img::new(rgba, w as usize, h as usize),
@@ -1474,13 +1470,14 @@ impl PngEncoder {
                         stage_pulse,
                         &deadline,
                     )?;
-                    stage_pulse
-                        .step(work_units)
-                        .map_err(|e| at!(PngError::from(e)))?;
+                    if stage_pulse.may_report() || stage_pulse.may_stop() {
+                        stage_pulse
+                            .step(work_units)
+                            .map_err(|e| at!(PngError::from(e)))?;
+                    }
                     Ok(result)
                 },
-            );
-            let result = stages.complete_classified(stage_res, crate::error::is_stop_err)?;
+            )?;
             return self.finish_output(result.data);
         }
         let data = crate::encode::encode_raw_with_pulse(
@@ -4858,14 +4855,9 @@ fn push_decoder_native_noninterlaced<'a>(
         };
     }
 
-    let (mut stages, [decode_key]) = how_far::Stages::define(
+    crate::error::run_single_stage(
         pulse,
-        [how_far::PhaseSpec::new("decode", 1, how_far::Total::Exact(u64::from(h))).units("rows")],
-    );
-    let stage = stages.begin(decode_key);
-    let stage_res = how_far::Complete::complete_with_classified(
-        stage,
-        crate::error::is_stop_err,
+        how_far::PhaseSpec::new("decode", 1, how_far::Total::Exact(u64::from(h))).units("rows"),
         |stage_pulse| -> Result<(), At<PngError>> {
             let direct_slot = if max_rows >= h {
                 Some(lend_rows!(0, h)?)
@@ -4904,9 +4896,25 @@ fn push_decoder_native_noninterlaced<'a>(
                     let bpp = reader.bpp();
                     let mut prev = alloc::vec![0u8; raw_row_bytes];
                     let mut cur = alloc::vec![0u8; raw_row_bytes];
+                    let mut first_row = true;
                     let mut expand_row = |f: &[u8], dst: &mut [u8]| -> Result<(), At<PngError>> {
-                        cur.copy_from_slice(&f[1..]);
-                        crate::decoder::row::unfilter_row(f[0], &mut cur, &prev, bpp)?;
+                        if first_row {
+                            crate::decoder::row::unfilter_first_row_from(
+                                f[0],
+                                &f[1..],
+                                &mut cur,
+                                bpp,
+                            )?;
+                            first_row = false;
+                        } else {
+                            crate::decoder::row::unfilter_row_from(
+                                f[0],
+                                &f[1..],
+                                &mut cur,
+                                &prev,
+                                bpp,
+                            )?;
+                        }
                         expander.expand(&cur, &mut dst[..out_row_bytes]);
                         core::mem::swap(&mut cur, &mut prev);
                         Ok(())
@@ -4933,9 +4941,11 @@ fn push_decoder_native_noninterlaced<'a>(
                 #[cfg(target_arch = "wasm32")]
                 unreachable!("pipeline::worth_it is false on wasm32");
             } else {
+                let observe = stage_pulse.may_report() || stage_pulse.may_stop();
                 let row_pace = (u64::from(h) / 32).clamp(1, 16);
                 let mut paced = how_far::Paced::new(stage_pulse, row_pace);
-                let mut prev = alloc::vec![0; if is_passthrough { raw_row_bytes } else { 0 }];
+                let mut prev =
+                    alloc::vec![0; if is_passthrough && h > 1 { raw_row_bytes } else { 0 }];
                 let mut y = 0;
                 while y < h {
                     let n = max_rows.min(h - y);
@@ -4949,21 +4959,33 @@ fn push_decoder_native_noninterlaced<'a>(
                             )))
                         };
                         if is_passthrough {
-                            reader
-                                .next_raw_row_direct_with_pulse(row, &prev, stage_pulse)
-                                .ok_or_else(truncated)??;
-                            prev.copy_from_slice(row);
+                            if y == 0 && r == 0 {
+                                reader
+                                    .next_first_raw_row_direct_with_pulse(row, stage_pulse)
+                                    .ok_or_else(truncated)??;
+                            } else {
+                                reader
+                                    .next_raw_row_direct_with_pulse(row, &prev, stage_pulse)
+                                    .ok_or_else(truncated)??;
+                            }
+                            if h > 1 {
+                                prev.copy_from_slice(row);
+                            }
                         } else {
                             let raw = reader
                                 .next_raw_row_with_pulse(stage_pulse)
                                 .ok_or_else(truncated)??;
                             expander.expand(raw, row);
                         }
-                        paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                        if observe {
+                            paced.step(1).map_err(|e| at!(PngError::from(e)))?;
+                        }
                     }
                     y += n;
                 }
-                paced.finish().map_err(|e| at!(PngError::from(e)))?;
+                if observe {
+                    paced.finish().map_err(|e| at!(PngError::from(e)))?;
+                }
             }
 
             // The pipeline drained the stream already (as `decode()`).
@@ -4973,8 +4995,7 @@ fn push_decoder_native_noninterlaced<'a>(
             reader.finish_metadata();
             Ok(())
         },
-    );
-    how_far::Complete::complete_classified(stages, stage_res, crate::error::is_stop_err)?;
+    )?;
     sink.finish().map_err(wrap_sink)?;
 
     let has_alpha = descriptor.layout().order().has_alpha_slot();

@@ -220,6 +220,7 @@ pub(crate) fn run_chunks<'a>(
 
         let mut y = 0;
         let mut outcome = Ok(());
+        let observe = pulse.may_report() || pulse.may_stop();
         let mut paced = Paced::new(pulse, 1);
         while y < rows {
             let (buf, n) = match full_rx.recv() {
@@ -238,7 +239,7 @@ pub(crate) fn run_chunks<'a>(
             };
             // Cancellation is checked here, on the caller's thread; the
             // producer stops when this side hangs up.
-            if let Err(e) = pulse.check() {
+            if observe && let Err(e) = pulse.check() {
                 outcome = Err(at!(PngError::from(e)));
                 break;
             }
@@ -246,14 +247,15 @@ pub(crate) fn run_chunks<'a>(
                 outcome = Err(e);
                 break;
             }
-            if let Err(e) = paced.step(n as u64) {
+            if observe && let Err(e) = paced.step(n as u64) {
                 outcome = Err(at!(PngError::from(e)));
                 break;
             }
             y += n;
             let _ = empty_tx.send(buf);
         }
-        if outcome.is_ok()
+        if observe
+            && outcome.is_ok()
             && let Err(e) = paced.finish()
         {
             outcome = Err(at!(PngError::from(e)));
@@ -276,17 +278,16 @@ pub(crate) fn run_chunks<'a>(
 
 /// Unfilter `filtered` (filter byte + row) into row `y` of `out`, whose rows
 /// are `row_bytes` long; the filter's predecessor is row `y - 1` of `out`, or
-/// `zeros` for the first row.
+/// an implicit all-zero row for `y == 0`.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn unfilter_into(
     out: &mut [u8],
     y: usize,
     row_bytes: usize,
     filtered: &[u8],
-    zeros: &[u8],
     bpp: usize,
 ) -> Result<()> {
-    unfilter_into_strided(out, y, row_bytes, row_bytes, filtered, zeros, bpp)
+    unfilter_into_strided(out, y, row_bytes, row_bytes, filtered, bpp)
 }
 
 /// Strided variant of [`unfilter_into`]: row `y` begins at byte offset
@@ -298,17 +299,20 @@ pub(crate) fn unfilter_into_strided(
     row_bytes: usize,
     dst_stride: usize,
     filtered: &[u8],
-    zeros: &[u8],
     bpp: usize,
 ) -> Result<()> {
+    if y == 0 {
+        return super::row::unfilter_first_row_from(
+            filtered[0],
+            &filtered[1..1 + row_bytes],
+            &mut out[..row_bytes],
+            bpp,
+        );
+    }
     let (done, rest) = out.split_at_mut(y * dst_stride);
     let row = &mut rest[..row_bytes];
-    let prev = if y == 0 {
-        zeros
-    } else {
-        let prev_off = (y - 1) * dst_stride;
-        &done[prev_off..prev_off + row_bytes]
-    };
+    let prev_off = (y - 1) * dst_stride;
+    let prev = &done[prev_off..prev_off + row_bytes];
     super::row::unfilter_row_from(filtered[0], &filtered[1..1 + row_bytes], row, prev, bpp)
 }
 

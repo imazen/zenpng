@@ -5,7 +5,6 @@
 //! `cargo bench --bench hotpaths`
 
 use rgb::FromSlice;
-use zenbench::prelude::*;
 use zenpng::{ApngEncodeConfig, ApngFrameInput, Compression, EncodeConfig, PngDecodeConfig};
 
 fn photo_like_rgb(w: usize, h: usize, seed: u32) -> Vec<u8> {
@@ -28,7 +27,7 @@ fn photo_like_rgb(w: usize, h: usize, seed: u32) -> Vec<u8> {
 fn photo_like_rgba_opaque(w: usize, h: usize, seed: u32) -> Vec<u8> {
     let rgb = photo_like_rgb(w, h, seed);
     let mut v = Vec::with_capacity(w * h * 4);
-    for px in rgb.chunks_exact(3) {
+    for px in rgb.as_chunks::<3>().0 {
         v.extend_from_slice(&[px[0], px[1], px[2], 255]);
     }
     v

@@ -501,11 +501,8 @@ fn run_worker(
             alloc::vec![0u8; geo.raw_row_bytes],
         ),
     };
-    let zero_row = match sink {
-        Sink::Raw => alloc::vec![0u8; geo.raw_row_bytes],
-        Sink::Post { .. } => Vec::new(),
-    };
     let mut out_row = 0usize; // row index within `out`
+    let observe = pulse.may_report() || pulse.may_stop();
 
     for (i, seg) in segs.iter().enumerate() {
         let is_image_first = first_group && i == 0;
@@ -551,29 +548,42 @@ fn run_worker(
             match sink {
                 Sink::Raw => {
                     let at = out_row * geo.dst_stride;
-                    let (done, rest) = out.split_at_mut(at);
-                    let dest = &mut rest[..geo.raw_row_bytes];
-                    let prev = if worker_first {
-                        &zero_row[..]
-                    } else {
-                        let prev_at = (out_row - 1) * geo.dst_stride;
-                        &done[prev_at..prev_at + geo.raw_row_bytes]
-                    };
-                    unfilter_row_from(filter, &peeked[1..geo.stride], dest, prev, geo.bpp)
+                    if worker_first {
+                        super::row::unfilter_first_row_from(
+                            filter,
+                            &peeked[1..geo.stride],
+                            &mut out[at..at + geo.raw_row_bytes],
+                            geo.bpp,
+                        )
                         .map_err(|_| WorkerErr::Fallback)?;
+                    } else {
+                        let (done, rest) = out.split_at_mut(at);
+                        let dest = &mut rest[..geo.raw_row_bytes];
+                        let prev_at = (out_row - 1) * geo.dst_stride;
+                        let prev = &done[prev_at..prev_at + geo.raw_row_bytes];
+                        unfilter_row_from(filter, &peeked[1..geo.stride], dest, prev, geo.bpp)
+                            .map_err(|_| WorkerErr::Fallback)?;
+                    }
                 }
                 Sink::Post { expander } => {
                     if worker_first {
-                        prev_raw.fill(0);
+                        super::row::unfilter_first_row_from(
+                            filter,
+                            &peeked[1..geo.stride],
+                            &mut cur_raw,
+                            geo.bpp,
+                        )
+                        .map_err(|_| WorkerErr::Fallback)?;
+                    } else {
+                        unfilter_row_from(
+                            filter,
+                            &peeked[1..geo.stride],
+                            &mut cur_raw,
+                            &prev_raw,
+                            geo.bpp,
+                        )
+                        .map_err(|_| WorkerErr::Fallback)?;
                     }
-                    unfilter_row_from(
-                        filter,
-                        &peeked[1..geo.stride],
-                        &mut cur_raw,
-                        &prev_raw,
-                        geo.bpp,
-                    )
-                    .map_err(|_| WorkerErr::Fallback)?;
                     let row_start = out_row * geo.dst_stride;
                     expander.expand(&cur_raw, &mut out[row_start..row_start + geo.out_row_bytes]);
                     core::mem::swap(&mut prev_raw, &mut cur_raw);
@@ -581,13 +591,17 @@ fn run_worker(
             }
             dec.advance(geo.stride);
             out_row += 1;
+            if observe {
+                paced
+                    .step(1)
+                    .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
+            }
+        }
+        if observe {
             paced
-                .step(1)
+                .finish()
                 .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
         }
-        paced
-            .finish()
-            .map_err(|e| WorkerErr::Cancelled(at!(PngError::from(e))))?;
 
         // Drain: the segment must end exactly here, with no extra rows.
         while !dec.is_done() {
