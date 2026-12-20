@@ -232,7 +232,11 @@ Three gate types:
 | `MinSsim2(f32)` | 0 – 100 | 85.0 | Estimated SSIMULACRA2 (higher = stricter) |
 
 `encode_apng_auto()` works the same way but checks the gate per frame and
-falls back to truecolor if any frame fails.
+falls back to truecolor if any frame fails. For indexed APNG
+(`encode_apng_indexed()` and `encode_apng_auto()`), `ZenquantQuantizer` uses
+`zenquant`'s temporal remapper (configurable via `with_temporal_tolerance()`)
+and reserves a transparent palette slot so `APNG_BLEND_OP_OVER` can mask
+unchanged pixels across frames.
 
 ## Exact transparent samples
 

@@ -4,6 +4,57 @@
 
 All notable changes to zenpng are documented here.
 
+## [0.2.1] - 2026-12-20
+
+### Added
+
+- `ZenquantQuantizer::with_temporal_tolerance(f32)` to configure OKLab
+  temporal-lock tolerance for multi-frame APNG remapping (default `0.005`,
+  `0.0` for exact-pixel-only locking, or higher values such as `0.015`–`0.025`
+  for stronger video-to-APNG compression).
+- `ZenquantQuantizer::with_optimize_for(zenquant::OptimizeFor)` to select
+  between `Balanced` and `Quality` quantization targets.
+- `Quantizer::without_quality_metrics(&self)` (default `None`, implemented by
+  `ZenquantQuantizer`) so callers that do not need per-frame MPE/SSIM2 scores
+  can bypass metric passes and use `TemporalRemapper`.
+
+### Changed
+
+- Upgrade `zenquant` to `0.2.1`, wiring `TemporalRemapper` into
+  `ZenquantQuantizer::quantize_multi_frame` and reserving a transparent entry
+  at palette index `0` (1-byte `tRNS`) for opaque multi-frame APNGs (both
+  quantized and exact-palette paths) so `APNG_BLEND_OP_OVER` can mask unchanged
+  pixels across frames.
+- Enable `APNG_BLEND_OP_OVER` transparent-pixel masking in indexed APNG
+  encoding at fast efforts (`effort <= 2`) in addition to higher efforts.
+- Map `zenquant::QuantizeError::{Cancelled, TooManyPixels}` into the
+  corresponding `zencodec::errors::CategorizedError` variants.
+
+### Fixed
+
+- Fix indexed APNG `APNG_DISPOSE_OP_BACKGROUND` canvas corruption when palette
+  index `0` is opaque by restricting `DISPOSE_BG` (and frame-0 `DISPOSE_PREV`)
+  to palettes with an explicit transparent entry and clearing with that
+  transparent index.
+
+### Performance
+
+- Skip `how_far::Stages::define` heap allocations when `!pulse.may_report()`
+  and guard per-row `Paced` calls on `may_report() || may_stop()`.
+- Add exact row-0 unfilter helpers (`Up == None`, `Paeth == Sub`,
+  `Average(a, 0) = a >> 1`) to eliminate zeroed predecessor row allocations
+  across decode paths, and unfilter APNG frames directly into output when
+  `RowExpander::is_copy()` holds.
+- Move `ColorIndex` (3 KiB) to the stack (lazily initialized only when indexed
+  downcast is enabled), hand off post-palette-overflow RGBA8 scan tails to SIMD
+  kernels, and pre-check RGB8 grayscale in SIMD with a single-pass `[u16; 256]`
+  LUT (up to 1.55× faster opaque RGBA8 and 2.50× faster grayscale RGB8 fast-effort
+  encodes).
+- Add zero-scratch `#[autoversion]` single-filter encoding (`Strategy::Single`),
+  eliminate per-row `prev_row` copies in adaptive/brute-force filter paths, fuse
+  `precompute_all_filters_into` into one hoisted SIMD loop, and simplify
+  `paeth_predictor`.
+
 ## [0.2.0] - 2026-12-09
 
 ### Highlights
