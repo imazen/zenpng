@@ -294,6 +294,10 @@ impl zencodec::errors::CategorizedError for PngError {
                 | zenquant::QuantizeError::InvalidMaxColors(_) => InvalidKind::Parameters.into(),
                 // Pixel buffer length doesn't match the declared dimensions.
                 zenquant::QuantizeError::DimensionMismatch { .. } => InvalidKind::Buffer.into(),
+                zenquant::QuantizeError::Cancelled(reason) => reason.category(),
+                zenquant::QuantizeError::TooManyPixels { .. } => {
+                    C::Resource(ResourceError::Limits(zencodec::errors::LimitKind::Pixels))
+                }
                 // `QualityNotMet` (couldn't hit the quality gate) — and any
                 // future `#[non_exhaustive]` variant — is zenquant's own
                 // algorithm failing to satisfy its contract, not something the

@@ -144,6 +144,13 @@ pub trait Quantizer: Send + Sync {
         None
     }
 
+    /// Return a copy with per-frame quality metric computation disabled,
+    /// allowing multi-frame temporal remappers to run without extra metric
+    /// passes when callers do not inspect `mpe_scores` / `ssim2_estimates`.
+    fn without_quality_metrics(&self) -> Option<Box<dyn Quantizer>> {
+        None
+    }
+
     /// Backend name for diagnostics and logging.
     fn name(&self) -> &str;
 }
@@ -223,6 +230,8 @@ mod zenquant_backend {
     #[derive(Debug, Clone)]
     pub struct ZenquantQuantizer {
         config: zenquant::QuantizeConfig,
+        compute_quality_metric: bool,
+        temporal_tolerance: Option<f32>,
     }
 
     impl Default for ZenquantQuantizer {
@@ -237,6 +246,8 @@ mod zenquant_backend {
         pub fn new() -> Self {
             Self {
                 config: zenquant::QuantizeConfig::new(zenquant::OutputFormat::Png),
+                compute_quality_metric: false,
+                temporal_tolerance: None,
             }
         }
 
@@ -245,19 +256,32 @@ mod zenquant_backend {
         pub fn with_format(format: zenquant::OutputFormat) -> Self {
             Self {
                 config: zenquant::QuantizeConfig::new(format),
+                compute_quality_metric: false,
+                temporal_tolerance: None,
             }
         }
 
         /// Create from an existing zenquant config (for full control).
         #[must_use]
         pub fn from_config(config: zenquant::QuantizeConfig) -> Self {
-            Self { config }
+            Self {
+                config,
+                compute_quality_metric: false,
+                temporal_tolerance: None,
+            }
         }
 
         /// Set quality preset (Fast, Balanced, Best).
         #[must_use]
         pub fn with_quality(mut self, quality: zenquant::Quality) -> Self {
             self.config = self.config.with_quality(quality);
+            self
+        }
+
+        /// Set optimization target (`Balanced` or `Quality`).
+        #[must_use]
+        pub fn with_optimize_for(mut self, target: zenquant::OptimizeFor) -> Self {
+            self.config = self.config.with_optimize_for(target);
             self
         }
 
@@ -273,7 +297,20 @@ mod zenquant_backend {
         /// Required for [`crate::QualityGate::MaxMpe`] and [`crate::QualityGate::MinSsim2`].
         #[must_use]
         pub fn with_compute_quality_metric(mut self, compute: bool) -> Self {
+            self.compute_quality_metric = compute;
             self.config = self.config.with_compute_quality_metric(compute);
+            self
+        }
+
+        /// Set OKLab temporal-lock tolerance for multi-frame APNG remapping.
+        ///
+        /// Default (`None`) uses `zenquant::TemporalRemapper`'s default (`0.005` OKLab),
+        /// locking static and near-static pixels to eliminate dither shimmer and maximize
+        /// `APNG_BLEND_OP_OVER` compression. Use `0.0` for exact-pixel-only locking or
+        /// `0.015–0.025` for stronger video-to-APNG compression.
+        #[must_use]
+        pub fn with_temporal_tolerance(mut self, tolerance: f32) -> Self {
+            self.temporal_tolerance = Some(tolerance);
             self
         }
 
@@ -296,7 +333,8 @@ mod zenquant_backend {
             height: usize,
         ) -> Result<QuantizeOutput, PngError> {
             let rgba: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(pixels);
-            let result = zenquant::quantize_rgba(rgba, width, height, &self.config)?;
+            let result = zenquant::quantize_rgba(rgba, width, height, &self.config)
+                .map_err(|e| PngError::Quantize(e.decompose().0))?;
             Ok(QuantizeOutput {
                 palette_rgba: result.palette_rgba().to_vec(),
                 indices: result.indices().to_vec(),
@@ -316,7 +354,7 @@ mod zenquant_backend {
 
             let pixels_per_frame = width * height;
             let mut frame_refs: Vec<ImgRef<'_, zenquant::RGBA<u8>>> =
-                Vec::with_capacity(frames.len());
+                Vec::with_capacity(frames.len() + 1);
             for (i, f) in frames.iter().enumerate() {
                 if f.len() < pixels_per_frame {
                     return Err(PngError::InvalidBuffer(format!(
@@ -330,35 +368,52 @@ mod zenquant_backend {
                 frame_refs.push(ImgRef::new(pixels, width, height));
             }
 
-            let palette_result = zenquant::build_palette_rgba(&frame_refs, &self.config)?;
+            // Reserve a transparent palette entry on multi-frame APNGs even when
+            // all source frames are opaque so `optimize_apng_indexed` can use
+            // `APNG_BLEND_OP_OVER` to mask unchanged pixels inside dirty regions.
+            // `OutputFormat::Png` places the transparent entry at index 0 (1-byte tRNS).
+            let transparent_marker = [zenquant::RGBA::new(0, 0, 0, 0)];
+            if frames.len() > 1 && !frame_refs.is_empty() {
+                frame_refs.push(ImgRef::new(&transparent_marker, 1, 1));
+            }
+
+            let palette_result = zenquant::build_palette_rgba(&frame_refs, &self.config)
+                .map_err(|e| PngError::Quantize(e.decompose().0))?;
             let palette_rgba = palette_result.palette_rgba().to_vec();
 
             let mut frame_indices = Vec::with_capacity(frames.len());
             let mut mpe_scores = Vec::with_capacity(frames.len());
             let mut ssim2_estimates = Vec::with_capacity(frames.len());
             let mut butteraugli_estimates = Vec::with_capacity(frames.len());
-            let mut prev_indices: Option<Vec<u8>> = None;
 
-            for frame_ref in &frame_refs {
-                let (frame_buf, fw, fh) = frame_ref.to_contiguous_buf();
-                let remap_result = if let Some(prev) = &prev_indices {
-                    palette_result.remap_rgba_with_prev(
-                        frame_buf.as_ref(),
-                        fw,
-                        fh,
-                        &self.config,
-                        prev,
-                    )?
-                } else {
-                    palette_result.remap_rgba(frame_buf.as_ref(), fw, fh, &self.config)?
-                };
-
-                mpe_scores.push(remap_result.mpe_score());
-                ssim2_estimates.push(remap_result.ssimulacra2_estimate());
-                butteraugli_estimates.push(remap_result.butteraugli_estimate());
-                let indices = remap_result.indices().to_vec();
-                prev_indices = Some(indices.clone());
-                frame_indices.push(indices);
+            if self.compute_quality_metric {
+                for &f in frames {
+                    let pixels: &[zenquant::RGBA<u8>] =
+                        bytemuck::cast_slice(&f[..pixels_per_frame]);
+                    let remap_result = palette_result
+                        .remap_rgba(pixels, width, height, &self.config)
+                        .map_err(|e| PngError::Quantize(e.decompose().0))?;
+                    mpe_scores.push(remap_result.mpe_score());
+                    ssim2_estimates.push(remap_result.ssimulacra2_estimate());
+                    butteraugli_estimates.push(remap_result.butteraugli_estimate());
+                    frame_indices.push(remap_result.indices().to_vec());
+                }
+            } else {
+                let mut remapper = palette_result.temporal_remapper(&self.config);
+                if let Some(tol) = self.temporal_tolerance {
+                    remapper = remapper.with_tolerance(tol);
+                }
+                for &f in frames {
+                    let pixels: &[zenquant::RGBA<u8>] =
+                        bytemuck::cast_slice(&f[..pixels_per_frame]);
+                    let indices = remapper
+                        .remap_rgba(pixels, width, height)
+                        .map_err(|e| PngError::Quantize(e.decompose().0))?;
+                    frame_indices.push(indices);
+                    mpe_scores.push(None);
+                    ssim2_estimates.push(None);
+                    butteraugli_estimates.push(None);
+                }
             }
 
             Ok(MultiFrameOutput {
@@ -372,6 +427,10 @@ mod zenquant_backend {
 
         fn with_quality_metrics(&self) -> Option<Box<dyn Quantizer>> {
             Some(Box::new(self.clone().with_compute_quality_metric(true)))
+        }
+
+        fn without_quality_metrics(&self) -> Option<Box<dyn Quantizer>> {
+            Some(Box::new(self.clone().with_compute_quality_metric(false)))
         }
 
         fn name(&self) -> &str {
@@ -784,5 +843,45 @@ mod tests {
         let mut q = ZenquantQuantizer::new();
         let _config = q.config();
         let _config_mut = q.config_mut();
+    }
+
+    #[cfg(feature = "quantize")]
+    #[test]
+    fn zenquant_multi_frame_locks_static_dithered_region_and_reserves_transparent() {
+        let (w, h) = (64usize, 64usize);
+        let make = |box_y: usize| -> Vec<[u8; 4]> {
+            let mut px = Vec::with_capacity(w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    if x < 12 && y >= box_y && y < box_y + 12 {
+                        px.push([250, 220, 40, 255]);
+                    } else {
+                        px.push([(40 + x * 2) as u8, (60 + y * 2) as u8, 140, 255]);
+                    }
+                }
+            }
+            px
+        };
+        let f0 = make(4);
+        let f1 = make(28);
+        let q = ZenquantQuantizer::new().with_max_colors(16);
+        let out = q.quantize_multi_frame(&[&f0, &f1], w, h).unwrap();
+
+        assert!(
+            out.palette_rgba.iter().any(|e| e[3] == 0),
+            "multi-frame opaque APNG must reserve a transparent entry for BLEND_OVER"
+        );
+        let mut flipped = 0usize;
+        for y in 0..h {
+            for x in 16..w {
+                if out.frame_indices[0][y * w + x] != out.frame_indices[1][y * w + x] {
+                    flipped += 1;
+                }
+            }
+        }
+        assert_eq!(
+            flipped, 0,
+            "static dithered background must lock with zero shimmer"
+        );
     }
 }

@@ -418,19 +418,69 @@ fn save_region_into(
     }
 }
 
-/// Copy a canvas and apply a dispose operation to the copy.
-/// Returns the modified copy (lookahead canvas).
+/// Apply APNG disposal to an indexed canvas buffer.
+///
+/// `DISPOSE_BG` clears the region to `bg_index` (the palette's transparent-black
+/// index; callers must only pass `DISPOSE_BG` when a transparent index exists).
 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
-fn apply_dispose_copy(
+fn apply_dispose_indexed_in_place(
+    canvas: &mut [u8],
+    canvas_w: usize,
+    region: &DeltaRegion,
+    dispose_op: u8,
+    bg_index: u8,
+    pre_composite: Option<&[u8]>,
+) {
+    match dispose_op {
+        DISPOSE_NONE => {}
+        DISPOSE_BG => {
+            let rx = region.x as usize;
+            let ry = region.y as usize;
+            let rw = region.width as usize;
+            let rh = region.height as usize;
+            for dy in 0..rh {
+                let y = ry + dy;
+                let start = y * canvas_w + rx;
+                canvas[start..start + rw].fill(bg_index);
+            }
+        }
+        DISPOSE_PREV => {
+            if let Some(saved) = pre_composite {
+                let rx = region.x as usize;
+                let ry = region.y as usize;
+                let rw = region.width as usize;
+                let rh = region.height as usize;
+                for dy in 0..rh {
+                    let y = ry + dy;
+                    let canvas_start = y * canvas_w + rx;
+                    let saved_start = dy * rw;
+                    canvas[canvas_start..canvas_start + rw]
+                        .copy_from_slice(&saved[saved_start..saved_start + rw]);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+fn apply_dispose_indexed_copy(
     canvas: &[u8],
     canvas_w: usize,
     region: &DeltaRegion,
     dispose_op: u8,
-    bpp: usize,
+    bg_index: u8,
     pre_composite: Option<&[u8]>,
 ) -> Vec<u8> {
     let mut copy = canvas.to_vec();
-    apply_dispose_in_place(&mut copy, canvas_w, region, dispose_op, bpp, pre_composite);
+    apply_dispose_indexed_in_place(
+        &mut copy,
+        canvas_w,
+        region,
+        dispose_op,
+        bg_index,
+        pre_composite,
+    );
     copy
 }
 
@@ -1227,16 +1277,20 @@ fn optimize_apng_indexed(
 
     // Find transparent palette entry (alpha == 0)
     let transparent_idx = palette_rgba.iter().position(|e| e[3] == 0).map(|i| i as u8);
+    let bg_index = transparent_idx.unwrap_or(0);
 
     let mut optimized = Vec::with_capacity(frame_indices.len());
-    let mut canvas = vec![0u8; npx]; // initial canvas (index 0)
+    let mut canvas = vec![bg_index; npx];
 
     for i in 0..frame_indices.len() {
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
         let target = &frame_indices[i];
 
-        // Frame 0: full canvas region, SOURCE only, just choose dispose
+        // Frame 0: full canvas region, SOURCE only, just choose dispose.
+        // APNG DISPOSE_BG (and DISPOSE_PREV on frame 0) clears to transparent black,
+        // which is only representable in indexed canvas tracking when a transparent
+        // palette entry exists.
         if i == 0 {
             let full_region = DeltaRegion {
                 x: 0,
@@ -1251,7 +1305,7 @@ fn optimize_apng_indexed(
             let pre_composite = canvas.clone();
             canvas.copy_from_slice(&target[..npx]);
 
-            let best_dispose = if frame_indices.len() == 1 {
+            let best_dispose = if frame_indices.len() == 1 || transparent_idx.is_none() {
                 DISPOSE_NONE
             } else {
                 let next_target = &frame_indices[1];
@@ -1259,8 +1313,14 @@ fn optimize_apng_indexed(
                 let mut best_total = usize::MAX;
 
                 for d in [DISPOSE_NONE, DISPOSE_BG, DISPOSE_PREV] {
-                    let lookahead =
-                        apply_dispose_copy(&canvas, w, &full_region, d, bpp, Some(&pre_composite));
+                    let lookahead = apply_dispose_indexed_copy(
+                        &canvas,
+                        w,
+                        &full_region,
+                        d,
+                        bg_index,
+                        Some(&pre_composite),
+                    );
 
                     let next_size = lookahead_next_frame_size_indexed(
                         &lookahead,
@@ -1282,12 +1342,12 @@ fn optimize_apng_indexed(
                 best_dispose
             };
 
-            apply_dispose_in_place(
+            apply_dispose_indexed_in_place(
                 &mut canvas,
                 w,
                 &full_region,
                 best_dispose,
-                bpp,
+                bg_index,
                 Some(&pre_composite),
             );
 
@@ -1359,17 +1419,29 @@ fn optimize_apng_indexed(
             }
         }
 
-        // Choose dispose via lookahead (except last frame)
+        // Choose dispose via lookahead (except last frame).
+        // Only consider DISPOSE_BG when a transparent palette entry exists.
         let best_dispose = if i == frame_indices.len() - 1 {
             DISPOSE_NONE
         } else {
             let next_target = &frame_indices[i + 1];
             let mut best_dispose = DISPOSE_NONE;
             let mut best_total = usize::MAX;
+            let candidates: &[u8] = if transparent_idx.is_some() {
+                &[DISPOSE_NONE, DISPOSE_BG, DISPOSE_PREV]
+            } else {
+                &[DISPOSE_NONE, DISPOSE_PREV]
+            };
 
-            for d in [DISPOSE_NONE, DISPOSE_BG, DISPOSE_PREV] {
-                let lookahead =
-                    apply_dispose_copy(&canvas, w, &source_region, d, bpp, Some(&pre_composite));
+            for &d in candidates {
+                let lookahead = apply_dispose_indexed_copy(
+                    &canvas,
+                    w,
+                    &source_region,
+                    d,
+                    bg_index,
+                    Some(&pre_composite),
+                );
 
                 let next_size = lookahead_next_frame_size_indexed(
                     &lookahead,
@@ -1391,12 +1463,12 @@ fn optimize_apng_indexed(
             best_dispose
         };
 
-        apply_dispose_in_place(
+        apply_dispose_indexed_in_place(
             &mut canvas,
             w,
             &source_region,
             best_dispose,
-            bpp,
+            bg_index,
             Some(&pre_composite),
         );
 
@@ -2246,18 +2318,20 @@ pub(crate) fn encode_apng_indexed_from_indices(
             }
         }
     } else {
-        // ── Unoptimized path ──
+        // ── Unoptimized (fast-effort) path ──
+        let transparent_idx = palette_rgba.iter().position(|e| e[3] == 0).map(|i| i as u8);
         for (i, frame) in frames.iter().enumerate() {
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
             let curr_indices = &frame_indices[i];
 
-            let (region_x, region_y, region_w, region_h, sub_indices) = if i == 0 {
+            let (region_x, region_y, region_w, region_h, blend_op, sub_indices) = if i == 0 {
                 (
                     0u32,
                     0u32,
                     canvas_width,
                     canvas_height,
+                    BLEND_SOURCE,
                     curr_indices.clone(),
                 )
             } else {
@@ -2269,10 +2343,58 @@ pub(crate) fn encode_apng_indexed_from_indices(
                     canvas_height,
                 ) {
                     Some(region) => {
-                        let sub = extract_subframe_indexed(curr_indices, canvas_width, &region);
-                        (region.x, region.y, region.width, region.height, sub)
+                        let w = canvas_width as usize;
+                        let use_over = transparent_idx.is_some()
+                            && can_use_over_indexed(
+                                curr_indices,
+                                prev_indices,
+                                w,
+                                &region,
+                                palette_rgba,
+                            );
+                        if let (true, Some(tidx)) = (use_over, transparent_idx) {
+                            let over = build_over_subframe_indexed(
+                                curr_indices,
+                                prev_indices,
+                                w,
+                                &region,
+                                tidx,
+                            );
+                            let trans_count = over.iter().filter(|&&b| b == tidx).count();
+                            if trans_count * 4 >= over.len() {
+                                (
+                                    region.x,
+                                    region.y,
+                                    region.width,
+                                    region.height,
+                                    BLEND_OVER,
+                                    over,
+                                )
+                            } else {
+                                let sub =
+                                    extract_subframe_indexed(curr_indices, canvas_width, &region);
+                                (
+                                    region.x,
+                                    region.y,
+                                    region.width,
+                                    region.height,
+                                    BLEND_SOURCE,
+                                    sub,
+                                )
+                            }
+                        } else {
+                            let sub = extract_subframe_indexed(curr_indices, canvas_width, &region);
+                            (
+                                region.x,
+                                region.y,
+                                region.width,
+                                region.height,
+                                BLEND_SOURCE,
+                                sub,
+                            )
+                        }
                     }
-                    None => (0, 0, 1, 1, vec![curr_indices[0]]),
+                    None => (0, 0, 1, 1, BLEND_SOURCE, vec![curr_indices[0]]),
                 }
             };
 
@@ -2295,7 +2417,7 @@ pub(crate) fn encode_apng_indexed_from_indices(
                 frame.delay_num,
                 frame.delay_den,
                 DISPOSE_NONE,
-                BLEND_SOURCE,
+                blend_op,
             );
 
             let opts = CompressOptions {
@@ -3205,6 +3327,164 @@ mod tests {
 
         // Verify IHDR has color_type=6 (RGBA) since frame 1 has semi-transparency
         assert_eq!(encoded[8 + 8 + 9], 6, "expected RGBA color_type in IHDR");
+    }
+
+    #[cfg(feature = "quantize")]
+    #[test]
+    fn indexed_apng_opaque_uses_blend_over_and_roundtrips() {
+        let (w, h) = (32u32, 32u32);
+        let npx = (w * h) as usize;
+        // Rich opaque background (>256 colors so quantizer path runs) + two opposite
+        // corners changing so the dirty bounding box spans the full 32x32 canvas.
+        let mut f0 = vec![0u8; npx * 4];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let off = (y * w as usize + x) * 4;
+                f0[off] = (x * 8) as u8;
+                f0[off + 1] = (y * 8) as u8;
+                f0[off + 2] = ((x + y) * 3) as u8;
+                f0[off + 3] = 255;
+            }
+        }
+        let mut f1 = f0.clone();
+        f1[0..4].copy_from_slice(&[255, 255, 255, 255]);
+        f1[(npx - 1) * 4..npx * 4].copy_from_slice(&[0, 0, 0, 255]);
+
+        let frames = [
+            ApngFrameInput {
+                pixels: &f0,
+                delay_num: 40,
+                delay_den: 1000,
+            },
+            ApngFrameInput {
+                pixels: &f1,
+                delay_num: 40,
+                delay_den: 1000,
+            },
+        ];
+        let apng_config = crate::encode::ApngEncodeConfig::default();
+        let quantizer = crate::quantize::ZenquantQuantizer::new().with_max_colors(64);
+        let params = crate::indexed::ApngEncodeParams {
+            frames: &frames,
+            canvas_width: w,
+            canvas_height: h,
+            config: &apng_config,
+            quantizer: &quantizer,
+            metadata: None,
+            cancel: &enough::Unstoppable,
+            deadline: &enough::Unstoppable,
+        };
+        let encoded = crate::indexed::encode_apng_indexed(&params).unwrap();
+
+        // Decode with full APNG compositing and check frame count & dimensions
+        let decoded = crate::decode::decode_apng(
+            &encoded,
+            &crate::decode::PngDecodeConfig::none(),
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(decoded.frames.len(), 2);
+        let f0_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
+            &decoded.frames[0].pixels,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        );
+        let f1_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
+            &decoded.frames[1].pixels,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        );
+        assert_eq!(f0_dec.as_ref().buf().len(), npx);
+        assert_eq!(f1_dec.as_ref().buf().len(), npx);
+        // Static interior pixels must match bit-for-bit across frames
+        for y in 4..28 {
+            for x in 4..28 {
+                let off = y * w as usize + x;
+                assert_eq!(
+                    f0_dec.as_ref().buf()[off],
+                    f1_dec.as_ref().buf()[off],
+                    "static interior pixel ({x},{y}) shimmered across frames"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "quantize")]
+    #[test]
+    fn indexed_apng_dispose_bg_respects_opaque_palette_zero() {
+        // Palette has NO transparent entry and index 0 is opaque red.
+        // `optimize_apng_indexed` must never emit DISPOSE_BG (which APNG decoders
+        // clear to transparent black, not palette index 0).
+        let (w, h) = (8u32, 8u32);
+        let npx = (w * h) as usize;
+        let palette = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let f0 = vec![1u8; npx]; // green
+        let f1 = vec![0u8; npx]; // red (index 0!)
+        let f2 = vec![2u8; npx]; // blue
+        let opt = optimize_apng_indexed(
+            &[f0.clone(), f1.clone(), f2.clone()],
+            &palette,
+            w,
+            h,
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        for (i, fr) in opt.iter().enumerate() {
+            assert_ne!(
+                fr.dispose_op, DISPOSE_BG,
+                "frame {i} must not use DISPOSE_BG with an opaque palette"
+            );
+        }
+
+        // Also verify full encode -> decode round-trip is pixel-exact.
+        let dummy = vec![0u8; npx * 4];
+        let inputs = [
+            ApngFrameInput {
+                pixels: &dummy,
+                delay_num: 40,
+                delay_den: 1000,
+            },
+            ApngFrameInput {
+                pixels: &dummy,
+                delay_num: 40,
+                delay_den: 1000,
+            },
+            ApngFrameInput {
+                pixels: &dummy,
+                delay_num: 40,
+                delay_den: 1000,
+            },
+        ];
+        let write_meta = PngWriteMetadata::from_metadata(None);
+        let encoded = encode_apng_indexed_from_indices(
+            &inputs,
+            &palette,
+            &[f0, f1, f2],
+            w,
+            h,
+            &write_meta,
+            0,
+            6,
+            &enough::Unstoppable,
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        let decoded = crate::decode::decode_apng(
+            &encoded,
+            &crate::decode::PngDecodeConfig::none(),
+            &enough::Unstoppable,
+        )
+        .unwrap();
+        assert_eq!(decoded.frames.len(), 3);
+        let f1_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
+            &decoded.frames[1].pixels,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        );
+        for px in *f1_dec.as_ref().buf() {
+            assert_eq!(
+                (px.r, px.g, px.b, px.a),
+                (255, 0, 0, 255),
+                "frame 1 must decode to opaque red"
+            );
+        }
     }
 
     // ── Corpus test ─────────────────────────────────────────────────
