@@ -120,6 +120,22 @@ fn try_build_exact_palette(
         }
     }
 
+    // For multi-frame opaque animations, reserve transparent black at index 0
+    // when adding one slot does not increase PNG bit depth (e.g. 17..=255 -> 8-bit,
+    // 5..=15 -> 4-bit, 3 -> 2-bit). That costs only a 1-byte tRNS chunk and lets
+    // `optimize_apng_indexed` use `APNG_BLEND_OP_OVER` to mask unchanged pixels.
+    let reserve_transparent = frame_pixels.len() > 1
+        && palette_rgba.len() < 256
+        && !palette_rgba.iter().any(|c| c[3] == 0)
+        && crate::encoder::select_bit_depth(palette_rgba.len() + 1)
+            == crate::encoder::select_bit_depth(palette_rgba.len());
+    if reserve_transparent {
+        palette_rgba.insert(0, [0, 0, 0, 0]);
+        for idx in color_to_index.values_mut() {
+            *idx += 1;
+        }
+    }
+
     // Second pass: build index buffers
     let mut frame_indices = Vec::with_capacity(frame_pixels.len());
     for frame in frame_pixels {
@@ -437,7 +453,18 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
         );
     }
 
-    // Multi-frame quantization via the trait
+    // Multi-frame quantization via the trait. `encode_apng_indexed` does not
+    // consume per-frame MPE/SSIM2 estimates, so disable metric collection when
+    // supported so backends like zenquant can use `TemporalRemapper`.
+    let adjusted;
+    let quantizer: &dyn Quantizer = match params.quantizer.without_quality_metrics() {
+        Some(q) => {
+            adjusted = q;
+            &*adjusted
+        }
+        None => params.quantizer,
+    };
+
     let frame_rgba: Vec<&[[u8; 4]]> = frames
         .iter()
         .map(|f| {
@@ -446,7 +473,7 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
         })
         .collect();
 
-    let mf = params.quantizer.quantize_multi_frame(&frame_rgba, w, h)?;
+    let mf = quantizer.quantize_multi_frame(&frame_rgba, w, h)?;
 
     encode_apng_from_palette(
         frames,
@@ -509,7 +536,8 @@ pub fn encode_apng_auto(
         });
     }
 
-    // Enable quality metrics if the gate needs them
+    // Enable quality metrics only if the gate needs them; otherwise disable them
+    // so multi-frame backends (e.g. zenquant) can use `TemporalRemapper`.
     let adjusted;
     let quantizer: &dyn Quantizer = if gate.needs_metric() {
         match params.quantizer.with_quality_metrics() {
@@ -520,7 +548,13 @@ pub fn encode_apng_auto(
             None => params.quantizer,
         }
     } else {
-        params.quantizer
+        match params.quantizer.without_quality_metrics() {
+            Some(q) => {
+                adjusted = q;
+                &*adjusted
+            }
+            None => params.quantizer,
+        }
     };
 
     // Multi-frame quantization
