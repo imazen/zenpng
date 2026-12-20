@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zenpng.txt 517 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli) | zenpng.internal.txt 101 lines (120 hidden + 35 excluded-feature)
+# files: zenpng.txt 520 lines (supported surface) | zenpng.features.txt 25 added (features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli) | zenpng.internal.txt 107 lines (126 hidden + 35 excluded-feature)
 
 ## summary
 #
@@ -14,7 +14,7 @@
 #   pub types (struct/enum/trait/alias)        55
 #   pub consts/statics                         28
 #   free functions                             28
-#   inherent methods                           95
+#   inherent methods                           98
 #   struct fields                             171
 #   enum variants                              71
 #   trait roster entries (type × trait)       188
@@ -22,12 +22,12 @@
 #   auto-trait exceptions                      11
 #
 # per-module pub lines:
-#   (root)                          363
+#   (root)                          366
 #   detect                           43
 #   heuristics                       13
 #   sweep                            33
 
-## items (452 lines)
+## items (455 lines)
 
 pub mod zenpng
 pub mod detect
@@ -456,12 +456,15 @@ pub fn ZenquantQuantizer::new() -> Self
 pub fn ZenquantQuantizer::with_compute_quality_metric(self, bool) -> Self
 pub fn ZenquantQuantizer::with_format(zenquant::OutputFormat) -> Self
 pub fn ZenquantQuantizer::with_max_colors(self, u16) -> Self
+pub fn ZenquantQuantizer::with_optimize_for(self, zenquant::OptimizeFor) -> Self
 pub fn ZenquantQuantizer::with_quality(self, zenquant::Quality) -> Self
+pub fn ZenquantQuantizer::with_temporal_tolerance(self, f32) -> Self
 pub trait Quantizer: core::marker::Send + core::marker::Sync
 pub fn Quantizer::name(&self) -> &str
 pub fn Quantizer::quantize_multi_frame(&self, &[&[[u8; 4]]], usize, usize) -> core::result::Result<MultiFrameOutput, PngError>
 pub fn Quantizer::quantize_rgba(&self, &[[u8; 4]], usize, usize) -> core::result::Result<QuantizeOutput, PngError>
 pub fn Quantizer::with_quality_metrics(&self) -> core::option::Option<alloc::boxed::Box<dyn Quantizer>>
+pub fn Quantizer::without_quality_metrics(&self) -> core::option::Option<alloc::boxed::Box<dyn Quantizer>>
 pub fn ancillary_chunks(&[u8], bool) -> core::result::Result<AncillaryChunks<'_>, PngError>
 pub fn available_backends() -> &'static [&'static str]
 pub fn decode(&[u8], &PngDecodeConfig, &dyn enough::Stop) -> core::result::Result<PngDecodeOutput, whereat::at::At<PngError>>
