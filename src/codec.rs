@@ -3999,6 +3999,7 @@ impl PngDecoderConfig {
             limits: None,
             policy: None,
             start_frame_index: 0,
+            orientation: zencodec::OrientationHint::Preserve,
         }
     }
 
@@ -4231,6 +4232,7 @@ impl zencodec::decode::DecoderConfig for PngDecoderConfig {
             limits: None,
             policy: None,
             start_frame_index: 0,
+            orientation: zencodec::OrientationHint::Preserve,
         }
     }
 }
@@ -4244,6 +4246,7 @@ pub struct PngDecodeJob {
     limits: Option<ResourceLimits>,
     policy: Option<zencodec::decode::DecodePolicy>,
     start_frame_index: u32,
+    orientation: zencodec::OrientationHint,
 }
 
 impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
@@ -4289,6 +4292,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
         }
         self.policy = Some(policy);
         Ok(())
+    }
+
+    fn with_orientation(mut self, hint: zencodec::OrientationHint) -> Self {
+        self.orientation = hint;
+        self
     }
 
     fn with_start_frame_index(mut self, index: u32) -> Self {
@@ -4342,10 +4350,20 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
             self.policy.as_ref(),
         )
         .map_err(CodecError::of)?;
-        Ok(
-            OutputInfo::full_decode(info.width, info.height, native_format)
-                .with_alpha(info.has_alpha),
-        )
+        let intrinsic = info
+            .exif
+            .as_deref()
+            .and_then(zencodec::helpers::parse_exif_orientation)
+            .unwrap_or(zencodec::Orientation::Identity);
+        let resolved = if self.orientation.bakes() {
+            resolve_orientation(self.orientation, intrinsic)
+        } else {
+            zencodec::Orientation::Identity
+        };
+        let (ow, oh) = resolved.output_dimensions(info.width, info.height);
+        Ok(OutputInfo::full_decode(ow, oh, native_format)
+            .with_alpha(info.has_alpha)
+            .with_orientation_applied(resolved))
     }
 
     fn decoder(
@@ -4367,6 +4385,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
             self.stop,
             self.limits.as_ref(),
             self.policy.as_ref(),
+            self.orientation,
             preferred,
         )
         .map_err(CodecError::of)
@@ -4460,6 +4479,7 @@ impl PngDecodeJob {
             stop: self.stop,
             limits: self.limits,
             policy: self.policy,
+            orientation: self.orientation,
             data,
             preferred: preferred.to_vec(),
         }
@@ -4473,7 +4493,7 @@ impl PngDecodeJob {
         let mut image_info = convert_info(&info)
             .with_source_encoding_details(crate::detect::PngProbe::from_info(&info));
         apply_policy_to_info(&mut image_info, self.policy.as_ref());
-        Ok(image_info)
+        Ok(report_probe_for_hint(image_info, self.orientation))
     }
 }
 
@@ -4485,6 +4505,7 @@ pub struct PngDecoder<'a> {
     stop: Option<zencodec::SharedPulse>,
     limits: Option<ResourceLimits>,
     policy: Option<zencodec::decode::DecodePolicy>,
+    orientation: zencodec::OrientationHint,
     data: Cow<'a, [u8]>,
     preferred: Vec<PixelFormat>,
 }
@@ -4561,6 +4582,29 @@ impl PngDecoder<'_> {
             pixels.assume_claims(pixels.attached_claims().with_depth(exact));
         }
         pulse.check().map_err(|e| at!(PngError::from(e)))?;
+        if self.orientation.bakes() {
+            let resolved = resolve_orientation(self.orientation, info.orientation);
+            if !resolved.is_identity() {
+                let cur_bytes = u64::from(pixels.width())
+                    .saturating_mul(u64::from(pixels.height()))
+                    .saturating_mul(pixels.format().layout().bytes_per_pixel() as u64);
+                effective_limits
+                    .check_memory(cur_bytes.saturating_mul(2))
+                    .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+            }
+            pixels = zenpixels_convert::orient::apply_orientation_owned_with_pulse(
+                pixels,
+                resolved,
+                Some(pulse),
+            )
+            .map_err(|e| match *e.error() {
+                zenpixels_convert::ConvertError::Cancelled(r) => at!(PngError::from(r)),
+                _ => at!(PngError::InvalidBuffer(e.to_string())),
+            })?;
+            info.width = pixels.width();
+            info.height = pixels.height();
+            info = info.with_orientation(zencodec::Orientation::Identity);
+        }
         let mut output = DecodeOutput::new(pixels, info).with_source_encoding_details(probe);
         if !result.warnings.is_empty() {
             output = output.with_extras(result.warnings);
@@ -4751,22 +4795,29 @@ fn push_decoder_native<'a>(
         .check_input_size(data.len() as u64)
         .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
 
-    // Check for interlacing — fall back to full decode for Adam7. The shared
-    // helper drives the job's trait decode path, so it yields the
-    // `At<CodecError>` envelope directly.
+    // Check for interlacing, layout conversion, or orientation baking — fall
+    // back to full decode when row-level streaming cannot produce the output
+    // directly. The shared helper drives the job's trait decode path, so it
+    // yields the `At<CodecError>` envelope directly.
     let interlaced = data.len() >= 29 && data[..8] == crate::chunk::PNG_SIGNATURE && data[28] == 1;
-    let convert = if !interlaced && !preferred.is_empty() {
-        let output = zencodec::decode::DecodeJob::output_info(&job, &data)?;
-        decode_conversion_target(
-            &output.native_format,
-            preferred,
-            zenpixels::SampleClaims::NONE,
-        )
-        .is_some()
+    let output_info = if !interlaced && (!preferred.is_empty() || job.orientation.bakes()) {
+        Some(zencodec::decode::DecodeJob::output_info(&job, &data)?)
     } else {
-        false
+        None
     };
-    if interlaced || convert {
+    let convert = output_info.as_ref().is_some_and(|output| {
+        !preferred.is_empty()
+            && decode_conversion_target(
+                &output.native_format,
+                preferred,
+                zenpixels::SampleClaims::NONE,
+            )
+            .is_some()
+    });
+    let needs_orient = output_info
+        .as_ref()
+        .is_some_and(|output| !output.orientation_applied.is_identity());
+    if interlaced || convert || needs_orient {
         return zencodec::helpers::copy_decode_to_sink(job, data, sink, preferred, |e| {
             PngError::Io(alloc::format!("sink error: {e}")).into()
         });
@@ -5062,6 +5113,7 @@ impl<'a> PngStreamingDecoder<'a> {
         stop: Option<zencodec::SharedPulse>,
         limits: Option<&ResourceLimits>,
         policy: Option<&zencodec::decode::DecodePolicy>,
+        orientation: zencodec::OrientationHint,
         _preferred: &[PixelFormat],
     ) -> Result<Self, At<PngError>> {
         // Check progressive and truncation policy before the structural
@@ -5103,6 +5155,15 @@ impl<'a> PngStreamingDecoder<'a> {
         let probe_info = crate::decoder::probe_png_with(&data, png_config.skip_critical_chunk_crc)?;
         let mut info = convert_info(&probe_info);
         apply_policy_to_info(&mut info, policy);
+        if orientation.bakes() {
+            let resolved = resolve_orientation(orientation, info.orientation);
+            if !resolved.is_identity() {
+                return Err(at!(PngError::from(
+                    zencodec::UnsupportedOperation::RowLevelDecode
+                )));
+            }
+            info = report_probe_for_hint(info, orientation);
+        }
 
         // Large images with threads allowed inflate on a second thread, which
         // needs the input owned.
@@ -5769,8 +5830,9 @@ fn convert_info(info: &crate::decode::PngInfo) -> ImageInfo {
         zi = zi.with_icc_profile(icc.clone());
     }
     if let Some(ref exif) = info.exif {
-        // Report the stored EXIF Orientation tag. PNG never bakes pixels upright,
-        // so the orientation we surface is exactly what the eXIf blob carries.
+        // Report the stored EXIF Orientation tag. The preserve path surfaces it
+        // verbatim; the bake path resolves it via `OrientationHint` before
+        // returning `ImageInfo`.
         if let Some(orientation) = zencodec::helpers::parse_exif_orientation(exif) {
             zi = zi.with_orientation(orientation);
         }
@@ -5791,6 +5853,34 @@ fn convert_info(info: &crate::decode::PngInfo) -> ImageInfo {
     }
     zi = zi.with_progressive(info.interlaced);
     zi
+}
+
+/// Resolve the net [`zencodec::Orientation`] to bake into stored pixels for a
+/// given [`zencodec::OrientationHint`] and the image's intrinsic EXIF
+/// orientation.
+fn resolve_orientation(
+    hint: zencodec::OrientationHint,
+    intrinsic: zencodec::Orientation,
+) -> zencodec::Orientation {
+    match hint {
+        zencodec::OrientationHint::Preserve => zencodec::Orientation::Identity,
+        zencodec::OrientationHint::Correct => intrinsic,
+        zencodec::OrientationHint::ExactTransform(t) => t,
+        zencodec::OrientationHint::CorrectAndTransform(t) => intrinsic.then(t),
+        _ => zencodec::Orientation::Identity,
+    }
+}
+
+/// Rewrite a probed [`ImageInfo`] to match what a decode with `hint` produces.
+fn report_probe_for_hint(mut info: ImageInfo, hint: zencodec::OrientationHint) -> ImageInfo {
+    if !hint.bakes() {
+        return info;
+    }
+    let resolved = resolve_orientation(hint, info.orientation);
+    let (ow, oh) = resolved.output_dimensions(info.width, info.height);
+    info.width = ow;
+    info.height = oh;
+    info.with_orientation(zencodec::Orientation::Identity)
 }
 
 /// A minimal EXIF (TIFF) blob holding only `orientation`.
@@ -8657,6 +8747,233 @@ mod tests {
 
         let decoded = PngDecoderConfig::new().decode(&encoded).unwrap();
         assert_eq!(decoded.info().orientation, Orientation::Identity);
+    }
+
+    #[test]
+    fn decode_orientation_hint_correct_vs_preserve_and_push_parity() {
+        use zencodec::decode::{Decode, DecodeJob, DecodeRowSink, DecoderConfig, SinkError};
+        use zencodec::{Metadata, Orientation, OrientationHint};
+
+        // Minimal valid TIFF/EXIF blob: little-endian, IFD0 Orientation = 6 (Rotate90).
+        let exif: alloc::vec::Vec<u8> = alloc::vec![
+            b'I', b'I', 42, 0, 8, 0, 0, 0, // header: LE, magic 42, IFD0 @ offset 8
+            1, 0, // entry count = 1
+            0x12, 0x01, 3, 0, 1, 0, 0, 0, // tag 0x0112, type SHORT, count 1
+            6, 0, 0, 0, // value 6 (Rotate90)
+            0, 0, 0, 0, // next IFD = 0
+        ];
+
+        // Distinct 3x2 pixels so rotation is unambiguous:
+        // row 0: [A, B, C]
+        // row 1: [D, E, F]
+        let a = Rgb::<u8> {
+            r: 10,
+            g: 20,
+            b: 30,
+        };
+        let b = Rgb::<u8> {
+            r: 40,
+            g: 50,
+            b: 60,
+        };
+        let c = Rgb::<u8> {
+            r: 70,
+            g: 80,
+            b: 90,
+        };
+        let d = Rgb::<u8> {
+            r: 110,
+            g: 120,
+            b: 130,
+        };
+        let e = Rgb::<u8> {
+            r: 140,
+            g: 150,
+            b: 160,
+        };
+        let f = Rgb::<u8> {
+            r: 170,
+            g: 180,
+            b: 190,
+        };
+        let img = imgref::ImgVec::new(vec![a, b, c, d, e, f], 3, 2);
+        let meta = Metadata::none().with_exif(exif.as_slice());
+
+        let encoded = crate::encode::encode_rgb8(
+            img.as_ref(),
+            Some(&meta),
+            &EncodeConfig::default(),
+            &enough::Unstoppable,
+            &enough::Unstoppable,
+        )
+        .unwrap();
+
+        #[derive(Default)]
+        struct CollectSink {
+            width: u32,
+            height: u32,
+            desc: Option<PixelFormat>,
+            rows: Vec<u8>,
+            strip: Vec<u8>,
+            strip_rows: u32,
+        }
+        impl CollectSink {
+            fn flush(&mut self) {
+                let row = self.width as usize
+                    * self
+                        .desc
+                        .as_ref()
+                        .map_or(0, |d| d.layout().bytes_per_pixel());
+                for r in 0..self.strip_rows as usize {
+                    self.rows
+                        .extend_from_slice(&self.strip[r * row..(r + 1) * row]);
+                }
+                self.strip_rows = 0;
+            }
+        }
+        impl DecodeRowSink for CollectSink {
+            fn begin(&mut self, w: u32, h: u32, d: PixelFormat) -> Result<(), SinkError> {
+                self.width = w;
+                self.height = h;
+                self.desc = Some(d);
+                Ok(())
+            }
+            fn provide_next_buffer(
+                &mut self,
+                strip: zencodec::decode::RowStrip,
+                descriptor: &PixelFormat,
+            ) -> Result<PixelViewMut<'_>, SinkError> {
+                self.flush();
+                let row = strip.width as usize * descriptor.layout().bytes_per_pixel();
+                self.strip.clear();
+                self.strip.resize(row * strip.height as usize, 0);
+                self.strip_rows = strip.height;
+                Ok(PixelViewMut::new(
+                    &mut self.strip,
+                    strip.width,
+                    strip.height,
+                    row,
+                    descriptor.clone(),
+                )
+                .unwrap())
+            }
+            fn finish(&mut self) -> Result<(), SinkError> {
+                self.flush();
+                Ok(())
+            }
+        }
+
+        // Preserve: stored 3x2 pixels untouched, metadata reports Rotate90.
+        let preserve_job = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::Preserve);
+        let preserve_probe = preserve_job.probe(&encoded).unwrap();
+        assert_eq!((preserve_probe.width, preserve_probe.height), (3, 2));
+        assert_eq!(preserve_probe.orientation, Orientation::Rotate90);
+        let preserve_out_info = preserve_job.output_info(&encoded).unwrap();
+        assert_eq!((preserve_out_info.width, preserve_out_info.height), (3, 2));
+        assert_eq!(preserve_out_info.orientation_applied, Orientation::Identity);
+        let preserve_dec = preserve_job
+            .decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((preserve_dec.width(), preserve_dec.height()), (3, 2));
+        assert_eq!(preserve_dec.info().orientation, Orientation::Rotate90);
+        let expected_preserve: Vec<u8> = [a, b, c, d, e, f]
+            .iter()
+            .flat_map(|p| [p.r, p.g, p.b])
+            .collect();
+        assert_eq!(
+            preserve_dec.pixels().as_contiguous_bytes().unwrap(),
+            expected_preserve
+        );
+
+        // Push decoder Preserve parity.
+        let mut sink_preserve = CollectSink::default();
+        let push_preserve = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::Preserve)
+            .push_decoder(Cow::Borrowed(&encoded), &mut sink_preserve, &[])
+            .unwrap();
+        assert_eq!((push_preserve.width, push_preserve.height), (3, 2));
+        assert_eq!(push_preserve.orientation_applied, Orientation::Identity);
+        assert_eq!(sink_preserve.rows, expected_preserve);
+
+        // Correct: 90 deg CW rotates 3x2 -> 2x3:
+        // row 0: [D, A]
+        // row 1: [E, B]
+        // row 2: [F, C]
+        let correct_job = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::Correct);
+        let correct_probe = correct_job.probe(&encoded).unwrap();
+        assert_eq!((correct_probe.width, correct_probe.height), (2, 3));
+        assert_eq!(correct_probe.orientation, Orientation::Identity);
+        let correct_out_info = correct_job.output_info(&encoded).unwrap();
+        assert_eq!((correct_out_info.width, correct_out_info.height), (2, 3));
+        assert_eq!(correct_out_info.orientation_applied, Orientation::Rotate90);
+        let correct_dec = correct_job
+            .decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((correct_dec.width(), correct_dec.height()), (2, 3));
+        assert_eq!(correct_dec.info().orientation, Orientation::Identity);
+        let expected_correct: Vec<u8> = [d, a, e, b, f, c]
+            .iter()
+            .flat_map(|p| [p.r, p.g, p.b])
+            .collect();
+        assert_eq!(
+            correct_dec.pixels().as_contiguous_bytes().unwrap(),
+            expected_correct
+        );
+
+        // Push decoder Correct parity (bit-identical with full-frame decoder).
+        let mut sink_correct = CollectSink::default();
+        let push_correct = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::Correct)
+            .push_decoder(Cow::Borrowed(&encoded), &mut sink_correct, &[])
+            .unwrap();
+        assert_eq!((push_correct.width, push_correct.height), (2, 3));
+        assert_eq!(push_correct.orientation_applied, Orientation::Rotate90);
+        assert_eq!((sink_correct.width, sink_correct.height), (2, 3));
+        assert_eq!(sink_correct.rows, expected_correct);
+
+        // CorrectAndTransform(Rotate270) composes Rotate90.then(Rotate270) = Identity.
+        let composed_dec = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::CorrectAndTransform(Orientation::Rotate270))
+            .decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((composed_dec.width(), composed_dec.height()), (3, 2));
+        assert_eq!(composed_dec.info().orientation, Orientation::Identity);
+        assert_eq!(
+            composed_dec.pixels().as_contiguous_bytes().unwrap(),
+            expected_preserve
+        );
+
+        // ExactTransform(FlipH) ignores EXIF Rotate90 and flips rows horizontally.
+        let exact_dec = PngDecoderConfig::new()
+            .job()
+            .with_orientation(OrientationHint::ExactTransform(Orientation::FlipH))
+            .decoder(Cow::Borrowed(&encoded), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!((exact_dec.width(), exact_dec.height()), (3, 2));
+        assert_eq!(exact_dec.info().orientation, Orientation::Identity);
+        let expected_fliph: Vec<u8> = [c, b, a, f, e, d]
+            .iter()
+            .flat_map(|p| [p.r, p.g, p.b])
+            .collect();
+        assert_eq!(
+            exact_dec.pixels().as_contiguous_bytes().unwrap(),
+            expected_fliph
+        );
     }
 
     #[test]
