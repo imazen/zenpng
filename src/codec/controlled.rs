@@ -138,7 +138,7 @@ pub(super) fn start(
             // beyond final adoption. Preferred output is a native fallback;
             // required descriptors are checked by the shared request adapter.
             check_stop()?;
-            if interlaced {
+            if interlaced || !output.orientation_applied.is_identity() {
                 let image = job.decoder(Cow::Borrowed(data), &[])?.decode()?;
                 if image.pixels().format() != &output.native_format {
                     return Err(at!(PngError::InvalidInput(
