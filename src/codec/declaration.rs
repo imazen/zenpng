@@ -104,7 +104,6 @@ impl PngEncoder {
             }
         } else if let Some(StreamingMode::Buffered(state)) = &self.streaming
             && state.rows_pushed == 0
-            && rows.height() <= decl.height
         {
             // Legacy buffered callers can still supply provenance on the first
             // nonempty strip. Never promote local sample claims to image facts.
