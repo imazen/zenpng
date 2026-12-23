@@ -54,7 +54,7 @@ fn encode_with_config(img: &ImgVec<Rgba<u8>>, quant_config: &QuantizeConfig) -> 
 
     let start = Instant::now();
     let data = encode_indexed(
-        img.as_ref(),
+        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
         &enc_config,
         &quantizer,
         None,

@@ -43,7 +43,14 @@ fn png_encode_all_tiers_match() {
     let mut reference_hash: Option<u64> = None;
 
     let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let encoded = encode_rgb8(img.as_ref(), None, &config, &Unstoppable, &Unstoppable).unwrap();
+        let encoded = encode_rgb8(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+            None,
+            &config,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap();
         let h = hash_bytes(&encoded);
 
         if let Some(ref_h) = reference_hash {
@@ -76,7 +83,14 @@ fn png_roundtrip_all_tiers_match() {
     // Encode once with default tier to get a reference PNG.
     let img = generate_test_image(48, 48);
     let config = EncodeConfig::default();
-    let encoded = encode_rgb8(img.as_ref(), None, &config, &Unstoppable, &Unstoppable).unwrap();
+    let encoded = encode_rgb8(
+        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+        None,
+        &config,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
 
     let mut reference_hash: Option<u64> = None;
 

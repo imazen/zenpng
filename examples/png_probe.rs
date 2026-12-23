@@ -143,7 +143,11 @@ fn main() {
                     })
                     .collect();
                 zenpng::encode_rgba16(
-                    Img::new(px, w, h).as_ref(),
+                    zenpixels::PixelView::from_imgref(
+                        Img::new(px, w, h).as_ref(),
+                        zenpixels::ColorSpace::SRGB_ALPHA,
+                    )
+                    .unwrap(),
                     None,
                     &cfg,
                     &Unstoppable,
@@ -165,7 +169,11 @@ fn main() {
                     })
                     .collect();
                 zenpng::encode_rgb16(
-                    Img::new(px, w, h).as_ref(),
+                    zenpixels::PixelView::from_imgref(
+                        Img::new(px, w, h).as_ref(),
+                        zenpixels::ColorSpace::SRGB,
+                    )
+                    .unwrap(),
                     None,
                     &cfg,
                     &Unstoppable,
@@ -185,7 +193,11 @@ fn main() {
                     })
                     .collect();
                 zenpng::encode_rgba8(
-                    Img::new(px, w, h).as_ref(),
+                    zenpixels::PixelView::from_imgref(
+                        Img::new(px, w, h).as_ref(),
+                        zenpixels::ColorSpace::SRGB_ALPHA,
+                    )
+                    .unwrap(),
                     None,
                     &cfg,
                     &Unstoppable,
@@ -204,7 +216,11 @@ fn main() {
                     })
                     .collect();
                 zenpng::encode_rgb8(
-                    Img::new(px, w, h).as_ref(),
+                    zenpixels::PixelView::from_imgref(
+                        Img::new(px, w, h).as_ref(),
+                        zenpixels::ColorSpace::SRGB,
+                    )
+                    .unwrap(),
                     None,
                     &cfg,
                     &Unstoppable,

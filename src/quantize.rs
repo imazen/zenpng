@@ -15,7 +15,7 @@
 //!     "quantette" => Box::new(QuantetteQuantizer::default()),
 //!     _ => return Err(..),
 //! };
-//! let output = quantizer.quantize_rgba(pixels, width, height)?;
+//! let output = quantizer.quantize_rgba(pixels)?;
 //! ```
 
 use alloc::boxed::Box;
@@ -26,12 +26,15 @@ use alloc::vec::Vec;
 use crate::error::PngError;
 #[allow(unused_imports)]
 use whereat::at;
+use zenpixels::{AlphaMode, PixelFormat, PixelView, SampleLayout};
 
 /// Output of a single-image quantization.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct QuantizeOutput {
-    /// RGBA palette entries (2–256).
+    /// Interpretation of each RGBA palette entry.
+    pub format: PixelFormat,
+    /// RGBA palette entries (1–256).
     pub palette_rgba: Vec<[u8; 4]>,
     /// Per-pixel palette index (row-major, length = width × height).
     pub indices: Vec<u8>,
@@ -47,6 +50,8 @@ pub struct QuantizeOutput {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MultiFrameOutput {
+    /// Interpretation of each shared RGBA palette entry.
+    pub format: PixelFormat,
     /// Shared RGBA palette across all frames.
     pub palette_rgba: Vec<[u8; 4]>,
     /// Per-frame index buffers (parallel to input frames).
@@ -59,6 +64,113 @@ pub struct MultiFrameOutput {
     pub butteraugli_estimates: Vec<Option<f32>>,
 }
 
+fn invalid_output() -> whereat::At<PngError> {
+    at!(PngError::Internal(
+        zencodec::errors::InternalKind::Dependency,
+        "quantizer output does not match the input format, dimensions or palette".into()
+    ))
+}
+
+fn valid_indices(indices: &[u8], pixels: usize, colors: usize) -> bool {
+    (1..=256).contains(&colors)
+        && indices.len() == pixels
+        && (colors == 256 || indices.iter().all(|&i| usize::from(i) < colors))
+}
+
+impl QuantizeOutput {
+    /// Construct a palette and row-major indices without quality estimates.
+    pub fn new(format: PixelFormat, palette_rgba: Vec<[u8; 4]>, indices: Vec<u8>) -> Self {
+        Self {
+            format,
+            palette_rgba,
+            indices,
+            mpe_score: None,
+            ssim2_estimate: None,
+            butteraugli_estimate: None,
+        }
+    }
+
+    pub(crate) fn validate(&self, format: &PixelFormat, pixels: usize) -> crate::error::Result<()> {
+        if &self.format != format || !valid_indices(&self.indices, pixels, self.palette_rgba.len())
+        {
+            return Err(invalid_output());
+        }
+        Ok(())
+    }
+}
+
+impl MultiFrameOutput {
+    /// Construct a shared palette and one index buffer per frame without quality estimates.
+    pub fn new(
+        format: PixelFormat,
+        palette_rgba: Vec<[u8; 4]>,
+        frame_indices: Vec<Vec<u8>>,
+    ) -> Self {
+        let n = frame_indices.len();
+        Self {
+            format,
+            palette_rgba,
+            frame_indices,
+            mpe_scores: vec![None; n],
+            ssim2_estimates: vec![None; n],
+            butteraugli_estimates: vec![None; n],
+        }
+    }
+
+    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+    pub(crate) fn validate(
+        &self,
+        format: &PixelFormat,
+        pixels: usize,
+        frames: usize,
+    ) -> crate::error::Result<()> {
+        if &self.format != format
+            || self.frame_indices.len() != frames
+            || self.mpe_scores.len() != frames
+            || self.ssim2_estimates.len() != frames
+            || self.butteraugli_estimates.len() != frames
+            || !self
+                .frame_indices
+                .iter()
+                .all(|v| valid_indices(v, pixels, self.palette_rgba.len()))
+        {
+            return Err(invalid_output());
+        }
+        Ok(())
+    }
+}
+
+fn validate_rgba(view: &PixelView<'_>) -> crate::error::Result<()> {
+    crate::pixel::require_layout(view.format(), SampleLayout::RGBA8)?;
+    if view.format().color().alpha() != AlphaMode::Straight
+        || view.width() == 0
+        || view.height() == 0
+    {
+        return Err(at!(PngError::InvalidBuffer(
+            "quantization requires nonempty straight RGBA8".into()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_frames<'a>(frames: &'a [PixelView<'_>]) -> crate::error::Result<&'a PixelView<'a>> {
+    let first = frames
+        .first()
+        .ok_or_else(|| at!(PngError::InvalidInput("expected at least one frame".into())))?;
+    validate_rgba(first)?;
+    if frames.iter().any(|f| {
+        f.width() != first.width()
+            || f.height() != first.height()
+            || f.format() != first.format()
+            || f.hdr() != first.hdr()
+    }) {
+        return Err(at!(PngError::InvalidBuffer(
+            "quantization requires a common canvas and format".into()
+        )));
+    }
+    Ok(first)
+}
+
 /// A color quantizer that reduces RGBA8 images to ≤256 indexed colors.
 ///
 /// Built-in implementations:
@@ -68,69 +180,65 @@ pub struct MultiFrameOutput {
 pub trait Quantizer: Send + Sync {
     /// Quantize RGBA8 pixels to a palette + index map.
     ///
-    /// `pixels` must contain exactly `width × height` entries in row-major order.
-    fn quantize_rgba(
-        &self,
-        pixels: &[[u8; 4]],
-        width: usize,
-        height: usize,
-    ) -> crate::error::Result<QuantizeOutput>;
+    /// Strided views are accepted. Palette entries use the input color space.
+    fn quantize_rgba(&self, view: zenpixels::PixelView<'_>)
+    -> crate::error::Result<QuantizeOutput>;
 
     /// Quantize multiple frames with a shared palette (for APNG).
     ///
-    /// Each frame in `frames` must contain exactly `width × height` RGBA pixels.
+    /// Frames must share dimensions and a straight RGBA8 format.
     ///
     /// Default implementation concatenates all frames vertically, quantizes as
     /// one image, then splits indices per frame. Backends with native multi-frame
     /// support (zenquant) override this for temporal consistency.
     fn quantize_multi_frame(
         &self,
-        frames: &[&[[u8; 4]]],
-        width: usize,
-        height: usize,
+        frames: &[PixelView<'_>],
     ) -> crate::error::Result<MultiFrameOutput> {
-        let pixels_per_frame = width * height;
-        let mut concat: Vec<[u8; 4]> = Vec::with_capacity(pixels_per_frame * frames.len());
+        let first = validate_frames(frames)?;
+        let pixels_per_frame = first.tight_byte_len() / 4;
+        let height = u32::try_from(frames.len())
+            .ok()
+            .and_then(|n| n.checked_mul(first.height()))
+            .ok_or_else(|| {
+                at!(PngError::InvalidInput(
+                    "combined frame height overflow".into()
+                ))
+            })?;
+        let mut concat = Vec::new();
+        concat
+            .try_reserve_exact(
+                first
+                    .tight_byte_len()
+                    .checked_mul(frames.len())
+                    .ok_or_else(|| at!(PngError::OutOfMemory("frame size overflow".into())))?,
+            )
+            .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
         for frame in frames {
-            if frame.len() < pixels_per_frame {
-                return Err(at!(PngError::InvalidBuffer(format!(
-                    "frame has {} pixels, expected {}",
-                    frame.len(),
-                    pixels_per_frame
-                ))));
+            for row in frame.rows() {
+                concat.extend_from_slice(row);
             }
-            concat.extend_from_slice(&frame[..pixels_per_frame]);
         }
-        let total_height = height * frames.len();
-        let result = self.quantize_rgba(&concat, width, total_height)?;
-        let expected_indices = concat.len();
-        if result.indices.len() < expected_indices {
-            // `self.quantize_rgba` is a `Quantizer` trait call — its own
-            // implementation (built-in or caller-supplied) violated the
-            // documented output contract, not something the top-level PNG
-            // encode caller did wrong.
-            return Err(at!(PngError::Internal(
-                zencodec::errors::InternalKind::Dependency,
-                format!(
-                    "quantize_rgba returned {} indices, expected {}",
-                    result.indices.len(),
-                    expected_indices
-                ),
-            )));
-        }
+        let view = PixelView::from_bytes(&concat, first.width(), height, first.format())
+            .map_err(crate::error::invalid_buffer)?;
+        let view = view.with_hdr(first.hdr());
+        let view = match first.origin() {
+            Some(origin) => view.with_origin(origin),
+            None => view,
+        };
+        let result = self.quantize_rgba(view)?;
+        result.validate(first.format(), concat.len() / 4)?;
         let n = frames.len();
         let mut frame_indices = Vec::with_capacity(n);
         for i in 0..n {
             let start = i * pixels_per_frame;
             frame_indices.push(result.indices[start..start + pixels_per_frame].to_vec());
         }
-        Ok(MultiFrameOutput {
-            palette_rgba: result.palette_rgba,
+        Ok(MultiFrameOutput::new(
+            result.format,
+            result.palette_rgba,
             frame_indices,
-            mpe_scores: vec![None; n],
-            ssim2_estimates: vec![None; n],
-            butteraugli_estimates: vec![None; n],
-        })
+        ))
     }
 
     /// Return a version of this quantizer with quality metric computation enabled.
@@ -328,10 +436,12 @@ mod zenquant_backend {
     impl Quantizer for ZenquantQuantizer {
         fn quantize_rgba(
             &self,
-            pixels: &[[u8; 4]],
-            width: usize,
-            height: usize,
+            view: zenpixels::PixelView<'_>,
         ) -> crate::error::Result<QuantizeOutput> {
+            validate_rgba(&view)?;
+            let (width, height) = (view.width() as usize, view.height() as usize);
+            let storage = crate::codec::contiguous_bytes(&view)?;
+            let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);
             let rgba: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(pixels);
             let result =
                 zenquant::quantize_rgba(rgba, width, height, &self.config).map_err(|e| {
@@ -340,6 +450,7 @@ mod zenquant_backend {
                         .at_crate(crate::at_crate_info())
                 })?;
             Ok(QuantizeOutput {
+                format: view.format().clone(),
                 palette_rgba: result.palette_rgba().to_vec(),
                 indices: result.indices().to_vec(),
                 mpe_score: result.mpe_score(),
@@ -350,27 +461,24 @@ mod zenquant_backend {
 
         fn quantize_multi_frame(
             &self,
-            frames: &[&[[u8; 4]]],
-            width: usize,
-            height: usize,
+            frames: &[PixelView<'_>],
         ) -> crate::error::Result<MultiFrameOutput> {
             use imgref::ImgRef;
 
-            let pixels_per_frame = width * height;
-            let mut frame_refs: Vec<ImgRef<'_, zenquant::RGBA<u8>>> =
-                Vec::with_capacity(frames.len() + 1);
-            for (i, f) in frames.iter().enumerate() {
-                if f.len() < pixels_per_frame {
-                    return Err(at!(PngError::InvalidBuffer(format!(
-                        "frame {} has {} pixels, expected {}",
-                        i,
-                        f.len(),
-                        pixels_per_frame
-                    ))));
-                }
-                let pixels: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(&f[..pixels_per_frame]);
-                frame_refs.push(ImgRef::new(pixels, width, height));
-            }
+            let first = validate_frames(frames)?;
+            let (width, height) = (first.width() as usize, first.height() as usize);
+            let storage = frames
+                .iter()
+                .map(crate::codec::contiguous_bytes)
+                .collect::<crate::error::Result<Vec<_>>>()?;
+            let frames: Vec<&[zenquant::RGBA<u8>]> = storage
+                .iter()
+                .map(|f| bytemuck::cast_slice(f.as_ref()))
+                .collect();
+            let mut frame_refs: Vec<_> = frames
+                .iter()
+                .map(|&f| ImgRef::new(f, width, height))
+                .collect();
 
             // Reserve a transparent palette entry on multi-frame APNGs even when
             // all source frames are opaque so `optimize_apng_indexed` can use
@@ -395,9 +503,7 @@ mod zenquant_backend {
             let mut butteraugli_estimates = Vec::with_capacity(frames.len());
 
             if self.compute_quality_metric {
-                for &f in frames {
-                    let pixels: &[zenquant::RGBA<u8>] =
-                        bytemuck::cast_slice(&f[..pixels_per_frame]);
+                for &pixels in &frames {
                     let remap_result = palette_result
                         .remap_rgba(pixels, width, height, &self.config)
                         .map_err(|e| {
@@ -415,9 +521,7 @@ mod zenquant_backend {
                 if let Some(tol) = self.temporal_tolerance {
                     remapper = remapper.with_tolerance(tol);
                 }
-                for &f in frames {
-                    let pixels: &[zenquant::RGBA<u8>] =
-                        bytemuck::cast_slice(&f[..pixels_per_frame]);
+                for &pixels in &frames {
                     let indices = remapper.remap_rgba(pixels, width, height).map_err(|e| {
                         e.map_error(PngError::Quantize)
                             .at()
@@ -431,6 +535,7 @@ mod zenquant_backend {
             }
 
             Ok(MultiFrameOutput {
+                format: first.format().clone(),
                 palette_rgba,
                 frame_indices,
                 mpe_scores,
@@ -517,10 +622,12 @@ mod imagequant_backend {
     impl Quantizer for ImagequantQuantizer {
         fn quantize_rgba(
             &self,
-            pixels: &[[u8; 4]],
-            width: usize,
-            height: usize,
+            view: zenpixels::PixelView<'_>,
         ) -> crate::error::Result<QuantizeOutput> {
+            validate_rgba(&view)?;
+            let (width, height) = (view.width() as usize, view.height() as usize);
+            let storage = crate::codec::contiguous_bytes(&view)?;
+            let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);
             let mut attr = imagequant::Attributes::new();
             attr.set_quality(0, self.max_quality)
                 .map_err(|e| at!(PngError::InvalidInput(format!("imagequant quality: {e}"))))?;
@@ -563,6 +670,7 @@ mod imagequant_backend {
             let palette_rgba: Vec<[u8; 4]> = palette.iter().map(|c| [c.r, c.g, c.b, c.a]).collect();
 
             Ok(QuantizeOutput {
+                format: view.format().clone(),
                 palette_rgba,
                 indices,
                 mpe_score: None,
@@ -643,14 +751,21 @@ mod quantette_backend {
     impl Quantizer for QuantetteQuantizer {
         fn quantize_rgba(
             &self,
-            pixels: &[[u8; 4]],
-            width: usize,
-            height: usize,
+            view: zenpixels::PixelView<'_>,
         ) -> crate::error::Result<QuantizeOutput> {
+            validate_rgba(&view)?;
+            let (width, height) = (view.width() as usize, view.height() as usize);
+            let storage = crate::codec::contiguous_bytes(&view)?;
+            let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);
             use quantette::deps::palette::Srgb;
             use quantette::{ImageBuf, Pipeline, QuantizeMethod};
 
-            // quantette works with RGB only — strip alpha
+            // Quantette only supports opaque RGB.
+            if pixels.iter().any(|p| p[3] != 255) {
+                return Err(at!(PngError::InvalidInput(
+                    "quantette cannot preserve transparency".into()
+                )));
+            }
             let srgb_pixels: Vec<Srgb<u8>> =
                 pixels.iter().map(|p| Srgb::new(p[0], p[1], p[2])).collect();
 
@@ -692,6 +807,7 @@ mod quantette_backend {
             let indices = indexed.indices().to_vec();
 
             Ok(QuantizeOutput {
+                format: view.format().clone(),
                 palette_rgba,
                 indices,
                 mpe_score: None,
@@ -751,17 +867,25 @@ mod tests {
 
     // ── Quantizer trait: with_quality_metrics default impl ──────────
 
+    fn test_view(px: &[[u8; 4]], w: usize, h: usize) -> zenpixels::PixelView<'_> {
+        zenpixels::PixelView::from_bytes(
+            bytemuck::cast_slice(px),
+            w as u32,
+            h as u32,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        )
+        .unwrap()
+    }
     struct DummyQuantizer;
     impl Quantizer for DummyQuantizer {
         fn quantize_rgba(
             &self,
-            pixels: &[[u8; 4]],
-            _width: usize,
-            _height: usize,
+            view: zenpixels::PixelView<'_>,
         ) -> crate::error::Result<QuantizeOutput> {
             Ok(QuantizeOutput {
+                format: view.format().clone(),
                 palette_rgba: vec![[0, 0, 0, 255], [255, 255, 255, 255]],
-                indices: vec![0; pixels.len()],
+                indices: vec![0; view.tight_byte_len() / 4],
                 mpe_score: None,
                 ssim2_estimate: None,
                 butteraugli_estimate: None,
@@ -783,9 +907,8 @@ mod tests {
         let q = DummyQuantizer;
         let frame0: Vec<[u8; 4]> = vec![[255, 0, 0, 255]; 4];
         let frame1: Vec<[u8; 4]> = vec![[0, 255, 0, 255]; 4];
-        let frames: Vec<&[[u8; 4]]> = vec![&frame0, &frame1];
-
-        let result = q.quantize_multi_frame(&frames, 2, 2).unwrap();
+        let frames = [test_view(&frame0, 2, 2), test_view(&frame1, 2, 2)];
+        let result = q.quantize_multi_frame(&frames).unwrap();
         assert_eq!(result.frame_indices.len(), 2);
         assert_eq!(result.frame_indices[0].len(), 4);
         assert_eq!(result.frame_indices[1].len(), 4);
@@ -798,8 +921,15 @@ mod tests {
     fn default_quantize_multi_frame_rejects_short_frame() {
         let q = DummyQuantizer;
         let frame0: Vec<[u8; 4]> = vec![[255, 0, 0, 255]; 2]; // too short for 2x2
-        let frames: Vec<&[[u8; 4]]> = vec![&frame0];
-        let result = q.quantize_multi_frame(&frames, 2, 2);
+        let result = zenpixels::PixelView::from_bytes(
+            bytemuck::cast_slice(&frame0),
+            2,
+            2,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        );
+        assert!(result.is_err());
+        let result =
+            q.quantize_multi_frame(&[test_view(&[[0; 4]; 4], 2, 2), test_view(&frame0, 1, 2)]);
         assert!(result.is_err());
     }
 
@@ -813,7 +943,7 @@ mod tests {
         let pixels: Vec<[u8; 4]> = (0..64)
             .map(|i| [(i * 4) as u8, (i * 3) as u8, (i * 2) as u8, 255])
             .collect();
-        let result = q.quantize_rgba(&pixels, 8, 8).unwrap();
+        let result = q.quantize_rgba(test_view(&pixels, 8, 8)).unwrap();
         assert!(!result.palette_rgba.is_empty());
         assert!(result.palette_rgba.len() <= 256);
         assert_eq!(result.indices.len(), 64);
@@ -835,8 +965,8 @@ mod tests {
         let q = ZenquantQuantizer::new();
         let frame0: Vec<[u8; 4]> = vec![[255, 0, 0, 255]; 16];
         let frame1: Vec<[u8; 4]> = vec![[0, 255, 0, 255]; 16];
-        let frames: Vec<&[[u8; 4]]> = vec![&frame0, &frame1];
-        let result = q.quantize_multi_frame(&frames, 4, 4).unwrap();
+        let frames = [test_view(&frame0, 4, 4), test_view(&frame1, 4, 4)];
+        let result = q.quantize_multi_frame(&frames).unwrap();
         assert_eq!(result.frame_indices.len(), 2);
         assert_eq!(result.frame_indices[0].len(), 16);
     }
@@ -848,7 +978,7 @@ mod tests {
             .with_max_colors(64)
             .with_compute_quality_metric(true);
         let pixels: Vec<[u8; 4]> = (0..16).map(|i| [(i * 16) as u8, 0, 0, 255]).collect();
-        let result = q.quantize_rgba(&pixels, 4, 4).unwrap();
+        let result = q.quantize_rgba(test_view(&pixels, 4, 4)).unwrap();
         assert!(result.palette_rgba.len() <= 64);
         // Quality metrics should be present
         assert!(result.mpe_score.is_some());
@@ -882,7 +1012,9 @@ mod tests {
         let f0 = make(4);
         let f1 = make(28);
         let q = ZenquantQuantizer::new().with_max_colors(16);
-        let out = q.quantize_multi_frame(&[&f0, &f1], w, h).unwrap();
+        let out = q
+            .quantize_multi_frame(&[test_view(&f0, w, h), test_view(&f1, w, h)])
+            .unwrap();
 
         assert!(
             out.palette_rgba.iter().any(|e| e[3] == 0),

@@ -80,12 +80,27 @@ fn segment_count_follows_size_rule() {
     // 600x400 RGBA ~= 0.96 MB filtered: under the 2 MiB floor, no iDOT.
     let small = image(600, 400);
     let cfg = EncodeConfig::default().with_decode_segments(8);
-    let png = encode_rgba8(small.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+    let png = encode_rgba8(
+        zenpixels::PixelView::from_imgref(small.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+            .unwrap(),
+        None,
+        &cfg,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
     assert!(idot_table(&png).is_none());
 
     // 1024x700 RGBA ~= 2.87 MB: two workers' worth, so 8 requested -> 2.
     let big = image(1024, 700);
-    let png = encode_rgba8(big.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+    let png = encode_rgba8(
+        zenpixels::PixelView::from_imgref(big.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
+        None,
+        &cfg,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
     let t = idot_table(&png).expect("iDOT expected");
     assert_eq!(t.len(), 2);
     assert_eq!((t[0].0, t[0].1, t[1].0, t[1].1), (0, 350, 350, 350));
@@ -100,10 +115,19 @@ fn zero_or_one_segment_leaves_output_unchanged() {
     let img = image(1024, 700);
     for effort in [1u32, 7] {
         let base = EncodeConfig::default().with_compression(Compression::Effort(effort));
-        let a = encode_rgba8(img.as_ref(), None, &base, &Unstoppable, &Unstoppable).unwrap();
+        let a = encode_rgba8(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
+            None,
+            &base,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap();
         for n in [0u32, 1] {
             let b = encode_rgba8(
-                img.as_ref(),
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
                 None,
                 &base.clone().with_decode_segments(n),
                 &Unstoppable,
@@ -125,7 +149,15 @@ fn segmented_output_roundtrips_everywhere() {
             let cfg = EncodeConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(n);
-            let png = encode_rgba8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+            let png = encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+                None,
+                &cfg,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap();
             let table = idot_table(&png).expect("iDOT expected");
             assert!(
                 table.len() >= 2 && table.len() <= n as usize,
@@ -191,7 +223,14 @@ fn effort_zero_stays_unsegmented() {
     let cfg = EncodeConfig::default()
         .with_compression(Compression::None)
         .with_decode_segments(4);
-    let png = encode_rgba8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+    let png = encode_rgba8(
+        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
+        None,
+        &cfg,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
     assert!(idot_table(&png).is_none());
 }
 
@@ -211,7 +250,15 @@ fn parallel_strip_segments_roundtrip_everywhere() {
                 .with_decode_segments(3)
                 .with_parallel(true);
             cfg.max_threads = threads;
-            let png = encode_rgba8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+            let png = encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+                None,
+                &cfg,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap();
             let table = idot_table(&png).expect("iDOT expected");
             assert_eq!(table.len(), 3, "effort {effort}");
             assert_eq!(table.iter().map(|t| t.1).sum::<u32>(), 1400);
@@ -248,7 +295,8 @@ fn parallel_strip_segments_roundtrip_everywhere() {
         }
         assert_eq!(outs[0], outs[1], "effort {effort}: depends on thread count");
         let serial = encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default()
                 .with_compression(Compression::Effort(effort))

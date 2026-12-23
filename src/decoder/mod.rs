@@ -2855,7 +2855,7 @@ mod tests {
 
     fn craft_valid_1x1_png() -> Vec<u8> {
         let img = imgref::ImgVec::new(
-            vec![rgb::Rgba {
+            vec![rgb::Rgba::<u8> {
                 r: 255,
                 g: 0,
                 b: 0,
@@ -2865,7 +2865,8 @@ mod tests {
             1,
         );
         crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
             &Unstoppable,
@@ -3221,7 +3222,8 @@ mod tests {
 
         // Encode once (at default effort)
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
             &Unstoppable,
@@ -3285,7 +3287,7 @@ mod tests {
         let pixels: Vec<Rgb<u8>> = vec![Rgb { r: 0, g: 0, b: 0 }; 4];
         let img = imgref::Img::new(pixels, 2, 2);
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Fastest),
@@ -3306,7 +3308,8 @@ mod tests {
         let pixels: Vec<rgb::Gray<u16>> = (0..16).map(|i| rgb::Gray(i * 4096 + 1)).collect();
         let img = imgref::Img::new(pixels.clone(), 4, 4);
         let encoded = crate::encode::encode_gray16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3337,7 +3340,7 @@ mod tests {
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
         let encoded = crate::encode::encode_rgb16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3367,7 +3370,8 @@ mod tests {
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
         let encoded = crate::encode::encode_rgba16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3393,7 +3397,8 @@ mod tests {
         let pixels: Vec<Gray<u8>> = (0..16).map(|i| Gray((i * 16) as u8)).collect();
         let img = imgref::Img::new(pixels, 4, 4);
         let encoded = crate::encode::encode_gray8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3422,7 +3427,7 @@ mod tests {
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3451,7 +3456,8 @@ mod tests {
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
@@ -3490,7 +3496,11 @@ mod tests {
                 let pixels: Vec<Gray<u8>> = (0..64).map(|i| Gray((i * 4) as u8)).collect();
                 let img = imgref::Img::new(pixels, 8, 8);
                 let encoded = crate::encode::encode_gray8(
-                    img.as_ref(),
+                    zenpixels::PixelView::from_imgref(
+                        img.as_ref(),
+                        zenpixels::ColorSpace::GRAY_SRGB,
+                    )
+                    .unwrap(),
                     None,
                     &crate::encode::EncodeConfig::default()
                         .with_compression(crate::types::Compression::Maniac),

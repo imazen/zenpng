@@ -49,7 +49,15 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
                 .with_compression(Compression::Effort(effort))
                 .with_parallel(true);
             cfg.max_threads = threads;
-            let png = encode_rgb8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+            let png = encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+                None,
+                &cfg,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap();
             let back = decode(&png, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
             assert_eq!(
                 back.pixels
@@ -67,7 +75,7 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
             "effort {effort}: output depends on thread count"
         );
         let serial = encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &EncodeConfig::default().with_compression(Compression::Effort(effort)),
             &Unstoppable,

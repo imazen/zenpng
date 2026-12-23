@@ -113,14 +113,34 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGBA8_SRGB,
                     );
-                    zenpng::encode_rgba8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                    zenpng::encode_rgba8(
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::SRGB_ALPHA,
+                        )
+                        .unwrap(),
+                        None,
+                        &config,
+                        &Unstoppable,
+                        &Unstoppable,
+                    )
                 }
                 (ChannelOrder::Rgb, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGB8_SRGB,
                     );
-                    zenpng::encode_rgb8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                    zenpng::encode_rgb8(
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::SRGB,
+                        )
+                        .unwrap(),
+                        None,
+                        &config,
+                        &Unstoppable,
+                        &Unstoppable,
+                    )
                 }
                 _ => panic!("unsupported format: {:?}", desc),
             };
@@ -143,16 +163,30 @@ fn main() {
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
-            zenpng::encode_rgba8(buf.as_ref(), None, &none_config, &Unstoppable, &Unstoppable)
-                .unwrap()
+            zenpng::encode_rgba8(
+                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+                None,
+                &none_config,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         }
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
-            zenpng::encode_rgb8(buf.as_ref(), None, &none_config, &Unstoppable, &Unstoppable)
-                .unwrap()
+            zenpng::encode_rgb8(
+                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+                None,
+                &none_config,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         }
         _ => panic!("unsupported format: {:?}", desc),
     };
@@ -200,16 +234,30 @@ fn main() {
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
-            zenpng::encode_rgba8(buf.as_ref(), None, &fast_config, &Unstoppable, &Unstoppable)
-                .unwrap()
+            zenpng::encode_rgba8(
+                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+                None,
+                &fast_config,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         }
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
-            zenpng::encode_rgb8(buf.as_ref(), None, &fast_config, &Unstoppable, &Unstoppable)
-                .unwrap()
+            zenpng::encode_rgb8(
+                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+                None,
+                &fast_config,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         }
         _ => panic!("unsupported format: {:?}", desc),
     };

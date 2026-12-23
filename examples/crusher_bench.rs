@@ -114,7 +114,11 @@ fn main() {
                         zenpixels::PixelFormat::RGB8_SRGB,
                     );
                     zenpng::encode_rgb8(
-                        buf.as_ref(),
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                        )
+                        .unwrap(),
                         None,
                         &config,
                         &enough::Unstoppable,
@@ -127,7 +131,11 @@ fn main() {
                         zenpixels::PixelFormat::RGBA8_SRGB,
                     );
                     zenpng::encode_rgba8(
-                        buf.as_ref(),
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
                         None,
                         &config,
                         &enough::Unstoppable,
@@ -140,7 +148,11 @@ fn main() {
                         zenpixels::PixelFormat::GRAY8_SRGB,
                     );
                     zenpng::encode_gray8(
-                        buf.as_ref(),
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(1, zenpixels::AlphaMode::None),
+                        )
+                        .unwrap(),
                         None,
                         &config,
                         &enough::Unstoppable,

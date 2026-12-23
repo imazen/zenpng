@@ -162,7 +162,12 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                 // Quantize cells palette-reduce the image (lossy). Encode
                 // via the variant's own path so the quantizer runs.
                 cell.variant
-                    .encode_png(imgr, &enough::Unstoppable, &enough::Unstoppable)
+                    .encode_png(
+                        zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB)
+                            .unwrap(),
+                        &enough::Unstoppable,
+                        &enough::Unstoppable,
+                    )
                     .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
             } else {
                 // Truecolor (lossless) cells. Downcasting (RGB -> gray/
@@ -171,8 +176,14 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                 // comparison stays byte-shaped. The identity check above
                 // uses the variant's original downcast settings.
                 let cfg = cell.variant.build().with_downcast(DowncastFlags::none());
-                encode_rgb8(imgr, None, &cfg, &enough::Unstoppable, &enough::Unstoppable)
-                    .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
+                encode_rgb8(
+                    zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB).unwrap(),
+                    None,
+                    &cfg,
+                    &enough::Unstoppable,
+                    &enough::Unstoppable,
+                )
+                .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
             };
             // Pattern 14: every cell must decode…
             let out = decode(&png, &PngDecodeConfig::default(), &enough::Unstoppable)

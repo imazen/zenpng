@@ -4,16 +4,18 @@
 //! Use [`default_quantizer()`](crate::default_quantizer) to get the best available backend.
 
 use alloc::vec::Vec;
+#[cfg(all(test, feature = "joint"))]
 use imgref::ImgRef;
 use rgb::Rgba;
 use std::collections::HashMap;
+use zenpixels::{PixelView, SampleLayout};
 
 use zencodec::Metadata;
 
 use enough::Stop;
 
 use crate::encode::{self, EncodeConfig};
-use crate::encoder::PngWriteMetadata;
+
 use whereat::at;
 
 use crate::error::PngError;
@@ -177,21 +179,22 @@ pub struct AutoEncodeResult {
 /// Quantizes the image to at most 256 colors, then writes an indexed PNG
 /// with PLTE and optional tRNS chunks.
 pub fn encode_indexed(
-    img: ImgRef<Rgba<u8>>,
+    img: PixelView<'_>,
     encode_config: &EncodeConfig,
     quantizer: &dyn Quantizer,
     metadata: Option<&Metadata>,
     cancel: &dyn Stop,
     deadline: &dyn Stop,
 ) -> crate::error::Result<Vec<u8>> {
-    let width = img.width() as u32;
-    let height = img.height() as u32;
-    let (buf, w, h) = img.to_contiguous_buf();
-    let rgba: &[[u8; 4]] = bytemuck::cast_slice(buf.as_ref());
-
+    crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    let (bound, meta) = encode::bind_view(&img, encode_config, metadata)?;
+    let (encode_config, metadata) = (&bound, meta.as_ref());
+    let (width, height) = (img.width(), img.height());
     let result = quantizer
-        .quantize_rgba(rgba, w, h)
+        .quantize_rgba(img.reborrow())
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
+    result.validate(img.format(), img.tight_byte_len() / 4)?;
     encode_from_quantize_output(
         &result,
         width,
@@ -221,7 +224,7 @@ pub fn encode_indexed(
 /// | `MaxMpe(0.008)` | 0.0 – ∞ | 0.008 | Masked perceptual error (lower = stricter) |
 /// | `MinSsim2(85.0)` | 0 – 100 | 85.0 | SSIMULACRA2 estimate (higher = stricter) |
 pub fn encode_auto(
-    img: ImgRef<Rgba<u8>>,
+    img: PixelView<'_>,
     encode_config: &EncodeConfig,
     quantizer: &dyn Quantizer,
     gate: QualityGate,
@@ -229,13 +232,15 @@ pub fn encode_auto(
     cancel: &dyn Stop,
     deadline: &dyn Stop,
 ) -> crate::error::Result<AutoEncodeResult> {
-    let (buf, w, _h) = img.to_contiguous_buf();
-    let width = img.width() as u32;
-    let height = img.height() as u32;
-    let pixel_bytes: &[u8] = bytemuck::cast_slice(buf.as_ref());
-
+    crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    let (bound, meta) = encode::bind_view(&img, encode_config, metadata)?;
+    let (encode_config, metadata) = (&bound, meta.as_ref());
+    let (width, height) = (img.width(), img.height());
+    let buf = crate::codec::contiguous_bytes(&img)?;
+    let pixel_bytes = buf.as_ref();
     // Fast path: if ≤256 unique colors, use exact palette (zero quality loss)
-    if let Some(exact) = try_build_exact_palette(&[pixel_bytes], w * _h) {
+    if let Some(exact) = try_build_exact_palette(&[pixel_bytes], pixel_bytes.len() / 4) {
         return encode_exact_palette_result(
             &exact,
             0,
@@ -263,10 +268,11 @@ pub fn encode_auto(
     };
 
     // Quantization path
-    let rgba: &[[u8; 4]] = bytemuck::cast_slice(buf.as_ref());
+
     let result = quantizer
-        .quantize_rgba(rgba, w, _h)
+        .quantize_rgba(img.reborrow())
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
+    result.validate(img.format(), img.tight_byte_len() / 4)?;
 
     let original: &[Rgba<u8>] = bytemuck::cast_slice(buf.as_ref());
     let loss = compute_mean_delta_e(original, &result.palette_rgba, &result.indices);
@@ -319,17 +325,7 @@ fn encode_from_quantize_output(
         None
     };
 
-    let mut write_meta = PngWriteMetadata::from_metadata(metadata);
-    write_meta.source_gamma = encode_config.source_gamma;
-    write_meta.srgb_intent = encode_config.srgb_intent;
-    write_meta.chromaticities = encode_config.chromaticities;
-    write_meta.pixels_per_unit_x = encode_config.pixels_per_unit_x;
-    write_meta.pixels_per_unit_y = encode_config.pixels_per_unit_y;
-    write_meta.phys_unit = encode_config.phys_unit;
-    write_meta
-        .text_chunks
-        .clone_from(&encode_config.text_chunks);
-    write_meta.last_modified = encode_config.last_modified;
+    let write_meta = encode::png_write_meta(metadata, encode_config)?;
 
     let effort = encode_config.compression.effort();
     let opts = encode_config.compress_options(cancel, deadline, None);
@@ -365,17 +361,7 @@ fn encode_exact_palette_result(
         None
     };
 
-    let mut write_meta = PngWriteMetadata::from_metadata(metadata);
-    write_meta.source_gamma = encode_config.source_gamma;
-    write_meta.srgb_intent = encode_config.srgb_intent;
-    write_meta.chromaticities = encode_config.chromaticities;
-    write_meta.pixels_per_unit_x = encode_config.pixels_per_unit_x;
-    write_meta.pixels_per_unit_y = encode_config.pixels_per_unit_y;
-    write_meta.phys_unit = encode_config.phys_unit;
-    write_meta
-        .text_chunks
-        .clone_from(&encode_config.text_chunks);
-    write_meta.last_modified = encode_config.last_modified;
+    let write_meta = encode::png_write_meta(metadata, encode_config)?;
 
     let effort = encode_config.compression.effort();
     let opts = encode_config.compress_options(cancel, deadline, None);
@@ -407,10 +393,6 @@ fn encode_exact_palette_result(
 pub struct ApngEncodeParams<'a> {
     /// Canvas-sized RGBA8 frames to encode.
     pub frames: &'a [crate::encode::ApngFrameInput<'a>],
-    /// Canvas width in pixels.
-    pub canvas_width: u32,
-    /// Canvas height in pixels.
-    pub canvas_height: u32,
     /// APNG encoding configuration (compression, num_plays, etc.).
     pub config: &'a crate::encode::ApngEncodeConfig,
     /// Quantizer backend.
@@ -430,28 +412,34 @@ pub struct ApngEncodeParams<'a> {
 /// index); other backends use concatenated quantization.
 pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Result<Vec<u8>> {
     let frames = params.frames;
-    let w = params.canvas_width as usize;
-    let h = params.canvas_height as usize;
-    let config = params.config;
-    let cancel = params.cancel;
-    let deadline = params.deadline;
-
-    validate_apng_frames(frames, w, h)?;
-
-    let expected_len = w * h * 4;
-    let pixels_per_frame = w * h;
+    let first = encode::canvas(frames)?;
+    crate::pixel::require_layout(first.format(), SampleLayout::RGBA8)?;
+    let (width, height) = (first.width(), first.height());
+    let (cancel, deadline) = (params.cancel, params.deadline);
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    let (encode, meta) = encode::bind_view(first, &params.config.encode, params.metadata)?;
+    let config = &encode::ApngEncodeConfig {
+        encode,
+        num_plays: params.config.num_plays,
+    };
+    let metadata = meta.as_ref();
+    let pixels_per_frame = first.tight_byte_len() / 4;
+    let storage = frames
+        .iter()
+        .map(|f| crate::codec::contiguous_bytes(&f.pixels))
+        .collect::<crate::error::Result<Vec<_>>>()?;
 
     // Fast path: ≤256 unique colors across all frames
-    let frame_pixel_slices: Vec<&[u8]> = frames.iter().map(|f| &f.pixels[..expected_len]).collect();
+    let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
     if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame) {
         return encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
             &exact.frame_indices,
-            params.canvas_width,
-            params.canvas_height,
+            width,
+            height,
             config,
-            params.metadata,
+            metadata,
             cancel,
             deadline,
         );
@@ -469,26 +457,21 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
         None => params.quantizer,
     };
 
-    let frame_rgba: Vec<&[[u8; 4]]> = frames
-        .iter()
-        .map(|f| {
-            let pixels: &[[u8; 4]] = bytemuck::cast_slice(&f.pixels[..expected_len]);
-            pixels
-        })
-        .collect();
+    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
 
     let mf = quantizer
-        .quantize_multi_frame(&frame_rgba, w, h)
+        .quantize_multi_frame(&frame_rgba)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
+    mf.validate(first.format(), pixels_per_frame, frames.len())?;
 
     encode_apng_from_palette(
         frames,
         &mf.palette_rgba,
         &mf.frame_indices,
-        params.canvas_width,
-        params.canvas_height,
+        width,
+        height,
         config,
-        params.metadata,
+        metadata,
         cancel,
         deadline,
     )
@@ -507,28 +490,34 @@ pub fn encode_apng_auto(
     gate: QualityGate,
 ) -> crate::error::Result<AutoEncodeResult> {
     let frames = params.frames;
-    let w = params.canvas_width as usize;
-    let h = params.canvas_height as usize;
-    let config = params.config;
-    let cancel = params.cancel;
-    let deadline = params.deadline;
-
-    validate_apng_frames(frames, w, h)?;
-
-    let expected_len = w * h * 4;
-    let pixels_per_frame = w * h;
+    let first = encode::canvas(frames)?;
+    crate::pixel::require_layout(first.format(), SampleLayout::RGBA8)?;
+    let (width, height) = (first.width(), first.height());
+    let (cancel, deadline) = (params.cancel, params.deadline);
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    let (encode, meta) = encode::bind_view(first, &params.config.encode, params.metadata)?;
+    let config = &encode::ApngEncodeConfig {
+        encode,
+        num_plays: params.config.num_plays,
+    };
+    let metadata = meta.as_ref();
+    let pixels_per_frame = first.tight_byte_len() / 4;
+    let storage = frames
+        .iter()
+        .map(|f| crate::codec::contiguous_bytes(&f.pixels))
+        .collect::<crate::error::Result<Vec<_>>>()?;
 
     // Fast path: ≤256 unique colors (zero loss)
-    let frame_pixel_slices: Vec<&[u8]> = frames.iter().map(|f| &f.pixels[..expected_len]).collect();
+    let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
     if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame) {
         let data = encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
             &exact.frame_indices,
-            params.canvas_width,
-            params.canvas_height,
+            width,
+            height,
             config,
-            params.metadata,
+            metadata,
             cancel,
             deadline,
         )?;
@@ -564,17 +553,12 @@ pub fn encode_apng_auto(
     };
 
     // Multi-frame quantization
-    let frame_rgba: Vec<&[[u8; 4]]> = frames
-        .iter()
-        .map(|f| {
-            let pixels: &[[u8; 4]] = bytemuck::cast_slice(&f.pixels[..expected_len]);
-            pixels
-        })
-        .collect();
+    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
 
     let mf = quantizer
-        .quantize_multi_frame(&frame_rgba, w, h)
+        .quantize_multi_frame(&frame_rgba)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
+    mf.validate(first.format(), pixels_per_frame, frames.len())?;
 
     // Per-frame quality gate check
     let mut worst_loss = 0.0_f64;
@@ -585,10 +569,11 @@ pub fn encode_apng_auto(
     for (i, indices) in mf.frame_indices.iter().enumerate() {
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
-        let frame_pixels: &[Rgba<u8>] = bytemuck::cast_slice(&frames[i].pixels[..expected_len]);
+        let frame_pixels: &[Rgba<u8>] = bytemuck::cast_slice(frame_pixel_slices[i]);
         let frame_loss = compute_mean_delta_e(frame_pixels, &mf.palette_rgba, indices);
 
         let frame_output = QuantizeOutput {
+            format: mf.format.clone(),
             palette_rgba: mf.palette_rgba.clone(),
             indices: indices.clone(),
             mpe_score: mf.mpe_scores[i],
@@ -598,15 +583,7 @@ pub fn encode_apng_auto(
 
         if !gate.check(&frame_output, frame_loss) {
             // Frame failed — bail to truecolor
-            let data = crate::encode::encode_apng(
-                frames,
-                params.canvas_width,
-                params.canvas_height,
-                config,
-                params.metadata,
-                cancel,
-                deadline,
-            )?;
+            let data = crate::encode::encode_apng(frames, config, metadata, cancel, deadline)?;
             return Ok(AutoEncodeResult {
                 data,
                 indexed: false,
@@ -634,10 +611,10 @@ pub fn encode_apng_auto(
         frames,
         &mf.palette_rgba,
         &mf.frame_indices,
-        params.canvas_width,
-        params.canvas_height,
+        width,
+        height,
         config,
-        params.metadata,
+        metadata,
         cancel,
         deadline,
     )?;
@@ -650,29 +627,6 @@ pub fn encode_apng_auto(
         ssim2_estimate: worst_ssim2,
         butteraugli_estimate: worst_ba,
     })
-}
-
-/// Validate APNG frame dimensions and buffer sizes.
-fn validate_apng_frames(
-    frames: &[crate::encode::ApngFrameInput<'_>],
-    w: usize,
-    h: usize,
-) -> crate::error::Result<()> {
-    if frames.is_empty() {
-        return Err(at!(PngError::InvalidInput(
-            "APNG requires at least one frame".into(),
-        )));
-    }
-    let expected_len = w * h * 4;
-    for (i, frame) in frames.iter().enumerate() {
-        if frame.pixels.len() < expected_len {
-            return Err(at!(PngError::InvalidBuffer(alloc::format!(
-                "frame {i}: pixel buffer too small: need {expected_len}, got {}",
-                frame.pixels.len()
-            ))));
-        }
-    }
-    Ok(())
 }
 
 /// Shared APNG encoding from palette + per-frame indices.
@@ -689,17 +643,7 @@ fn encode_apng_from_palette(
     deadline: &dyn Stop,
 ) -> crate::error::Result<Vec<u8>> {
     let effort = config.encode.compression.effort();
-    let mut write_meta = crate::encoder::PngWriteMetadata::from_metadata(metadata);
-    write_meta.source_gamma = config.encode.source_gamma;
-    write_meta.srgb_intent = config.encode.srgb_intent;
-    write_meta.chromaticities = config.encode.chromaticities;
-    write_meta.pixels_per_unit_x = config.encode.pixels_per_unit_x;
-    write_meta.pixels_per_unit_y = config.encode.pixels_per_unit_y;
-    write_meta.phys_unit = config.encode.phys_unit;
-    write_meta
-        .text_chunks
-        .clone_from(&config.encode.text_chunks);
-    write_meta.last_modified = config.encode.last_modified;
+    let write_meta = encode::png_write_meta(metadata, &config.encode)?;
 
     crate::encoder::apng::encode_apng_indexed_from_indices(
         frames,
@@ -941,7 +885,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let encoded = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             None,
@@ -981,7 +926,11 @@ mod tests {
             .with_xmp(xmp_data.as_slice());
 
         let encoded = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+            )
+            .unwrap(),
             &config,
             &*quantizer,
             Some(&meta),
@@ -1027,7 +976,8 @@ mod tests {
         ] {
             let config = EncodeConfig::default().with_compression(comp);
             let encoded = encode_indexed(
-                img.as_ref(),
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
                 &config,
                 &*quantizer,
                 None,
@@ -1053,7 +1003,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxDeltaE(0.02),
@@ -1089,7 +1040,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
@@ -1127,7 +1079,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
@@ -1164,7 +1117,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxDeltaE(0.10),
@@ -1204,7 +1158,8 @@ mod tests {
         let quantizer = ZenquantQuantizer::with_format(zenquant::OutputFormat::PngJoint);
 
         let encoded = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &quantizer,
             None,
@@ -1247,7 +1202,8 @@ mod tests {
 
         let q_standard = ZenquantQuantizer::new();
         let standard = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &q_standard,
             None,
@@ -1258,7 +1214,8 @@ mod tests {
 
         let q_joint = ZenquantQuantizer::with_format(zenquant::OutputFormat::PngJoint);
         let joint = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &q_joint,
             None,
@@ -1302,7 +1259,8 @@ mod tests {
         let quantizer = ZenquantQuantizer::with_format(zenquant::OutputFormat::PngJoint);
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &quantizer,
             QualityGate::MaxDeltaE(0.02),
@@ -1336,7 +1294,7 @@ mod tests {
 
             let q_std = ZenquantQuantizer::new();
             let standard = encode_indexed(
-                img,
+                zenpixels::PixelView::from_imgref(img, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
                 &config,
                 &q_std,
                 None,
@@ -1350,7 +1308,7 @@ mod tests {
                     ._with_joint_tolerance(tolerance),
             );
             let joint = encode_indexed(
-                img,
+                zenpixels::PixelView::from_imgref(img, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
                 &config,
                 &q_joint,
                 None,
@@ -1447,7 +1405,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
@@ -1497,6 +1456,7 @@ mod tests {
     #[test]
     fn quality_gate_check_max_delta_e() {
         let output = QuantizeOutput {
+            format: zenpixels::PixelFormat::RGBA8_SRGB,
             palette_rgba: vec![],
             indices: vec![],
             mpe_score: None,
@@ -1511,6 +1471,7 @@ mod tests {
     #[test]
     fn quality_gate_check_max_mpe() {
         let output_with = QuantizeOutput {
+            format: zenpixels::PixelFormat::RGBA8_SRGB,
             palette_rgba: vec![],
             indices: vec![],
             mpe_score: Some(0.005),
@@ -1522,6 +1483,7 @@ mod tests {
 
         // Missing metric → gate fails conservatively
         let output_none = QuantizeOutput {
+            format: zenpixels::PixelFormat::RGBA8_SRGB,
             palette_rgba: vec![],
             indices: vec![],
             mpe_score: None,
@@ -1534,6 +1496,7 @@ mod tests {
     #[test]
     fn quality_gate_check_min_ssim2() {
         let output_with = QuantizeOutput {
+            format: zenpixels::PixelFormat::RGBA8_SRGB,
             palette_rgba: vec![],
             indices: vec![],
             mpe_score: None,
@@ -1545,6 +1508,7 @@ mod tests {
 
         // Missing metric → gate fails conservatively
         let output_none = QuantizeOutput {
+            format: zenpixels::PixelFormat::RGBA8_SRGB,
             palette_rgba: vec![],
             indices: vec![],
             mpe_score: None,
@@ -1564,7 +1528,8 @@ mod tests {
 
         // Few colors → exact palette → passes any gate
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxMpe(0.008),
@@ -1585,7 +1550,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MinSsim2(85.0),
@@ -1619,7 +1585,8 @@ mod tests {
         let quantizer = default_quantizer();
 
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxMpe(1.0), // very lenient
@@ -1653,7 +1620,8 @@ mod tests {
 
         // Impossibly strict MPE gate → should fall back to truecolor
         let result = encode_auto(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             QualityGate::MaxMpe(0.0),
@@ -1673,7 +1641,8 @@ mod tests {
         let config = EncodeConfig::default().with_compression(crate::Compression::High);
         let quantizer = default_quantizer();
         let encoded = encode_indexed(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             &config,
             &*quantizer,
             None,
@@ -1716,16 +1685,24 @@ mod tests {
             .collect();
 
         let frames = [
-            crate::encode::ApngFrameInput::new(&frame0, 1, 30),
-            crate::encode::ApngFrameInput::new(&frame1, 1, 30),
+            crate::encode::ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(&frame0, w, h, zenpixels::PixelFormat::RGBA8_SRGB)
+                    .unwrap(),
+                1,
+                30,
+            ),
+            crate::encode::ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(&frame1, w, h, zenpixels::PixelFormat::RGBA8_SRGB)
+                    .unwrap(),
+                1,
+                30,
+            ),
         ];
         let config = crate::encode::ApngEncodeConfig::default();
         let quantizer = default_quantizer();
 
         let params = crate::indexed::ApngEncodeParams {
             frames: &frames,
-            canvas_width: w,
-            canvas_height: h,
             config: &config,
             quantizer: &*quantizer,
             metadata: None,
@@ -1751,16 +1728,24 @@ mod tests {
         assert!(frame1.len() >= sz);
 
         let frames = [
-            crate::encode::ApngFrameInput::new(&frame0, 1, 30),
-            crate::encode::ApngFrameInput::new(&frame1, 1, 30),
+            crate::encode::ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(&frame0, w, h, zenpixels::PixelFormat::RGBA8_SRGB)
+                    .unwrap(),
+                1,
+                30,
+            ),
+            crate::encode::ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(&frame1, w, h, zenpixels::PixelFormat::RGBA8_SRGB)
+                    .unwrap(),
+                1,
+                30,
+            ),
         ];
         let config = crate::encode::ApngEncodeConfig::default();
         let quantizer = default_quantizer();
 
         let params = crate::indexed::ApngEncodeParams {
             frames: &frames,
-            canvas_width: w,
-            canvas_height: h,
             config: &config,
             quantizer: &*quantizer,
             metadata: None,
@@ -1779,8 +1764,6 @@ mod tests {
         let frames: &[crate::encode::ApngFrameInput<'_>] = &[];
         let params = crate::indexed::ApngEncodeParams {
             frames,
-            canvas_width: 4,
-            canvas_height: 4,
             config: &config,
             quantizer: &*quantizer,
             metadata: None,

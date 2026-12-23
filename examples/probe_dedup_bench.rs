@@ -147,7 +147,14 @@ fn synth_png_with_text_chunks() -> Vec<u8> {
         .collect();
     let img = ImgVec::new(pixels, 32, 32);
     let config = EncodeConfig::default().with_compression(Compression::Fastest);
-    let mut png = encode_rgba8(img.as_ref(), None, &config, &Unstoppable, &Unstoppable).unwrap();
+    let mut png = encode_rgba8(
+        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
+        None,
+        &config,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
 
     // Splice tEXt chunks in front of IEND.
     let iend_start = png.len() - 12;

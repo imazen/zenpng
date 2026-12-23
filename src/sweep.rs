@@ -42,10 +42,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use enough::Stop;
-use imgref::ImgRef;
-use rgb::{Rgb, Rgba};
 #[allow(unused_imports)]
 use whereat::at;
+use zenpixels::{PixelView, SampleLayout};
 
 use crate::resolved_state::{PaletteBackend, PaletteMode, ResolvedState};
 use crate::{Compression, EncodeConfig};
@@ -130,7 +129,7 @@ impl SweepVariant {
     /// cell as palette in the training data).
     pub fn encode_png(
         &self,
-        img: ImgRef<Rgb<u8>>,
+        img: PixelView<'_>,
         cancel: &dyn Stop,
         deadline: &dyn Stop,
     ) -> crate::error::Result<Vec<u8>> {
@@ -146,17 +145,28 @@ impl SweepVariant {
     #[allow(unused_variables)]
     fn encode_quantized(
         &self,
-        img: ImgRef<Rgb<u8>>,
+        img: PixelView<'_>,
         spec: QuantizeSpec,
         cancel: &dyn Stop,
         deadline: &dyn Stop,
     ) -> crate::error::Result<Vec<u8>> {
-        // Widen RGB → RGBA (opaque). encode_indexed wants ImgRef<Rgba<u8>>.
-        let rgba: Vec<Rgba<u8>> = img
-            .pixels()
-            .map(|p| Rgba::new(p.r, p.g, p.b, 255u8))
-            .collect();
-        let rgba_img = ImgRef::new(&rgba, img.width(), img.height());
+        crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
+        let format = img
+            .format()
+            .with_layout_adapting_alpha(SampleLayout::RGBA8, zenpixels::AlphaMode::Straight)
+            .map_err(crate::error::invalid_buffer)?;
+        let mut rgba = zenpixels::PixelBuf::new(img.width(), img.height(), format)
+            .map_err(crate::error::invalid_buffer)?;
+        for (y, row) in img.rows().enumerate() {
+            cancel.check().map_err(|e| at!(crate::PngError::from(e)))?;
+            garb::bytes::rgb_to_rgba(row, rgba.row_mut(y as u32))
+                .map_err(|e| at!(crate::PngError::InvalidBuffer(e.to_string())))?;
+        }
+        let rgba_img = rgba.as_view().with_hdr(img.hdr());
+        let rgba_img = match img.origin() {
+            Some(origin) => rgba_img.with_origin(origin),
+            None => rgba_img,
+        };
 
         match spec.backend {
             QuantBackend::Imagequant => {

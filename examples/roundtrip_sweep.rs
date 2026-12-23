@@ -41,13 +41,38 @@ fn main() {
             let px = &d.pixels;
             let t = std::time::Instant::now();
             let r = if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u8>>() {
-                zenpng::encode_rgb8(i, None, &cfg, &Unstoppable, &Unstoppable)
+                zenpng::encode_rgb8(
+                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
+                    None,
+                    &cfg,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
-                zenpng::encode_rgba8(i, None, &cfg, &Unstoppable, &Unstoppable)
+                zenpng::encode_rgba8(
+                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB_ALPHA)
+                        .unwrap(),
+                    None,
+                    &cfg,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
-                zenpng::encode_gray8(i, None, &cfg, &Unstoppable, &Unstoppable)
+                zenpng::encode_gray8(
+                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
+                    None,
+                    &cfg,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u16>>() {
-                zenpng::encode_rgb16(i, None, &cfg, &Unstoppable, &Unstoppable)
+                zenpng::encode_rgb16(
+                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
+                    None,
+                    &cfg,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             } else {
                 println!("skip {} {:?}", f.display(), px.format());
                 break;

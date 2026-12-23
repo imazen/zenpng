@@ -30,7 +30,15 @@ fn reused_compressors_give_the_same_bytes() {
     for effort in [1u32, 2, 3, 5, 7, 9, 13] {
         let cfg = EncodeConfig::default().with_compression(Compression::Effort(effort));
         let enc = |img: &ImgVec<Rgb<u8>>| {
-            encode_rgb8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap()
+            encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+                None,
+                &cfg,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         };
         let fresh = std::thread::scope(|s| s.spawn(|| enc(&a)).join().unwrap());
         let first = enc(&a);

@@ -27,7 +27,11 @@ fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
     if depth == 16 {
         let pixels = vec![rgb::Rgba::new(color[0], color[1], color[2], color[3]); width * height];
         zenpng::encode_rgba16(
-            imgref::ImgRef::new(&pixels, width, height),
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(&pixels, width, height),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
             None,
             &config,
             &Unstoppable,
@@ -45,7 +49,11 @@ fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
             width * height
         ];
         zenpng::encode_rgba8(
-            imgref::ImgRef::new(&pixels, width, height),
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(&pixels, width, height),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
             None,
             &config,
             &Unstoppable,

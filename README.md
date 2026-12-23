@@ -17,57 +17,49 @@
   </picture>
 </a>
 
-Pure-Rust PNG and APNG encoder and decoder with progressive compression, palette quantization, and full metadata roundtrip (ICC, EXIF, XMP, cICP, and HDR). Supports native 8-bit and 16-bit pixel formats with streaming and codec-trait integration.
+Pure safe-Rust PNG and APNG encoder and decoder with progressive compression, palette quantization, and full metadata roundtrip (ICC, EXIF, XMP, cICP, and HDR). Supports native 8-bit and 16-bit pixel formats with streaming and codec-trait integration.
 
 ## Quick start
 
 ```toml
 [dependencies]
 zenpng = "0.2"
-imgref = "1"     # ImgRef for encode input
-rgb = "0.8"      # RGBA pixel types
+zenpixels = "0.6" # Pixel buffers, views and color descriptions
 enough = "0.4"   # Cancellation tokens
 zencodec = "0.2" # For encode metadata and the codec traits
 ```
 
 ```rust
 use enough::Unstoppable;
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, encode_rgba8};
+use zenpng::{Compression, DowncastFlags, EncodeConfig, PngDecodeConfig};
 
-let png_bytes: &[u8] = &[/* ... */];
-let rgba = PngDecodeConfig::default().decode_rgba8(png_bytes, &Unstoppable)?;
-println!("{}x{}", rgba.width(), rgba.height());
-
-let rgba_pixels = rgba.as_ref();
-
-// --- Encode RGBA8 back to PNG ---
-// 2nd arg is `metadata: Option<&zencodec::Metadata>`: pass `Some(&meta)` to embed
-// ICC / EXIF / XMP / HDR chunks; `None` writes NO such metadata (see "Metadata" below).
-// The two trailing args are the cancellation token and the deadline; pass
-// `&Unstoppable` for both to opt out. `rgba_pixels` borrows the converted buffer;
-// to encode your OWN flat RGBA bytes, use `imgref::ImgRef::new(rgb::FromSlice::as_rgba(&bytes), w, h)`.
-let encoded = encode_rgba8(rgba_pixels, None, &EncodeConfig::default(), &Unstoppable, &Unstoppable)?;
-//                                            ^^^^ None drops all ICC/EXIF/XMP — pass Some(&meta) to keep them.
-
-// Encode with a specific preset
-let config = EncodeConfig::default().with_compression(Compression::High);
-let smaller = encode_rgba8(rgba_pixels, None, &config, &Unstoppable, &Unstoppable)?;
+let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
+let config = EncodeConfig::default()
+    .with_source_color(&output.info)
+    .with_downcast(DowncastFlags::none())
+    .with_preserve_transparent_rgb(true)
+    .with_compression(Compression::High);
+let encoded = zenpng::encode(output.pixels.as_view(), None, &config, &Unstoppable, &Unstoppable)?;
 ```
 
-Use `zenpng::decode` to retain the native bit depth, pixel format, and source
-color metadata. The RGBA8 convenience method converts to sRGB.
+`decode` returns native samples in a `zenpixels::PixelBuf`. The convenience method
+`PngDecodeConfig::decode_rgba8` converts to straight-alpha sRGB RGBA8.
+The `decode_into_*` methods take a `PixelViewMut` and check its color before
+writing. Use an explicitly untagged destination only for numeric samples.
 
-The `encode_*` family covers every native pixel type: `encode_rgba8`,
-`encode_rgb8`, `encode_gray8`, plus the 16-bit `encode_rgba16` / `encode_rgb16` /
-`encode_gray16`.
+`encode` accepts a `PixelView` of 8-bit or native-endian 16-bit gray, gray-alpha,
+RGB or RGBA pixels. The named helpers such as `encode_rgba8` also check the
+layout. To supply your own packed samples, declare their interpretation
+with `zenpixels::PixelView::from_bytes(bytes, w, h, zenpixels::PixelFormat::RGBA8_SRGB)`.
+For padded rows use `PixelView::new` with a stride in bytes.
 
 **Errors (for a server).** `decode`/`encode_*` return `Result<_, whereat::At<PngError>>`
 where `PngError` is re-exported at the crate root (`use zenpng::PngError;`). The
 `At<…>` adds a build-time source location for logs. `At<PngError>` implements
 `std::error::Error`, so `?` bubbles it straight into a
 `fn main() -> Result<(), Box<dyn std::error::Error>>` or any `anyhow`/`eyre` chain
-— no manual conversion. To inspect it instead, unwrap with `err.error()` (borrow)
-or `err.decompose().0` (owned), then match on the `PngError` enum (`LimitExceeded`
+— no manual conversion. Inspect the cause with `err.error()` and log the ordered trace with
+`err.full_trace()`. Match on the `PngError` enum (`LimitExceeded`
 → 413, `InvalidInput`/`Decode` → 400, etc.; it is `#[non_exhaustive]`, so keep a
 wildcard arm):
 
@@ -177,24 +169,20 @@ use zenpng::{encode_apng, ApngEncodeConfig, ApngFrameInput};
 use enough::Unstoppable;
 
 let frames = vec![
-    ApngFrameInput::new(&frame0_rgba, 1, 30),
-    ApngFrameInput::new(&frame1_rgba, 1, 30),
+    ApngFrameInput::new(frame0_rgba.as_view(), 1, 30),
+    ApngFrameInput::new(frame1_rgba.as_view(), 1, 30),
 ];
 
 let config = ApngEncodeConfig::default();
-// 5th arg is `metadata: Option<&zencodec::Metadata>` — `None` drops all ICC/EXIF/XMP;
-// pass `Some(&meta)` to embed it (same as `encode_rgba8`, see "Metadata" below).
-let apng = encode_apng(&frames, width, height, &config, None, &Unstoppable, &Unstoppable)?;
+let apng = encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable)?;
 ```
 
-All frames are canvas-sized RGBA8. The encoder automatically reduces to RGB
-when all frames are fully opaque (25% raw data savings). Delta regions between
-consecutive frames are computed automatically, and all 6 dispose/blend
-combinations are evaluated per frame (greedy 1-step lookahead) at effort > 2.
-Transparent pixel RGB channels are zeroed before compression to improve
-DEFLATE performance.
-
-Decoding APNG returns fully composited canvas-sized frames via `decode_apng()`.
+The first view sets the canvas dimensions. All frames must share the same
+straight-alpha RGBA8 or RGBA16 format, dimensions and HDR metadata.
+RGBA16 uses source replacement for changed rectangles. For RGBA8 the
+encoder can reduce opaque frames to RGB, compute delta regions and evaluate
+six dispose/blend combinations at effort above 2. Indexed and automatic
+palette encoding take straight RGBA8 views.
 
 ## Auto-indexed encoding
 
@@ -208,7 +196,7 @@ use enough::Unstoppable;
 
 let quantizer = default_quantizer();
 let result = encode_auto(
-    img.as_ref(),
+    img.as_view(),
     &EncodeConfig::default(),
     &*quantizer,
     QualityGate::MaxDeltaE(0.02),
@@ -350,13 +338,20 @@ zenpng's output against ImageIO on every push. Details:
 
 ## Metadata
 
-ICC profiles, EXIF, and XMP roundtrip through encode/decode — **but only if you
-pass them.** They ride the `metadata: Option<&zencodec::Metadata>` argument (the
-2nd positional arg of `encode_rgba8` / `encode_rgb8` / … and the 5th of
-`encode_apng`). **`None` writes no ICC / EXIF / XMP at all** — there is no
-`EncodeConfig` setter for those three, so an `encode_*(…, None, …)` call silently
-drops them. To preserve metadata across a decode → encode roundtrip, build a
-`Metadata` from the decode `output.info` and pass `Some(&meta)`:
+The view supplies the current color interpretation, including an active ICC
+profile. Pass `Some(&meta)` to carry EXIF, XMP or additional metadata. Passing
+`None` still writes color information from the view. A conflicting declaration
+can cause encoding to fail.
+
+For a native transcode, pair the original view with
+`EncodeConfig::with_source_color(&output.info)` as in the quick start.
+This preserves PNG-specific values such as the sRGB rendering intent, gAMA
+and cHRM codes, and exact HDR fields. Color signaling follows PNG precedence.
+cICP can retain an ICC fallback. Lower-priority declarations superseded on
+decode are omitted. After converting pixels, encode the new view with its
+current color description.
+
+The codec traits also support checked metadata retention.
 
 ```rust
 use zenpng::{PngEncoderConfig, PngDecodeConfig};
@@ -379,21 +374,6 @@ job.try_set_policy(EncodePolicy::none().with_color(ColorEmitPolicy::Verbatim))?;
 job.try_set_metadata_policy(meta, MetadataPolicy::PreserveExact)?;
 let encoded = job.encoder()?.encode(output.pixels.as_view())?;
 ```
-
-The PNG color-space chunks gAMA, sRGB, and cHRM are set on `EncodeConfig` instead
-(they have no `Metadata` carrier):
-
-```rust
-let config = EncodeConfig::default()
-    .with_source_gamma(Some(45455))   // 1/2.2
-    .with_srgb_intent(Some(0));       // perceptual
-```
-
-cICP and the HDR chunks (cLLI / mDCV) can be set on *either* side — via
-`EncodeConfig::with_cicp` / `with_content_light_level`, or on the `Metadata` — and
-when present on both, the `EncodeConfig` value wins. The decoder warns on
-conflicting color metadata (e.g., both sRGB and cICP present) via `PngWarning`
-variants.
 
 ## Resource estimation
 

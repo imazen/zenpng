@@ -341,123 +341,73 @@ impl PngEncoderConfig {
     }
 
     /// Convenience: encode RGB8 pixels in one call.
-    pub fn encode_rgb8(
-        &self,
-        img: imgref::ImgRef<'_, Rgb<u8>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgb8(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode RGBA8 pixels in one call.
-    pub fn encode_rgba8(
-        &self,
-        img: imgref::ImgRef<'_, Rgba<u8>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgba8(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode Gray8 pixels in one call.
-    pub fn encode_gray8(
-        &self,
-        img: imgref::ImgRef<'_, Gray<u8>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_gray8(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::GRAY8)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode RGB16 pixels in one call.
-    pub fn encode_rgb16(
-        &self,
-        img: imgref::ImgRef<'_, Rgb<u16>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgb16(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGB16)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode RGBA16 pixels in one call.
-    pub fn encode_rgba16(
-        &self,
-        img: imgref::ImgRef<'_, Rgba<u16>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgba16(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGBA16)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode Gray16 pixels in one call.
-    pub fn encode_gray16(
-        &self,
-        img: imgref::ImgRef<'_, Gray<u16>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_gray16(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::GRAY16)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode RGB F32 pixels in one call.
-    pub fn encode_rgb_f32(
-        &self,
-        img: imgref::ImgRef<'_, Rgb<f32>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgb_f32(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGBF32)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode RGBA F32 pixels in one call.
-    pub fn encode_rgba_f32(
-        &self,
-        img: imgref::ImgRef<'_, Rgba<f32>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_rgba_f32(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::RGBAF32)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode Gray F32 pixels in one call.
-    pub fn encode_gray_f32(
-        &self,
-        img: imgref::ImgRef<'_, Gray<f32>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_gray_f32(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::GRAYF32)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 
     /// Convenience: encode BGRA8 pixels (swizzles to RGBA) in one call.
-    pub fn encode_bgra8(
-        &self,
-        img: imgref::ImgRef<'_, rgb::alt::BGRA<u8>>,
-    ) -> Result<EncodeOutput, At<PngError>> {
+    pub fn encode_bgra8(&self, img: PixelView<'_>) -> Result<EncodeOutput, At<PngError>> {
         use zencodec::encode::EncoderConfig;
-        self.clone()
-            .job()
-            .into_png_encoder()
-            .encode_inner(crate::pixel::view_from_imgref(img)?)
+        crate::pixel::require_layout(img.format(), SampleLayout::BGRA8)?;
+        self.clone().job().into_png_encoder().encode_inner(img)
     }
 }
 
@@ -888,6 +838,18 @@ fn retained_policy(
     Some(resolved)
 }
 
+fn native_metadata_conflicts(required: &Metadata, config: &EncodeConfig) -> bool {
+    required.cicp.is_some_and(|c| {
+        c.matrix_coefficients != 0 || config.cicp.is_some_and(|native| native != c)
+    }) || required.content_light_level.is_some_and(|c| {
+        config.content_light_level_raw.is_some()
+            || config.content_light_level.is_some_and(|native| native != c)
+    }) || required.mastering_display.is_some_and(|m| {
+        config.mastering_display_raw.is_some()
+            || config.mastering_display.is_some_and(|native| native != m)
+    })
+}
+
 fn check_required_metadata(
     required: &Metadata,
     actual: Option<&Metadata>,
@@ -908,17 +870,7 @@ fn check_required_metadata(
         || (required.mastering_display.is_some()
             && required.mastering_display != actual.mastering_display)
         || required.orientation != actual.orientation
-        || required.cicp.is_some_and(|c| {
-            c.matrix_coefficients != 0 || config.cicp.is_some_and(|native| native != c)
-        })
-        || required.content_light_level.is_some_and(|c| {
-            config.content_light_level_raw.is_some()
-                || config.content_light_level.is_some_and(|native| native != c)
-        })
-        || required.mastering_display.is_some_and(|m| {
-            config.mastering_display_raw.is_some()
-                || config.mastering_display.is_some_and(|native| native != m)
-        });
+        || native_metadata_conflicts(required, config);
     if mismatch {
         return Err(at!(PngError::PolicyRejected(
             zencodec::errors::PolicyKind::Encode,
@@ -1016,8 +968,9 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
         {
             return Err(unsupported());
         }
-        check_required_metadata(&retained, Some(&retained), &self.config.config)
-            .map_err(|_| unsupported())?;
+        if native_metadata_conflicts(&retained, &self.config.config) {
+            return Err(unsupported());
+        }
         self.metadata = Some(retained.clone());
         self.metadata_requirement = Some(retained);
         Ok(())
@@ -1453,14 +1406,14 @@ impl PngEncoder {
             } else {
                 bytes
             };
-            let rgba: &[Rgba<u8>] = bytemuck::cast_slice(rgba_bytes);
+            let rgba = palette_view(rgba_bytes, w, h)?;
             let work_units = u64::from(h).max(1);
             let result = crate::error::run_single_stage(
                 pulse,
                 PhaseSpec::new("quantize_encode", 1, Total::Exact(work_units)).units("rows"),
                 |stage_pulse| -> Result<crate::AutoEncodeResult, At<PngError>> {
                     let result = crate::encode_auto(
-                        imgref::Img::new(rgba, w as usize, h as usize),
+                        rgba,
                         &config,
                         &*crate::default_quantizer(),
                         crate::QualityGate::MaxMpe(quality_to_mpe(
@@ -1504,7 +1457,7 @@ enum StoredColor {
     Cicp(zenpixels::Cicp),
     /// PNG gamma and chromaticities for interpretations outside the CICP table.
     Legacy {
-        gamma: u32,
+        gamma: Option<u32>,
         chromaticities: Option<crate::decode::PngChromaticities>,
     },
 }
@@ -1553,7 +1506,7 @@ fn set_stored_color(
             gamma,
             chromaticities,
         } => {
-            config.source_gamma = Some(gamma);
+            config.source_gamma = gamma;
             config.chromaticities = chromaticities;
         }
     }
@@ -1569,7 +1522,8 @@ fn png_gamma_code(value: f64) -> Option<u32> {
 
 /// sRGB/BT.709 code points: PNG leaves those untagged.
 fn is_default_cicp(cicp: zenpixels::Cicp, gray: bool) -> bool {
-    matches!(cicp.transfer_characteristics, 2 | 13)
+    cicp.full_range
+        && matches!(cicp.transfer_characteristics, 2 | 13)
         && (gray || matches!(cicp.color_primaries, 1 | 2))
 }
 
@@ -1771,6 +1725,11 @@ impl PngEncoder {
         if !spec.layout().packing().is_full() || spec.color().alpha() == AlphaMode::Premultiplied {
             return refuse("PNG requires full-width samples and unassociated alpha");
         }
+        if spec.color().diffuse_white().is_some()
+            || matches!(spec.transfer(), Some(Transfer::Hlg(HlgMode::Display(_))))
+        {
+            return refuse("PNG cannot represent this diffuse white or HLG display rendering");
+        }
         if let ColorSpace::Icc { profile, .. } = &spec.color() {
             let expected = if gray {
                 zenpixels::IccColorSpace::Gray
@@ -1816,15 +1775,22 @@ impl PngEncoder {
             };
             return srgb_encoded(primaries, gray);
         }
-        if let Transfer::Gamma(gamma) = transfer
-            && range == SignalRange::Full
+        if range == SignalRange::Full
+            && (matches!(transfer, Transfer::Gamma(_))
+                || (custom_primaries.is_some() && transfer == Transfer::Srgb))
         {
-            let units =
-                png_gamma_code(100_000.0_f64 / f64::from(gamma.exponent())).ok_or_else(|| {
-                    at!(PngError::InvalidInput(
-                        "the decoding gamma has no PNG gAMA code".into()
-                    ))
-                })?;
+            let gamma = match transfer {
+                Transfer::Gamma(gamma) => Some(
+                    png_gamma_code(100_000.0_f64 / f64::from(gamma.exponent())).ok_or_else(
+                        || {
+                            at!(PngError::InvalidInput(
+                                "the decoding gamma has no PNG gAMA code".into()
+                            ))
+                        },
+                    )?,
+                ),
+                _ => None,
+            };
             let chromaticities = if let Some(p) = custom_primaries {
                 let quantize = |value: f32| (f64::from(value) * 100_000.0 + 0.5) as i32;
                 Some(crate::decode::PngChromaticities {
@@ -1848,11 +1814,11 @@ impl PngEncoder {
                 }
             };
             return Ok(StoredColor::Legacy {
-                gamma: units,
+                gamma,
                 chromaticities,
             });
         }
-        if let Some(cicp) = spec.color().to_cicp_lossy().or_else(|| {
+        if let Some(cicp) = spec.color().project_cicp().ok().or_else(|| {
             if gray {
                 transfer
                     .to_cicp()
@@ -1863,7 +1829,8 @@ impl PngEncoder {
         }) {
             return Ok(StoredColor::Cicp(cicp));
         }
-        if matches!(transfer, Transfer::Srgb | Transfer::Unknown)
+        if range == SignalRange::Full
+            && matches!(transfer, Transfer::Srgb | Transfer::Unknown)
             && matches!(primaries, Some(Primaries::Bt709 | Primaries::Unknown))
         {
             return Ok(StoredColor::Default);
@@ -1871,21 +1838,87 @@ impl PngEncoder {
         refuse("the pixels' color has no PNG carrier")
     }
 
-    /// The colour chunks this encode writes from, as (ICC, CICP): the job's
-    /// metadata ICC and the native cICP over the metadata's.
-    fn written_color(&self) -> (Option<&[u8]>, Option<zenpixels::Cicp>) {
-        let meta = self.metadata.as_ref();
-        (
-            meta.and_then(|m| m.icc_profile.as_deref()),
-            self.config.config.cicp.or(meta.and_then(|m| m.cicp)),
-        )
+    fn bind_color(&mut self, spec: &PixelFormat) -> Result<(), At<PngError>> {
+        Self::bind_png_color(spec, &mut self.config.config, &mut self.metadata)
     }
 
-    /// Bind color before any output bytes are written.
-    fn bind_color(&mut self, spec: &PixelFormat) -> Result<(), At<PngError>> {
+    // Use original wire codes only if the current samples still have
+    // that interpretation. A conversion may retain stale provenance.
+    pub(crate) fn bind_origin(
+        pixels: &PixelView<'_>,
+        config: &mut EncodeConfig,
+        metadata: &mut Option<Metadata>,
+    ) -> crate::error::Result<()> {
+        let hdr = pixels.hdr();
+        config.content_light_level = config.content_light_level.or(hdr.content_light_level);
+        config.mastering_display = config.mastering_display.or(hdr.mastering);
+        if let Some(origin) = pixels.origin()
+            && let Some(cicp) = origin.cicp()
+            && cicp.matrix_coefficients == 0
+            && let StoredColor::Cicp(current) = Self::stored_color(pixels.format())?
+            && same_meaning(
+                (None, Some(current)),
+                (None, Some(cicp)),
+                pixels.format().layout().order().is_gray_family(),
+            )
+        {
+            if config.cicp.is_none() && metadata.as_ref().is_none_or(|m| m.cicp.is_none()) {
+                config.cicp = Some(cicp);
+            }
+            if let Some(icc) = origin.icc()
+                && metadata.as_ref().is_none_or(|m| m.icc_profile.is_none())
+            {
+                metadata.get_or_insert_with(Metadata::none).icc_profile = Some(icc.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bind_png_color(
+        spec: &PixelFormat,
+        config: &mut EncodeConfig,
+        metadata: &mut Option<Metadata>,
+    ) -> Result<(), At<PngError>> {
         spec.validate().map_err(crate::error::invalid_buffer)?;
+        if config.srgb_intent.is_some_and(|intent| intent > 3) {
+            return Err(at!(PngError::InvalidInput(
+                "invalid sRGB rendering intent".into()
+            )));
+        }
         let stored = Self::stored_color(spec)?;
-        let written = self.written_color();
+        let written = (
+            metadata.as_ref().and_then(|m| m.icc_profile.as_deref()),
+            config.cicp.or(metadata.as_ref().and_then(|m| m.cicp)),
+        );
+        let gray = spec.layout().order().is_gray_family();
+        if let (Some(a), Some(b)) = (config.cicp, metadata.as_ref().and_then(|m| m.cicp))
+            && a != b
+        {
+            return Err(at!(PngError::InvalidInput(
+                "conflicting cICP declarations".into()
+            )));
+        }
+        if let (Some(icc), Some(cicp)) = written
+            && zenpixels::icc::IccIdentification::from_icc(icc).is_some()
+            && !same_meaning((Some(icc), None), (None, Some(cicp)), gray)
+        {
+            return Err(at!(PngError::InvalidInput(
+                "incompatible ICC and cICP declarations".into()
+            )));
+        }
+        let legacy = config.source_gamma.is_some() || config.chromaticities.is_some();
+        if !matches!(spec.color(), ColorSpace::Untagged { .. })
+            && ((written != (None, None) && (legacy || config.srgb_intent.is_some()))
+                || (legacy && config.srgb_intent.is_some())
+                || (legacy && !matches!(stored, StoredColor::Default | StoredColor::Legacy { .. }))
+                || (config.srgb_intent.is_some()
+                    && matches!(stored, StoredColor::Icc(_) | StoredColor::Cicp(_))
+                    && !same_meaning(stored.parts(), (None, None), gray)))
+        {
+            return Err(at!(PngError::InvalidInput(
+                "conflicting PNG color carriers".into()
+            )));
+        }
         if written != (None, None) {
             if matches!(stored, StoredColor::Legacy { .. })
                 || stored != StoredColor::Default
@@ -1899,27 +1932,37 @@ impl PngEncoder {
                     "the job's colour description contradicts the pixels' current colour".into()
                 )));
             }
+            if let StoredColor::Icc(profile) = stored {
+                let m = metadata.get_or_insert_with(Metadata::none);
+                if m.icc_profile
+                    .as_ref()
+                    .is_some_and(|other| other != &profile)
+                {
+                    return Err(at!(PngError::InvalidInput(
+                        "job ICC differs from the pixel profile".into()
+                    )));
+                }
+                m.icc_profile = Some(profile);
+            }
             return Ok(());
         }
         if let StoredColor::Legacy {
             gamma,
             chromaticities,
         } = &stored
+            && (config.srgb_intent.is_some()
+                || config.source_gamma.is_some_and(|code| Some(code) != *gamma)
+                || config.chromaticities.is_some() && config.chromaticities != *chromaticities)
         {
-            let config = &self.config.config;
-            if config.srgb_intent.is_some()
-                || config.source_gamma.is_some_and(|code| code != *gamma)
-                || config.chromaticities.is_some() && config.chromaticities != *chromaticities
-            {
-                return Err(at!(PngError::InvalidInput(
-                    "the configured PNG color chunks contradict the pixels' gamma or chromaticities".into()
-                )));
-            }
+            return Err(at!(PngError::InvalidInput(
+                "the configured PNG color chunks contradict the pixels' gamma or chromaticities"
+                    .into()
+            )));
         }
         set_stored_color(
             stored,
-            &mut self.metadata,
-            &mut self.config.config,
+            metadata,
+            config,
             spec.layout().order().is_gray_family(),
         );
         Ok(())
@@ -1940,6 +1983,7 @@ impl PngEncoder {
 
         self.resolve_still(pixels.width(), pixels.height(), pixels.format(), true)?;
         self.describe_stored_f32(pixels.format());
+        Self::bind_origin(&pixels, &mut self.config.config, &mut self.metadata)?;
         self.bind_color(pixels.format())?;
         self.check_retained_color(Some(pixels.format().layout().channels() as u8))?;
 
@@ -1969,9 +2013,7 @@ impl PngEncoder {
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
-                    let bytes = contiguous_bytes(&pixels)?;
-                    let rgba: &[Rgba<u8>] = bytemuck::cast_slice(&bytes);
-                    let img = imgref::Img::new(rgba, w as usize, h as usize);
+                    let img = pixels.reborrow();
                     let mpe = quality_to_mpe(q);
                     let cancel: &dyn enough::Stop = match self.stop {
                         Some(ref s) => s as &dyn enough::Stop,
@@ -2067,8 +2109,7 @@ impl PngEncoder {
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
-                    let rgba: &[Rgba<u8>] = bytemuck::cast_slice(&srgb);
-                    let img = imgref::Img::new(rgba, w as usize, h as usize);
+                    let img = palette_view(&srgb, w, h)?;
                     let mpe = quality_to_mpe(q);
                     let cancel: &dyn enough::Stop = match self.stop {
                         Some(ref s) => s as &dyn enough::Stop,
@@ -3145,34 +3186,19 @@ impl PngAnimationFrameEncoder {
                 "the APNG encoder needs RGB frames to embed an ICC profile".into()
             )));
         }
-        let meta = self.metadata.as_ref();
-        let written = (
-            meta.and_then(|m| m.icc_profile.as_deref()),
-            self.config.cicp.or(meta.and_then(|m| m.cicp)),
-        );
-        if written == (None, None) {
-            // APNG's original spec-only route writes the descriptor's cICP
-            // even for sRGB. Preserve that wire behavior for existing files.
-            if let StoredColor::Cicp(cicp) = stored {
-                self.config.cicp = Some(cicp);
-            } else {
-                set_stored_color(
-                    stored,
-                    &mut self.metadata,
-                    &mut self.config,
-                    spec.layout().order().is_gray_family(),
-                );
-            }
-        } else if stored != StoredColor::Default
-            && !same_meaning(
-                written,
-                stored.parts(),
-                spec.layout().order().is_gray_family(),
-            )
+        PngEncoder::bind_origin(pixels, &mut self.config, &mut self.metadata)?;
+        PngEncoder::bind_png_color(spec, &mut self.config, &mut self.metadata)?;
+        // Keep the animation adapter's explicit sRGB cICP when the job
+        // didn't already choose another carrier.
+        if let StoredColor::Cicp(cicp) = stored
+            && self.config.cicp.is_none()
+            && self.config.srgb_intent.is_none()
+            && self
+                .metadata
+                .as_ref()
+                .is_none_or(|m| m.icc_profile.is_none() && m.cicp.is_none())
         {
-            return Err(at!(PngError::InvalidInput(
-                "the job's colour description contradicts the frames' current colour".into()
-            )));
+            self.config.cicp = Some(cicp);
         }
         self.frame_descriptor = Some(spec.clone());
         Ok(())
@@ -3901,9 +3927,9 @@ impl PngAnimationFrameEncoder {
                 _ => continue,
             };
         }
-        let inputs: Vec<crate::encode::ApngFrameInput<'_>> = frames
+        let inputs: Vec<crate::encode::PackedFrame<'_>> = frames
             .iter()
-            .map(|f| crate::encode::ApngFrameInput {
+            .map(|f| crate::encode::PackedFrame {
                 pixels: &f.pixels[..expected],
                 delay_num: f.delay_num,
                 delay_den: f.delay_den,
@@ -4022,6 +4048,51 @@ impl PngDecoderConfig {
         self.probe(data)
     }
 
+    // Direct integer paths preserve codes. The float paths linearize sRGB.
+    // Validate before the first write, including on the interlaced fallback.
+    fn check_destination(
+        &self,
+        data: &[u8],
+        dst: &PixelViewMut<'_>,
+        layout: SampleLayout,
+    ) -> crate::error::Result<()> {
+        crate::pixel::require_layout(dst.format(), layout)?;
+        self.limits
+            .check_input_size(data.len() as u64)
+            .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+        dst.format()
+            .validate()
+            .map_err(crate::error::invalid_buffer)?;
+        if layout.order().has_alpha_slot() && dst.format().color().alpha() != AlphaMode::Straight {
+            return Err(at!(PngError::InvalidBuffer(
+                "expected straight alpha".into()
+            )));
+        }
+        // Explicit numeric destinations request the historical sample-only
+        // path. The returned ImageInfo retains the source color declarations.
+        if matches!(dst.format().color(), ColorSpace::Untagged { .. }) {
+            return Ok(());
+        }
+        let info = crate::decoder::probe_png_with(data, true)?;
+        let expected = if layout.sample() == zenpixels::SampleType::F32 {
+            let source = decoded_spec_for_policy(PixelFormat::RGB8_SRGB, &info, None)?;
+            if source != PixelFormat::RGB8_SRGB {
+                return Err(at!(PngError::InvalidInput(
+                    "direct float decode requires sRGB input".into()
+                )));
+            }
+            crate::pixel::default_spec(layout)
+        } else {
+            decoded_spec_for_policy(crate::pixel::default_spec(layout), &info, None)?
+        };
+        if dst.format() != &expected {
+            return Err(at!(PngError::InvalidBuffer(
+                "destination color does not match decoded pixels".into()
+            )));
+        }
+        Ok(())
+    }
+
     fn try_decode_into_direct(
         &self,
         data: &[u8],
@@ -4056,12 +4127,16 @@ impl PngDecoderConfig {
 
     /// Convenience: decode directly into an RGB8 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
+    ///
+    /// Tagged destinations must match the decoded color. An explicit
+    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
+    /// returned image information for source color declarations.
     pub fn decode_into_rgb8(
         &self,
         data: &[u8],
-        dst: imgref::ImgRefMut<'_, Rgb<u8>>,
+        mut dst: PixelViewMut<'_>,
     ) -> Result<ImageInfo, At<PngError>> {
-        let mut dst: PixelViewMut<'_> = crate::pixel::view_from_imgref_mut(dst)?;
+        self.check_destination(data, &dst, SampleLayout::RGB8)?;
         if let Some(info) =
             self.try_decode_into_direct(data, &mut dst, crate::decoder::direct::DirectTarget::Rgb8)?
         {
@@ -4077,12 +4152,16 @@ impl PngDecoderConfig {
 
     /// Convenience: decode directly into an RGB16 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
+    ///
+    /// Tagged destinations must match the decoded color. An explicit
+    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
+    /// returned image information for source color declarations.
     pub fn decode_into_rgb16(
         &self,
         data: &[u8],
-        dst: imgref::ImgRefMut<'_, Rgb<u16>>,
+        mut dst: PixelViewMut<'_>,
     ) -> Result<ImageInfo, At<PngError>> {
-        let mut dst: PixelViewMut<'_> = crate::pixel::view_from_imgref_mut(dst)?;
+        self.check_destination(data, &dst, SampleLayout::RGB16)?;
         if let Some(info) = self.try_decode_into_direct(
             data,
             &mut dst,
@@ -4099,12 +4178,16 @@ impl PngDecoderConfig {
 
     /// Convenience: decode directly into an RGB F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
+    ///
+    /// Tagged destinations must match the decoded color. An explicit
+    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
+    /// returned image information for source color declarations.
     pub fn decode_into_rgb_f32(
         &self,
         data: &[u8],
-        dst: imgref::ImgRefMut<'_, Rgb<f32>>,
+        mut dst: PixelViewMut<'_>,
     ) -> Result<ImageInfo, At<PngError>> {
-        let mut dst: PixelViewMut<'_> = crate::pixel::view_from_imgref_mut(dst)?;
+        self.check_destination(data, &dst, SampleLayout::RGBF32)?;
         if let Some(info) = self.try_decode_into_direct(
             data,
             &mut dst,
@@ -4121,12 +4204,16 @@ impl PngDecoderConfig {
 
     /// Convenience: decode directly into an RGBA F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
+    ///
+    /// Tagged destinations must match the decoded color. An explicit
+    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
+    /// returned image information for source color declarations.
     pub fn decode_into_rgba_f32(
         &self,
         data: &[u8],
-        dst: imgref::ImgRefMut<'_, Rgba<f32>>,
+        mut dst: PixelViewMut<'_>,
     ) -> Result<ImageInfo, At<PngError>> {
-        let mut dst: PixelViewMut<'_> = crate::pixel::view_from_imgref_mut(dst)?;
+        self.check_destination(data, &dst, SampleLayout::RGBAF32)?;
         if let Some(info) = self.try_decode_into_direct(
             data,
             &mut dst,
@@ -4143,12 +4230,16 @@ impl PngDecoderConfig {
 
     /// Convenience: decode directly into a Gray F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
+    ///
+    /// Tagged destinations must match the decoded color. An explicit
+    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
+    /// returned image information for source color declarations.
     pub fn decode_into_gray_f32(
         &self,
         data: &[u8],
-        dst: imgref::ImgRefMut<'_, Gray<f32>>,
+        mut dst: PixelViewMut<'_>,
     ) -> Result<ImageInfo, At<PngError>> {
-        let mut dst: PixelViewMut<'_> = crate::pixel::view_from_imgref_mut(dst)?;
+        self.check_destination(data, &dst, SampleLayout::GRAYF32)?;
         if let Some(info) = self.try_decode_into_direct(
             data,
             &mut dst,
@@ -4780,6 +4871,22 @@ pub(crate) fn tag_decoded_pixels(
 // envelope, retaining every other boxed error (and its sources) intact.
 #[track_caller]
 fn sink_error(error: zencodec::decode::SinkError) -> At<PngError> {
+    // A sink may forward an encoder failure. Lift known traced causes into
+    // the outer trace and retain any other boxed error as a typed source.
+    let error = match error.downcast::<At<PngError>>() {
+        Ok(error) => return error.at().at_crate(crate::at_crate_info()),
+        Err(error) => error,
+    };
+    #[cfg(feature = "quantize")]
+    let error = match error.downcast::<At<zenquant::QuantizeError>>() {
+        Ok(error) => {
+            return error
+                .map_error(|cause| PngError::Sink(Box::new(cause)))
+                .at()
+                .at_crate(crate::at_crate_info());
+        }
+        Err(error) => error,
+    };
     match error.downcast::<At<zenpixels::BufferError>>() {
         Ok(error) => error
             .map_error(|cause| PngError::Sink(Box::new(cause)))
@@ -5820,11 +5927,12 @@ fn convert_info(info: &crate::decode::PngInfo) -> ImageInfo {
     }
     zi = zi.with_sequence(info.sequence.clone());
     zi = zi.with_bit_depth(info.bit_depth);
-    // PNG color_type → channel count: 0=gray→1, 2=rgb→3, 3=indexed→1, 4=gray+alpha→2, 6=rgba→4
+    // PNG color_type → channel count: 0=gray→1, 2=rgb→3, 3=expanded palette→3/4, 4=gray+alpha→2, 6=rgba→4
     let channel_count = match info.color_type {
         0 => 1,
         2 => 3,
-        3 => 1,
+        3 if info.has_alpha => 4,
+        3 => 3,
         4 => 2,
         6 => 4,
         _ => 1,
@@ -6185,11 +6293,23 @@ fn check_truncation_policy(
     ))))
 }
 
+// The job has already bound the output color to the metadata, including
+// any f32 transfer conversion. Do not introduce another sRGB declaration.
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+fn palette_view(bytes: &[u8], w: u32, h: u32) -> crate::error::Result<PixelView<'_>> {
+    let format = PixelFormat::new(
+        SampleLayout::RGBA8,
+        ColorSpace::untagged(4, AlphaMode::Straight),
+    )
+    .map_err(crate::error::invalid_buffer)?;
+    PixelView::from_bytes(bytes, w, h, format).map_err(crate::error::invalid_buffer)
+}
+
 /// Get contiguous pixel bytes from a PixelView, borrowing when possible.
 ///
 /// Returns `Cow::Borrowed` when rows are tightly packed (zero-copy),
 /// `Cow::Owned` when stride padding must be stripped.
-fn contiguous_bytes<'a>(pixels: &PixelView<'a>) -> Result<Cow<'a, [u8]>, At<PngError>> {
+pub(crate) fn contiguous_bytes<'a>(pixels: &PixelView<'a>) -> Result<Cow<'a, [u8]>, At<PngError>> {
     pixels.to_contiguous_bytes().map_err(|e| {
         e.map_error(|e| match e {
             zenpixels::BufferError::AllocationFailed => PngError::OutOfMemory(e.to_string()),
@@ -6201,7 +6321,7 @@ fn contiguous_bytes<'a>(pixels: &PixelView<'a>) -> Result<Cow<'a, [u8]>, At<PngE
 }
 
 /// Map a SampleLayout to the corresponding PNG color type and bit depth.
-fn pixel_format_to_png(
+pub(crate) fn pixel_format_to_png(
     format: zenpixels::SampleLayout,
 ) -> Option<(crate::encode::ColorType, crate::encode::BitDepth)> {
     use zenpixels::SampleLayout;
@@ -7158,7 +7278,12 @@ mod tests {
             64
         ];
         let img = Img::new(pixels, 8, 8);
-        let output = enc.encode_rgb8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!output.data().is_empty());
         assert_eq!(output.format(), ImageFormat::Png);
         assert_eq!(
@@ -7180,7 +7305,12 @@ mod tests {
             64
         ];
         let img = Img::new(pixels, 8, 8);
-        let output = enc.encode_rgba8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!output.data().is_empty());
     }
 
@@ -7189,7 +7319,12 @@ mod tests {
         let enc = PngEncoderConfig::new();
         let pixels = vec![Gray::new(128u8); 64];
         let img = Img::new(pixels, 8, 8);
-        let output = enc.encode_gray8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_gray8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!output.data().is_empty());
     }
 
@@ -7205,7 +7340,12 @@ mod tests {
             64
         ];
         let img = Img::new(pixels, 8, 8);
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let output = dec.decode(encoded.data()).unwrap();
@@ -7219,7 +7359,12 @@ mod tests {
         let enc = PngEncoderConfig::new();
         let pixels = vec![Rgb { r: 0u8, g: 0, b: 0 }; 100];
         let img = Img::new(pixels, 10, 10);
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let info = dec.probe_header(encoded.data()).unwrap();
@@ -7240,12 +7385,23 @@ mod tests {
             64
         ];
         let img = Img::new(pixels.clone(), 8, 8);
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let mut buf = vec![Rgb { r: 0u8, g: 0, b: 0 }; 64];
         let mut dst = imgref::ImgVec::new(buf.clone(), 8, 8);
-        let info = dec.decode_into_rgb8(encoded.data(), dst.as_mut()).unwrap();
+        let info = dec
+            .decode_into_rgb8(
+                encoded.data(),
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert_eq!(info.width, 8);
         assert_eq!(info.height, 8);
         buf = dst.into_buf();
@@ -7256,7 +7412,7 @@ mod tests {
     fn encode_bgra8_roundtrip() {
         let enc = PngEncoderConfig::new();
         let pixels = vec![
-            rgb::alt::BGRA {
+            rgb::alt::BGRA::<u8> {
                 b: 0,
                 g: 0,
                 r: 255,
@@ -7282,7 +7438,12 @@ mod tests {
             },
         ];
         let img = Img::new(pixels, 2, 2);
-        let output = enc.encode_bgra8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_bgra8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let decoded = dec.decode(output.data()).unwrap();
@@ -7514,7 +7675,15 @@ mod tests {
             ];
             let img = Img::new(pixels.clone(), 2, 2);
             let enc = PngEncoderConfig::new();
-            let output = enc.encode_rgb_f32(img.as_ref()).unwrap();
+            let output = enc
+                .encode_rgb_f32(
+                    zenpixels::PixelView::from_imgref(
+                        img.as_ref(),
+                        zenpixels::ColorSpace::LINEAR_SRGB,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
 
             let dec = PngDecoderConfig::new();
             let mut buf = vec![
@@ -7526,8 +7695,15 @@ mod tests {
                 4
             ];
             let mut dst = imgref::ImgVec::new(buf.clone(), 2, 2);
-            dec.decode_into_rgb_f32(output.data(), dst.as_mut())
-                .unwrap();
+            dec.decode_into_rgb_f32(
+                output.data(),
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    dst.as_mut(),
+                    zenpixels::ColorSpace::LINEAR_SRGB,
+                )
+                .unwrap(),
+            )
+            .unwrap();
             buf = dst.into_buf();
 
             // Roundtrip tolerance: linear→sRGB u8→linear introduces quantization
@@ -7675,7 +7851,15 @@ mod tests {
         ];
         let img = Img::new(pixels.clone(), 2, 2);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_rgba_f32(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgba_f32(
+                zenpixels::PixelView::from_imgref(
+                    img.as_ref(),
+                    zenpixels::ColorSpace::LINEAR_SRGB_ALPHA,
+                )
+                .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let mut dst = imgref::ImgVec::new(
@@ -7691,8 +7875,15 @@ mod tests {
             2,
             2,
         );
-        dec.decode_into_rgba_f32(output.data(), dst.as_mut())
-            .unwrap();
+        dec.decode_into_rgba_f32(
+            output.data(),
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst.as_mut(),
+                zenpixels::ColorSpace::LINEAR_SRGB_ALPHA,
+            )
+            .unwrap(),
+        )
+        .unwrap();
 
         for (orig, decoded) in pixels.iter().zip(dst.buf().iter()) {
             let expected_r = srgb_u8_to_linear(linear_to_srgb_u8(orig.r.clamp(0.0, 1.0)));
@@ -7719,12 +7910,24 @@ mod tests {
         let pixels = vec![Gray(0.0f32), Gray(0.18), Gray(0.5), Gray(1.0)];
         let img = Img::new(pixels.clone(), 2, 2);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_gray_f32(img.as_ref()).unwrap();
+        let output = enc
+            .encode_gray_f32(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_LINEAR)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let mut dst = imgref::ImgVec::new(vec![Gray(0.0f32); 4], 2, 2);
-        dec.decode_into_gray_f32(output.data(), dst.as_mut())
-            .unwrap();
+        dec.decode_into_gray_f32(
+            output.data(),
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst.as_mut(),
+                zenpixels::ColorSpace::GRAY_LINEAR,
+            )
+            .unwrap(),
+        )
+        .unwrap();
 
         for (orig, decoded) in pixels.iter().zip(dst.buf().iter()) {
             let expected = srgb_u8_to_linear(linear_to_srgb_u8(orig.value().clamp(0.0, 1.0)));
@@ -7758,7 +7961,12 @@ mod tests {
         ];
         let img = Img::new(pixels, 2, 2);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_rgb8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let mut dst = imgref::ImgVec::new(
@@ -7773,8 +7981,15 @@ mod tests {
             2,
             2,
         );
-        dec.decode_into_rgb_f32(output.data(), dst.as_mut())
-            .unwrap();
+        dec.decode_into_rgb_f32(
+            output.data(),
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst.as_mut(),
+                zenpixels::ColorSpace::LINEAR_SRGB,
+            )
+            .unwrap(),
+        )
+        .unwrap();
 
         let buf = dst.buf();
         // Black → 0.0 linear
@@ -7848,7 +8063,12 @@ mod tests {
         let pixels = vec![Rgb { r: 1u8, g: 2, b: 3 }; 6];
         let img = Img::new(pixels, 3, 2);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_rgb8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let info = dec.clone().job().output_info(output.data()).unwrap();
@@ -7894,7 +8114,12 @@ mod tests {
         ];
         let img = imgref::ImgVec::new(pixels, 2, 2);
         let enc = PngEncoderConfig::new();
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let config = PngDecoderConfig::new();
         let decoded = config
@@ -7971,7 +8196,13 @@ mod tests {
             })
             .collect();
         let enc8 = PngEncoderConfig::new()
-            .encode_rgb8(imgref::ImgVec::new(rgb8, w, h).as_ref())
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(
+                    imgref::ImgVec::new(rgb8, w, h).as_ref(),
+                    zenpixels::ColorSpace::SRGB,
+                )
+                .unwrap(),
+            )
             .unwrap();
         assert_all_modes_agree(enc8.data());
 
@@ -7985,7 +8216,13 @@ mod tests {
             })
             .collect();
         let enc16 = PngEncoderConfig::new()
-            .encode_rgb16(imgref::ImgVec::new(rgb16, w, h).as_ref())
+            .encode_rgb16(
+                zenpixels::PixelView::from_imgref(
+                    imgref::ImgVec::new(rgb16, w, h).as_ref(),
+                    zenpixels::ColorSpace::SRGB,
+                )
+                .unwrap(),
+            )
             .unwrap();
         assert_all_modes_agree(enc16.data());
     }
@@ -8033,7 +8270,7 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_rgb16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8099,7 +8336,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_rgba16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8131,7 +8369,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_gray16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8178,7 +8417,11 @@ mod tests {
             .with_xmp(xmp_data.as_slice());
 
         let encoded = crate::encode::encode_rgb16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8217,7 +8460,7 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8272,7 +8515,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8299,7 +8543,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 2, 2);
 
         let encoded = crate::encode::encode_gray8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8336,7 +8581,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 4, 2);
 
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8375,7 +8621,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 4, 4);
 
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8423,7 +8670,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), 10, 10);
 
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8475,7 +8723,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels.clone(), w, h);
 
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8522,7 +8771,12 @@ mod tests {
         // Decode back into U16
         let dec = PngDecoderConfig::new();
         let mut dst = imgref::ImgVec::new(vec![Rgb::<u16> { r: 0, g: 0, b: 0 }; 4], 2, 2);
-        dec.decode_into_rgb16(output.data(), dst.as_mut()).unwrap();
+        dec.decode_into_rgb16(
+            output.data(),
+            zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                .unwrap(),
+        )
+        .unwrap();
         for (orig, dec) in pixels.iter().zip(dst.buf().iter()) {
             assert_eq!(orig, dec);
         }
@@ -8562,7 +8816,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -8612,7 +8870,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -8674,7 +8936,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -8726,7 +8992,11 @@ mod tests {
         let meta = Metadata::none().with_exif(exif.as_slice());
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8757,7 +9027,7 @@ mod tests {
         let img = imgref::ImgVec::new(pixels, 2, 2);
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -8820,7 +9090,11 @@ mod tests {
         let meta = Metadata::none().with_exif(exif.as_slice());
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &EncodeConfig::default(),
             &enough::Unstoppable,
@@ -9037,7 +9311,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9078,7 +9356,11 @@ mod tests {
         let config = crate::encode::EncodeConfig::default();
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9134,7 +9416,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9188,7 +9474,11 @@ mod tests {
         };
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9224,7 +9514,11 @@ mod tests {
         let config = crate::encode::EncodeConfig::default();
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9273,7 +9567,11 @@ mod tests {
         let config = crate::encode::EncodeConfig::default();
 
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9348,7 +9646,7 @@ mod tests {
             .as_imgref::<Rgb<u8>>()
             .expect("frymire.png should decode as RGB8");
         let encoded = crate::encode::encode_rgb8(
-            pixels,
+            zenpixels::PixelView::from_imgref(pixels, zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9400,7 +9698,7 @@ mod tests {
             .as_imgref::<Rgba<u8>>()
             .expect("red-night.png should decode as RGBA8");
         let encoded = crate::encode::encode_rgba8(
-            pixels,
+            zenpixels::PixelView::from_imgref(pixels, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9444,7 +9742,11 @@ mod tests {
             .as_imgref::<Rgba<u8>>()
             .expect("shirt_transparent.png should decode as RGBA8");
         let encoded = crate::encode::encode_rgba8(
-            pixels,
+            zenpixels::PixelView::from_imgref(
+                pixels,
+                zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+            )
+            .unwrap(),
             Some(&meta),
             &config,
             &enough::Unstoppable,
@@ -9502,7 +9804,7 @@ mod tests {
                 ..Default::default()
             };
             let encoded = crate::encode::encode_rgb8(
-                rgb_pixels,
+                zenpixels::PixelView::from_imgref(rgb_pixels, zenpixels::ColorSpace::SRGB).unwrap(),
                 None,
                 &config,
                 &enough::Unstoppable,
@@ -9552,7 +9854,7 @@ mod tests {
         let img = imgref::ImgVec::new(pixels, width, height);
         let config = crate::EncodeConfig::default();
         let encoded = crate::encode::encode_rgb8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9628,7 +9930,8 @@ mod tests {
         ];
         let img = imgref::ImgVec::new(pixels, 4, 4);
         let result = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9669,7 +9972,8 @@ mod tests {
         let img = imgref::ImgVec::new(pixels, 4, 4);
         let config = crate::EncodeConfig::default();
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -9788,11 +10092,21 @@ mod tests {
 
         // Lossless encode (no quality set)
         let enc_lossless = PngEncoderConfig::new();
-        let out_lossless = enc_lossless.encode_rgba8(img.as_ref()).unwrap();
+        let out_lossless = enc_lossless
+            .encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
 
         // Lossy encode (quality 90 → auto-indexed)
         let enc_lossy = PngEncoderConfig::new().with_generic_quality(90.0);
-        let out_lossy = enc_lossy.encode_rgba8(img.as_ref()).unwrap();
+        let out_lossy = enc_lossy
+            .encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
 
         // Both should produce valid PNG
         assert_eq!(
@@ -9825,18 +10139,28 @@ mod tests {
     #[test]
     fn with_compression_sets_config() {
         let enc = PngEncoderConfig::new().with_compression(crate::Compression::Turbo);
-        let pixels = vec![Rgb { r: 0, g: 0, b: 0 }; 4];
+        let pixels = vec![Rgb::<u8> { r: 0, g: 0, b: 0 }; 4];
         let img = Img::new(pixels, 2, 2);
-        let out = enc.encode_rgb8(img.as_ref()).unwrap();
+        let out = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!out.data().is_empty());
     }
 
     #[test]
     fn with_filter_sets_config() {
         let enc = PngEncoderConfig::new().with_filter(crate::Filter::Auto);
-        let pixels = vec![Rgb { r: 0, g: 0, b: 0 }; 4];
+        let pixels = vec![Rgb::<u8> { r: 0, g: 0, b: 0 }; 4];
         let img = Img::new(pixels, 2, 2);
-        let out = enc.encode_rgb8(img.as_ref()).unwrap();
+        let out = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!out.data().is_empty());
     }
 
@@ -9861,7 +10185,12 @@ mod tests {
             4
         ];
         let img = Img::new(pixels, 2, 2);
-        let out = enc.encode_rgb16(img.as_ref()).unwrap();
+        let out = enc
+            .encode_rgb16(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!out.data().is_empty());
         assert_eq!(
             &out.data()[..8],
@@ -9882,7 +10211,12 @@ mod tests {
             4
         ];
         let img = Img::new(pixels, 2, 2);
-        let out = enc.encode_rgba16(img.as_ref()).unwrap();
+        let out = enc
+            .encode_rgba16(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!out.data().is_empty());
     }
 
@@ -9891,7 +10225,12 @@ mod tests {
         let enc = PngEncoderConfig::new();
         let pixels = vec![Gray::new(30000u16); 4];
         let img = Img::new(pixels, 2, 2);
-        let out = enc.encode_gray16(img.as_ref()).unwrap();
+        let out = enc
+            .encode_gray16(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         assert!(!out.data().is_empty());
     }
 
@@ -10610,7 +10949,12 @@ mod tests {
         ];
         let img = imgref::ImgVec::new(pixels, 8, 8);
         let enc = PngEncoderConfig::new();
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let data = encoded.data();
 
         // Now try to decode with a very small max_input_bytes limit
@@ -10637,7 +10981,12 @@ mod tests {
         let pixels: Vec<Rgb<u8>> = vec![Rgb { r: 0, g: 0, b: 0 }; 4];
         let img = imgref::ImgVec::new(pixels, 2, 2);
         let enc = PngEncoderConfig::new();
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let data = encoded.data();
 
         // Generous limit — should succeed
@@ -11623,7 +11972,12 @@ mod tests {
         let pixels: Vec<Gray<u8>> = vec![Gray(128); 16];
         let img = Img::new(pixels, 4, 4);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_gray8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_gray8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         // output_info() should report GRAY8_SRGB, not RGB8_SRGB
         let dec = PngDecoderConfig::new();
@@ -11646,7 +12000,12 @@ mod tests {
         let pixels: Vec<Gray<u16>> = vec![Gray(32769); 16];
         let img = Img::new(pixels, 4, 4);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_gray16(img.as_ref()).unwrap();
+        let output = enc
+            .encode_gray16(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let info = dec.job().output_info(output.data()).unwrap();
@@ -11671,7 +12030,12 @@ mod tests {
         ];
         let img = Img::new(pixels, 4, 4);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_rgb8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let info = dec.job().output_info(output.data()).unwrap();
@@ -11696,7 +12060,12 @@ mod tests {
         ];
         let img = Img::new(pixels, 4, 4);
         let enc = PngEncoderConfig::new();
-        let output = enc.encode_rgba8(img.as_ref()).unwrap();
+        let output = enc
+            .encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let info = dec.job().output_info(output.data()).unwrap();
@@ -11904,7 +12273,12 @@ mod tests {
             16
         ];
         let img = Img::new(pixels, 4, 4);
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let job = dec.job();
@@ -11943,7 +12317,11 @@ mod tests {
         let img = Img::new(pixels, 4, 4);
         let meta = Metadata::none().with_cicp(zencodec::Cicp::BT2100_PQ_RGB);
         let encoded = crate::encode::encode_rgb16(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(
+                img.as_ref(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             Some(&meta),
             &crate::encode::EncodeConfig::default(),
             &enough::Unstoppable,
@@ -12039,7 +12417,12 @@ mod tests {
             16
         ];
         let img = Img::new(pixels, 4, 4);
-        let encoded = enc.encode_rgb8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let oi = dec.job().output_info(encoded.data()).unwrap();
@@ -12072,7 +12455,12 @@ mod tests {
             });
         }
         let img = Img::new(pixels, 4, 4);
-        let encoded = enc.encode_rgba8(img.as_ref()).unwrap();
+        let encoded = enc
+            .encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
 
         let dec = PngDecoderConfig::new();
         let job = dec.job();

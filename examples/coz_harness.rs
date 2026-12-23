@@ -28,9 +28,8 @@ use std::path::{Path, PathBuf};
 
 use enough::Unstoppable;
 use sha2::{Digest, Sha256};
-use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
-use zenpixels::{PixelView, SampleType};
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, PngDecodeOutput, PngEncoderConfig};
+use zenpixels::SampleType;
+use zenpng::{Compression, EncodeConfig, PngDecodeConfig, PngDecodeOutput};
 
 fn collect_pngs(args: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -75,54 +74,8 @@ fn encode_one_cfg(out: &PngDecodeOutput, effort: u32, single_thread: bool) -> Ve
     let cfg = EncodeConfig::default()
         .with_compression(Compression::Effort(effort))
         .with_parallel(!single_thread);
-    let px = &out.pixels;
-    let encoded = if let Ok(img) = px.as_view().as_imgref::<rgb::Rgb<u8>>() {
-        zenpng::encode_rgb8(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else if let Ok(img) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
-        zenpng::encode_rgba8(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else if let Ok(img) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
-        zenpng::encode_gray8(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else if let Ok(img) = px.as_view().as_imgref::<rgb::Rgb<u16>>() {
-        zenpng::encode_rgb16(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else if let Ok(img) = px.as_view().as_imgref::<rgb::Rgba<u16>>() {
-        zenpng::encode_rgba16(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else if let Ok(img) = px.as_view().as_imgref::<rgb::Gray<u16>>() {
-        zenpng::encode_gray16(img, None, &cfg, &Unstoppable, &Unstoppable)
-    } else {
-        return encode_gray_alpha(out, effort, single_thread);
-    };
-    encoded.unwrap_or_else(|e| panic!("zenpng encode failed: {e}"))
-}
-
-/// Gray+alpha (8 or 16-bit) through the zencodec encoder, with the decoded
-/// descriptor and the same compression, threading and default downcasts.
-fn encode_gray_alpha(out: &PngDecodeOutput, effort: u32, single_thread: bool) -> Vec<u8> {
-    let (w, h) = (out.info.width, out.info.height);
-    let desc = out.pixels.format();
-    assert!(
-        desc.layout().channels() == 2
-            && matches!(desc.layout().sample(), SampleType::U8 | SampleType::U16),
-        "unsupported decoded layout for re-encode: {w}x{h} {desc:?}"
-    );
-    let bytes = out
-        .pixels
-        .as_view()
-        .to_contiguous_bytes()
-        .unwrap()
-        .into_owned();
-    let stride = w as usize * desc.layout().bytes_per_pixel();
-    let pixels = PixelView::new(&bytes, w, h, stride, desc)
-        .unwrap_or_else(|e| panic!("gray+alpha pixel slice: {e}"));
-    let mut cfg = PngEncoderConfig::new().with_compression(Compression::Effort(effort));
-    if single_thread {
-        cfg = cfg.with_max_threads(1);
-    }
-    cfg.job()
-        .encoder()
-        .and_then(|e| e.encode(pixels))
-        .unwrap_or_else(|e| panic!("zenpng gray+alpha encode failed: {e}"))
-        .data()
-        .to_vec()
+    zenpng::encode(out.pixels.as_view(), None, &cfg, &Unstoppable, &Unstoppable)
+        .unwrap_or_else(|e| panic!("zenpng encode failed: {e}"))
 }
 
 /// Decoded samples plus the layout they claim. 16-bit samples are held in

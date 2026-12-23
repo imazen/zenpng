@@ -22,10 +22,9 @@
 //! path the day a 16-bit SDR source appears.
 
 use enough::Unstoppable;
-use imgref::ImgVec;
-use rgb::{Rgb, Rgba};
+use rgb::Rgba;
 
-use zenpng::{EncodeConfig, PngDecodeConfig, decode, encode_gray8, encode_rgb8, encode_rgba8};
+use zenpng::{EncodeConfig, PngDecodeConfig, decode};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -125,52 +124,20 @@ fn run(input: &str, output: &str, side: Option<u32>) -> Result<(), String> {
         }
     };
 
-    let png = if out.info.has_alpha {
-        let img = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
-            &out.pixels,
-            zenpixels::PixelFormat::RGBA8_SRGB,
-        );
-        let src = img.as_ref();
-        let (x, y, w, h) = crop_box(src.width(), src.height());
-        let buf: Vec<Rgba<u8>> = src.sub_image(x, y, w, h).pixels().collect();
-        encode_rgba8(
-            ImgVec::new(buf, w, h).as_ref(),
-            None,
-            &enc,
-            &Unstoppable,
-            &Unstoppable,
-        )
-    } else if out.info.color_type == 0 {
-        let img = pixel_conversion::to_pixels::<rgb::Gray<u8>>(
-            &out.pixels,
-            zenpixels::PixelFormat::GRAY8_SRGB,
-        );
-        let src = img.as_ref();
-        let (x, y, w, h) = crop_box(src.width(), src.height());
-        let buf: Vec<_> = src.sub_image(x, y, w, h).pixels().collect();
-        encode_gray8(
-            ImgVec::new(buf, w, h).as_ref(),
-            None,
-            &enc,
-            &Unstoppable,
-            &Unstoppable,
-        )
-    } else {
-        let img = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
-            &out.pixels,
-            zenpixels::PixelFormat::RGB8_SRGB,
-        );
-        let src = img.as_ref();
-        let (x, y, w, h) = crop_box(src.width(), src.height());
-        let buf: Vec<Rgb<u8>> = src.sub_image(x, y, w, h).pixels().collect();
-        encode_rgb8(
-            ImgVec::new(buf, w, h).as_ref(),
-            None,
-            &enc,
-            &Unstoppable,
-            &Unstoppable,
-        )
-    }
+    let src = out.pixels.as_view();
+    let (x, y, w, h) = crop_box(src.width() as usize, src.height() as usize);
+    let img = src
+        .crop(zenpixels::PixelRect::new(
+            x as u32, y as u32, w as u32, h as u32,
+        ))
+        .map_err(|e| format!("{e:?}"))?;
+    let png = zenpng::encode(
+        img,
+        None,
+        &enc.with_source_color(&out.info),
+        &Unstoppable,
+        &Unstoppable,
+    )
     .map_err(|e| format!("encode {output}: {e:?}"))?;
 
     std::fs::write(output, png).map_err(|e| format!("write {output}: {e}"))?;

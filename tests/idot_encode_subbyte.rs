@@ -34,7 +34,11 @@ fn encode_levels(levels: u32) -> Vec<u8> {
         .with_downcast(flags)
         .with_decode_segments(4);
     encode_rgba8(
-        ImgVec::new(px, w, h).as_ref(),
+        zenpixels::PixelView::from_imgref(
+            ImgVec::new(px, w, h).as_ref(),
+            zenpixels::ColorSpace::SRGB_ALPHA,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,

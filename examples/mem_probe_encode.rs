@@ -155,7 +155,11 @@ fn main() {
                 .collect();
             let pre = status_kb("VmRSS:");
             let out = zenpng::encode_rgba8(
-                Img::new(px, w as usize, h as usize).as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    Img::new(px, w as usize, h as usize).as_ref(),
+                    zenpixels::ColorSpace::SRGB_ALPHA,
+                )
+                .unwrap(),
                 None,
                 &cfg,
                 &Unstoppable,
@@ -184,7 +188,11 @@ fn main() {
             cfg = cfg.with_downcast(zenpng::DowncastFlags::none());
             let pre = status_kb("VmRSS:");
             let out = zenpng::encode_rgb16(
-                Img::new(px, w as usize, h as usize).as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    Img::new(px, w as usize, h as usize).as_ref(),
+                    zenpixels::ColorSpace::SRGB,
+                )
+                .unwrap(),
                 None,
                 &cfg,
                 &Unstoppable,
@@ -210,7 +218,11 @@ fn main() {
             cfg = cfg.with_downcast(zenpng::DowncastFlags::none());
             let pre = status_kb("VmRSS:");
             let out = zenpng::encode_rgba16(
-                Img::new(px, w as usize, h as usize).as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    Img::new(px, w as usize, h as usize).as_ref(),
+                    zenpixels::ColorSpace::SRGB_ALPHA,
+                )
+                .unwrap(),
                 None,
                 &cfg,
                 &Unstoppable,
@@ -231,7 +243,11 @@ fn main() {
                 .collect();
             let pre = status_kb("VmRSS:");
             let out = zenpng::encode_rgb8(
-                Img::new(px, w as usize, h as usize).as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    Img::new(px, w as usize, h as usize).as_ref(),
+                    zenpixels::ColorSpace::SRGB,
+                )
+                .unwrap(),
                 None,
                 &cfg,
                 &Unstoppable,

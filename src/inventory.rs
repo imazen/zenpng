@@ -399,7 +399,8 @@ fn pixel_limits(lim: &zencodec::ResourceLimits, w: u32, h: u32, bpp: u32) -> Res
         max_memory_bytes: lim.max_memory_bytes,
         ..crate::decode::PngDecodeConfig::default()
     };
-    cfg.validate(w, h, bpp).map_err(|e| e.error().to_string())
+    cfg.validate(w, h, bpp)
+        .map_err(|e| e.full_trace().to_string())
 }
 
 /// Offset just past the `<?xpacket end=...?>` processing instruction, if any.
@@ -853,7 +854,7 @@ impl Walker<'_> {
                 entry.note("sequence numbers are validated by the animation decoder");
                 let parsed = self.ihdr.map(|i| {
                     crate::chunk::ancillary::FrameControl::parse(body, i.width, i.height)
-                        .map_err(|e| e.error().to_string())
+                        .map_err(|e| e.full_trace().to_string())
                 });
                 if !self.slot_taken(Slot::Actl) {
                     entry.note("fcTL without a valid acTL: not read");

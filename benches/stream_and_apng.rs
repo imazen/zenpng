@@ -19,18 +19,25 @@ fn main() {
     let rgb_px = noise_px(256, 256, 3, 0x9e3779b9);
     let rgba_px = noise_px(128, 128, 4, 0x85ebca6b);
     let png = zenpng::encode_rgb8(
-        imgref::ImgRef::new(rgb_px.as_rgb(), 256, 256),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(rgb_px.as_rgb(), 256, 256),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &zenpng::EncodeConfig::default(),
         &enough::Unstoppable,
         &enough::Unstoppable,
     )
     .unwrap();
-    let frame = zenpng::ApngFrameInput::new(&rgba_px, 1, 30);
+    let frame = zenpng::ApngFrameInput::new(
+        zenpixels::PixelView::from_bytes(&rgba_px, 128, 128, zenpixels::PixelFormat::RGBA8_SRGB)
+            .unwrap(),
+        1,
+        30,
+    );
     let apng = zenpng::encode_apng(
-        &[frame, frame, frame],
-        128,
-        128,
+        &[frame.clone(), frame.clone(), frame],
         &zenpng::ApngEncodeConfig::default(),
         None,
         &enough::Unstoppable,
@@ -71,7 +78,11 @@ fn main() {
                 b.iter(move || {
                     zenbench::black_box(
                         zenpng::encode_rgb8(
-                            imgref::ImgRef::new(rgb_px.as_rgb(), 256, 256),
+                            zenpixels::PixelView::from_imgref(
+                                imgref::ImgRef::new(rgb_px.as_rgb(), 256, 256),
+                                zenpixels::ColorSpace::SRGB,
+                            )
+                            .unwrap(),
                             None,
                             &zenpng::EncodeConfig::default(),
                             &enough::Unstoppable,
