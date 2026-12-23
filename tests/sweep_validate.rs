@@ -165,8 +165,7 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                     .encode_png(
                         zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB)
                             .unwrap(),
-                        &enough::Unstoppable,
-                        &enough::Unstoppable,
+                        None,
                     )
                     .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
             } else {
@@ -180,13 +179,12 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                     zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB).unwrap(),
                     None,
                     &cfg,
-                    &enough::Unstoppable,
-                    &enough::Unstoppable,
+                    None,
                 )
                 .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
             };
             // Pattern 14: every cell must decode…
-            let out = decode(&png, &PngDecodeConfig::default(), &enough::Unstoppable)
+            let out = decode(&png, &PngDecodeConfig::default(), None)
                 .unwrap_or_else(|e| panic!("UNDECODABLE {} on {}: {e:?}", cell.id, img.name));
             // …and the LOSSLESS cells must roundtrip EXACTLY (zero-
             // tolerance rule as a gate). Quantize cells are lossy by

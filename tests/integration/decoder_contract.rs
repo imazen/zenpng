@@ -37,10 +37,10 @@ fn job_preflight_and_decode_share_the_crc_policy() {
     png.extend(data);
     png.extend(chunk(b"IEND", &[]));
 
-    let native = decode(&png, &PngDecodeConfig::default(), &Unstoppable).unwrap();
+    let native = decode(&png, &PngDecodeConfig::default(), None).unwrap();
     let job = PngDecoderConfig::new().decode(&png).unwrap();
     assert_eq!(job.into_buffer().row(0), native.pixels.row(0));
-    assert!(decode(&png, &PngDecodeConfig::strict(), &Unstoppable).is_err());
+    assert!(decode(&png, &PngDecodeConfig::strict(), None).is_err());
     let strict = PngDecoderConfig::new()
         .job()
         .try_with_policy(DecodePolicy::none().with_strict(true))
@@ -65,7 +65,7 @@ fn iend_terminates_probe_and_decode() {
     let probe = zenpng::detect::probe(&png).unwrap();
     assert_eq!(probe.compressed_data_size, 0);
     assert!(probe.creating_tool.is_none());
-    assert!(decode(&png, &PngDecodeConfig::default(), &Unstoppable).is_err());
+    assert!(decode(&png, &PngDecodeConfig::default(), None).is_err());
     assert!(PngDecoderConfig::new().decode(&png).is_err());
 }
 
@@ -77,7 +77,7 @@ fn icc_parse_errors_and_text_metadata_are_observable() {
     png.extend(idat());
     png.extend(chunk(b"IEND", &[]));
 
-    let decoded = decode(&png, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+    let decoded = decode(&png, &PngDecodeConfig::strict(), None).unwrap();
     assert!(decoded.info.icc_profile.is_none());
     assert!(decoded.warnings.contains(&PngWarning::InvalidIccProfile));
     assert_eq!(decoded.info.creating_tool.as_deref(), Some("café"));
@@ -106,7 +106,7 @@ fn rgba8_convenience_and_source_color_details() {
     assert_eq!(probe.source_gamma, Some(45_455));
     assert_eq!(probe.chromaticities.unwrap().red_x, 68_000);
     let rgba = PngDecodeConfig::default()
-        .decode_rgba8(&png, &Unstoppable)
+        .decode_rgba8(&png, None)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
@@ -118,7 +118,7 @@ fn rgba8_convenience_and_source_color_details() {
     srgb.extend(idat());
     srgb.extend(chunk(b"IEND", &[]));
     let srgb_rgba = PngDecodeConfig::default()
-        .decode_rgba8(&srgb, &Unstoppable)
+        .decode_rgba8(&srgb, None)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
@@ -141,7 +141,7 @@ fn malformed_deflate_after_rows_fails_on_either_side_of_read_ahead() {
         png.extend(chunk(b"IEND", &[]));
 
         for config in [PngDecodeConfig::default(), PngDecodeConfig::strict()] {
-            assert!(decode(&png, &config, &Unstoppable).is_err());
+            assert!(decode(&png, &config, None).is_err());
         }
         assert!(PngDecoderConfig::new().decode(&png).is_err());
     }

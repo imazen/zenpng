@@ -21,7 +21,6 @@
 //! truncated to 8-bit (which would corrupt an RD comparison). Add a 16-bit
 //! path the day a 16-bit SDR source appears.
 
-use enough::Unstoppable;
 use rgb::Rgba;
 
 use zenpng::{EncodeConfig, PngDecodeConfig, decode};
@@ -58,7 +57,7 @@ fn compare(a_path: &str, b_path: &str) -> Result<(), String> {
     let cfg = PngDecodeConfig::default().with_max_pixels(1_000_000_000);
     let read = |p: &str| -> Result<zenpng::PngDecodeOutput, String> {
         let bytes = std::fs::read(p).map_err(|e| format!("read {p}: {e}"))?;
-        decode(&bytes, &cfg, &Unstoppable).map_err(|e| format!("decode {p}: {e:?}"))
+        decode(&bytes, &cfg, None).map_err(|e| format!("decode {p}: {e:?}"))
     };
     let a = read(a_path)?;
     let b = read(b_path)?;
@@ -103,8 +102,7 @@ fn run(input: &str, output: &str, side: Option<u32>) -> Result<(), String> {
     // No pixel cap: the scoreboard feeds trusted local corpus images that can
     // exceed the 120 MP default.
     let cfg_dec = PngDecodeConfig::default().with_max_pixels(1_000_000_000);
-    let out =
-        decode(&bytes, &cfg_dec, &Unstoppable).map_err(|e| format!("decode {input}: {e:?}"))?;
+    let out = decode(&bytes, &cfg_dec, None).map_err(|e| format!("decode {input}: {e:?}"))?;
     let enc = EncodeConfig::default();
 
     if out.info.bit_depth > 8 {
@@ -131,14 +129,8 @@ fn run(input: &str, output: &str, side: Option<u32>) -> Result<(), String> {
             x as u32, y as u32, w as u32, h as u32,
         ))
         .map_err(|e| format!("{e:?}"))?;
-    let png = zenpng::encode(
-        img,
-        None,
-        &enc.with_source_color(&out.info),
-        &Unstoppable,
-        &Unstoppable,
-    )
-    .map_err(|e| format!("encode {output}: {e:?}"))?;
+    let png = zenpng::encode(img, None, &enc.with_source_color(&out.info), None)
+        .map_err(|e| format!("encode {output}: {e:?}"))?;
 
     std::fs::write(output, png).map_err(|e| format!("write {output}: {e}"))?;
     Ok(())

@@ -10,7 +10,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use enough::Unstoppable;
 use zenpixels::{ChannelOrder, SampleType};
 
 fn main() {
@@ -32,8 +31,8 @@ fn main() {
 
 fn run_single(path: &Path) {
     let source = std::fs::read(path).expect("failed to read image");
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable)
-        .expect("failed to decode");
+    let decoded =
+        zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).expect("failed to decode");
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
@@ -97,8 +96,7 @@ fn run_single(path: &Path) {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -114,8 +112,7 @@ fn run_single(path: &Path) {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             _ => panic!("unsupported format: {:?}", desc),
@@ -215,11 +212,10 @@ fn run_corpus(dir: &Path) {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let decoded =
-                match zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                };
+            let decoded = match zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None) {
+                Ok(d) => d,
+                Err(_) => continue,
+            };
 
             let config = zenpng::EncodeConfig::default()
                 .with_compression(*comp)
@@ -243,8 +239,7 @@ fn run_corpus(dir: &Path) {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 (ChannelOrder::Rgba, SampleType::U8) => {
@@ -260,8 +255,7 @@ fn run_corpus(dir: &Path) {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 _ => continue,

@@ -67,11 +67,11 @@ fn strict_harness_config() -> PngDecodeConfig {
 fn regression_seeds_survive_every_fuzz_entry_point() {
     for (name, data) in regression_seeds() {
         // fuzz_decode
-        let _ = zenpng::decode(&data, &PngDecodeConfig::default(), &enough::Unstoppable);
+        let _ = zenpng::decode(&data, &PngDecodeConfig::default(), None);
         // fuzz_decode_strict
-        let _ = zenpng::decode(&data, &strict_harness_config(), &enough::Unstoppable);
+        let _ = zenpng::decode(&data, &strict_harness_config(), None);
         // fuzz_decode_apng
-        let _ = zenpng::decode_apng(&data, &PngDecodeConfig::default(), &enough::Unstoppable);
+        let _ = zenpng::decode_apng(&data, &PngDecodeConfig::default(), None);
         // fuzz_probe
         let _ = zenpng::probe(&data);
         #[cfg(feature = "inventory")]
@@ -91,7 +91,7 @@ fn strict_harness_config_rejects_huge_ihdr_at_the_limit() {
     let seed = regression_dir().join("huge-ihdr-gray8-2147483647sq.png");
     let data = std::fs::read(&seed).expect("seed file present");
 
-    let err = zenpng::decode(&data, &strict_harness_config(), &enough::Unstoppable)
+    let err = zenpng::decode(&data, &strict_harness_config(), None)
         .expect_err("2^31-1 square image must be rejected");
     assert!(
         matches!(err.error(), PngError::LimitExceeded(_)),
@@ -116,7 +116,7 @@ fn unbounded_strict_config_reaches_the_allocator_for_huge_ihdr() {
     let seed = regression_dir().join("huge-ihdr-gray8-2147483647sq.png");
     let data = std::fs::read(&seed).expect("seed file present");
 
-    let err = zenpng::decode(&data, &PngDecodeConfig::strict(), &enough::Unstoppable)
+    let err = zenpng::decode(&data, &PngDecodeConfig::strict(), None)
         .expect_err("exabyte allocation cannot succeed");
     assert!(
         matches!(err.error(), PngError::OutOfMemory(_)),

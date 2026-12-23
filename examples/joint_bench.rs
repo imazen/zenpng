@@ -16,7 +16,7 @@ use zenquant::{OutputFormat, Quality, QuantizeConfig};
 
 fn load_png_as_rgba(path: &Path) -> Option<ImgVec<Rgba<u8>>> {
     let data = std::fs::read(path).ok()?;
-    let decoded = decode(&data, &PngDecodeConfig::none(), &enough::Unstoppable).ok()?;
+    let decoded = decode(&data, &PngDecodeConfig::none(), None).ok()?;
     let w = decoded.info.width as usize;
     let h = decoded.info.height as usize;
     let rgba_img = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
@@ -58,8 +58,7 @@ fn encode_with_config(img: &ImgVec<Rgba<u8>>, quant_config: &QuantizeConfig) -> 
         &enc_config,
         &quantizer,
         None,
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .ok()?;
     let elapsed_ms = start.elapsed().as_millis() as u64;

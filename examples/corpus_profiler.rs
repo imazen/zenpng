@@ -6,7 +6,6 @@
 /// Usage: cargo run --release --example corpus_profiler -- /path/to/png/dir [SAMPLE_SIZE]
 ///
 /// Outputs to $ZENPNG_OUTPUT_DIR/corpus_profile/{dirname}.csv
-use enough::Unstoppable;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use zenpixels::{ChannelOrder, SampleType};
@@ -100,14 +99,13 @@ fn main() {
         }
 
         // Decode
-        let decoded =
-            match zenpng::decode(&source_data, &zenpng::PngDecodeConfig::none(), &Unstoppable) {
-                Ok(d) => d,
-                Err(_) => {
-                    skip += 1;
-                    continue;
-                }
-            };
+        let decoded = match zenpng::decode(&source_data, &zenpng::PngDecodeConfig::none(), None) {
+            Ok(d) => d,
+            Err(_) => {
+                skip += 1;
+                continue;
+            }
+        };
 
         let w = decoded.info.width;
         let h = decoded.info.height;
@@ -162,8 +160,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 (ChannelOrder::Rgba, SampleType::U8) => {
@@ -179,8 +176,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 (ChannelOrder::Gray, SampleType::U8) => {
@@ -196,8 +192,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 _ => {

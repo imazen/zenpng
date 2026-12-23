@@ -364,6 +364,7 @@ pub(crate) fn unfilter_tail_and_expand(
 // ── Full decode ─────────────────────────────────────────────────────
 
 /// Decode PNG to pixels using our own decoder.
+#[cfg(test)]
 pub(crate) fn decode_png(
     data: &[u8],
     limits: &crate::decode::PngDecodeConfig,
@@ -1347,13 +1348,8 @@ mod tests {
         crate::chunk::write::write_chunk(&mut png, b"IEND", &[]);
 
         let strict = crate::PngDecodeConfig::strict();
-        assert!(crate::decode(&png, &strict, &enough::Unstoppable).is_err());
-        let out = crate::decode(
-            &png,
-            &crate::PngDecodeConfig::default(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        assert!(crate::decode(&png, &strict, None).is_err());
+        let out = crate::decode(&png, &crate::PngDecodeConfig::default(), None).unwrap();
         assert!(
             out.warnings
                 .contains(&crate::decode::PngWarning::DecompressionChecksumSkipped),
@@ -2831,14 +2827,10 @@ mod tests {
         png.extend_from_slice(&source[33..]);
         assert_eq!(crate::probe(&png).unwrap().mastering_display_raw, Some(raw));
         assert_eq!(
-            crate::decode(
-                &png,
-                &crate::PngDecodeConfig::strict(),
-                &enough::Unstoppable
-            )
-            .unwrap()
-            .info
-            .mastering_display_raw,
+            crate::decode(&png, &crate::PngDecodeConfig::strict(), None)
+                .unwrap()
+                .info
+                .mastering_display_raw,
             Some(raw)
         );
         let oracle = png::Decoder::new(std::io::Cursor::new(&png))
@@ -2869,8 +2861,7 @@ mod tests {
                 .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     }
@@ -3167,7 +3158,7 @@ mod tests {
                     match crate::decode::decode_apng(
                         data,
                         &crate::decode::PngDecodeConfig::none(),
-                        &Unstoppable,
+                        None,
                     ) {
                         Ok(result) => {
                             assert!(
@@ -3226,8 +3217,7 @@ mod tests {
                 .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
 
@@ -3291,8 +3281,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Fastest),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let info = probe_png(&encoded).unwrap();
@@ -3313,8 +3302,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3344,8 +3332,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3375,8 +3362,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3402,8 +3388,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3431,8 +3416,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3461,8 +3445,7 @@ mod tests {
             None,
             &crate::encode::EncodeConfig::default()
                 .with_compression(crate::types::Compression::Balanced),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decoded = decode_png(
@@ -3504,8 +3487,7 @@ mod tests {
                     None,
                     &crate::encode::EncodeConfig::default()
                         .with_compression(crate::types::Compression::Maniac),
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
                 .unwrap();
                 let decoded = decode_png(

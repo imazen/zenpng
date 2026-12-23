@@ -5,7 +5,6 @@
 ///   cargo run --release --no-default-features --features _dev --example fastest_test [-- image.png]
 use std::time::Instant;
 
-use enough::Unstoppable;
 use zenpixels::{ChannelOrder, SampleType};
 
 fn bench_ms<F: FnMut()>(warmup: u32, iters: u32, mut f: F) -> f64 {
@@ -28,7 +27,7 @@ fn main() {
         )
     });
     let source = std::fs::read(&path).expect("read");
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
@@ -121,8 +120,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 (ChannelOrder::Rgb, SampleType::U8) => {
@@ -138,8 +136,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 _ => panic!("unsupported format: {:?}", desc),
@@ -168,8 +165,7 @@ fn main() {
                     .unwrap(),
                 None,
                 &none_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         }
@@ -183,8 +179,7 @@ fn main() {
                     .unwrap(),
                 None,
                 &none_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         }
@@ -199,7 +194,7 @@ fn main() {
     {
         let config = zenpng::PngDecodeConfig::none();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&none_png, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(&none_png, &config, None).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -239,8 +234,7 @@ fn main() {
                     .unwrap(),
                 None,
                 &fast_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         }
@@ -254,8 +248,7 @@ fn main() {
                     .unwrap(),
                 None,
                 &fast_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         }
@@ -271,7 +264,7 @@ fn main() {
     {
         let config = zenpng::PngDecodeConfig::none();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&test_png, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(&test_png, &config, None).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -286,7 +279,7 @@ fn main() {
     {
         let config = zenpng::PngDecodeConfig::lenient();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&test_png, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(&test_png, &config, None).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -337,7 +330,7 @@ fn main() {
     {
         let config = zenpng::PngDecodeConfig::none();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&source, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(&source, &config, None).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -351,7 +344,7 @@ fn main() {
     {
         let config = zenpng::PngDecodeConfig::lenient();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&source, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(&source, &config, None).unwrap();
             std::hint::black_box(&d);
         });
         println!(

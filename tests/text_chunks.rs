@@ -1,5 +1,4 @@
 //! Text chunks are written in the encoding their chunk type requires.
-use enough::Unstoppable;
 use zenpng::{EncodeConfig, encode_rgb8};
 
 fn chunks(png: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
@@ -25,8 +24,7 @@ fn latin1_text_is_text_and_wider_text_is_itxt() {
         zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
         None,
         &config,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let all = chunks(&png);
@@ -46,5 +44,5 @@ fn latin1_text_is_text_and_wider_text_is_itxt() {
         .concat()
     );
     // And the file still decodes.
-    zenpng::decode(&png, &zenpng::PngDecodeConfig::default(), &Unstoppable).unwrap();
+    zenpng::decode(&png, &zenpng::PngDecodeConfig::default(), None).unwrap();
 }

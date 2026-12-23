@@ -25,21 +25,20 @@ Pure safe-Rust PNG and APNG encoder and decoder with progressive compression, pa
 [dependencies]
 zenpng = "0.2"
 zenpixels = "0.6" # Pixel buffers, views and color descriptions
-enough = "0.4"   # Cancellation tokens
+how-far = "0.1"  # Optional progress and cancellation
 zencodec = "0.2" # For encode metadata and the codec traits
 ```
 
 ```rust
-use enough::Unstoppable;
 use zenpng::{Compression, DowncastFlags, EncodeConfig, PngDecodeConfig};
 
-let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
+let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), None)?;
 let config = EncodeConfig::default()
     .with_source_color(&output.info)
     .with_downcast(DowncastFlags::none())
     .with_preserve_transparent_rgb(true)
     .with_compression(Compression::High);
-let encoded = zenpng::encode(output.pixels.as_view(), None, &config, &Unstoppable, &Unstoppable)?;
+let encoded = zenpng::encode(output.pixels.as_view(), None, &config, None)?;
 ```
 
 `decode` returns native samples in a `zenpixels::PixelBuf`. The convenience method
@@ -64,7 +63,7 @@ where `PngError` is re-exported at the crate root (`use zenpng::PngError;`). The
 wildcard arm):
 
 ```rust
-match zenpng::decode(png_bytes, &PngDecodeConfig::default(), &enough::Unstoppable) {
+match zenpng::decode(png_bytes, &PngDecodeConfig::default(), None) {
     Ok(output) => { /* ... */ }
     Err(e) => {
         // The first trace frame is the whereat capture site (file:line) — log it for triage.
@@ -80,21 +79,33 @@ match zenpng::decode(png_bytes, &PngDecodeConfig::default(), &enough::Unstoppabl
 }
 ```
 
-**Cancellation.** Every `decode`/`encode_*` takes a `&dyn enough::Stop`; `&enough::Unstoppable`
-opts out. For a real, thread-safe cancel/deadline token, use
-[`almost_enough::Stopper`](https://crates.io/crates/almost-enough) (`cargo add almost-enough`):
+### Cancellation and progress
+
+Native encode, decode and quantizer calls take a single optional pulse.
+Pass `None` for ordinary calls or `Some(pulse)` to forward the caller’s progress
+and cancellation. `ApngEncodeParams` carries the pulse for indexed animations.
+An existing stop token can be borrowed without allocation.
 
 ```rust
-use almost_enough::Stopper;
-use std::sync::Arc;
+use how_far::{Stop, StopOnly};
 
-let stop = Arc::new(Stopper::new());
-let watcher = Arc::clone(&stop);
-// flip it from a request-deadline or client-disconnect watcher:
-std::thread::spawn(move || watcher.cancel());
-
-let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), &*stop)?;
+fn decode_request(bytes: &[u8], stop: &dyn Stop)
+    -> Result<zenpng::PngDecodeOutput, whereat::At<zenpng::PngError>>
+{
+    let pulse = StopOnly::borrowed(stop);
+    zenpng::decode(bytes, &zenpng::PngDecodeConfig::default(), Some(&pulse))
+}
 ```
+
+A cancelled operation returns an error. To let compression finish with its
+best result so far, set `EncodeConfig::with_compression_deadline` separately.
+Cloned configurations share that cutoff.
+
+The default zenquant backend checks the pulse during palette construction
+and remapping. The imagequant backend can poll a shareable pulse inside its
+callbacks. For borrowed stops it checks around the backend calls. Quantette
+offers no callback, so cancellation during its internal work takes effect
+when that call returns.
 
 The encoder automatically optimizes color type and bit depth: RGBA→RGB when
 fully opaque, RGB→Grayscale when R==G==B, 16-bit→8-bit when samples fit, and
@@ -166,7 +177,6 @@ surpasses it with zero extra dependencies.
 
 ```rust
 use zenpng::{encode_apng, ApngEncodeConfig, ApngFrameInput};
-use enough::Unstoppable;
 
 let frames = vec![
     ApngFrameInput::new(frame0_rgba.as_view(), 1, 30),
@@ -174,7 +184,7 @@ let frames = vec![
 ];
 
 let config = ApngEncodeConfig::default();
-let apng = encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable)?;
+let apng = encode_apng(&frames, &config, None, None)?;
 ```
 
 The first view sets the canvas dimensions. All frames must share the same
@@ -192,7 +202,6 @@ to indexed output:
 
 ```rust
 use zenpng::{encode_auto, QualityGate, EncodeConfig, default_quantizer};
-use enough::Unstoppable;
 
 let quantizer = default_quantizer();
 let result = encode_auto(
@@ -201,8 +210,7 @@ let result = encode_auto(
     &*quantizer,
     QualityGate::MaxDeltaE(0.02),
     None,
-    &Unstoppable,
-    &Unstoppable,
+    None,
 )?;
 
 // result.indexed: whether palette encoding was used
@@ -244,19 +252,18 @@ Explicit near-lossless, quantization and conversion settings remain independent.
 
 ```rust
 use zenpng::{decode, probe, PngDecodeConfig};
-use enough::Unstoppable;
 
 // Probe metadata without decoding pixels
 let info = probe(png_bytes)?;
 
 // Default: 120 MP limit, 4 GiB memory limit, checksums skipped
-let output = decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
+let output = decode(png_bytes, &PngDecodeConfig::default(), None)?;
 
 // No limits, no checksums
-let output = decode(png_bytes, &PngDecodeConfig::none(), &Unstoppable)?;
+let output = decode(png_bytes, &PngDecodeConfig::none(), None)?;
 
 // Verify Adler-32 and CRC-32
-let output = decode(png_bytes, &PngDecodeConfig::strict(), &Unstoppable)?;
+let output = decode(png_bytes, &PngDecodeConfig::strict(), None)?;
 
 // Custom
 let config = PngDecodeConfig::default()
@@ -357,9 +364,8 @@ The codec traits also support checked metadata retention.
 use zenpng::{PngEncoderConfig, PngDecodeConfig};
 use zencodec::{ColorEmitPolicy, Metadata, MetadataPolicy};
 use zencodec::encode::{EncodeJob, EncodePolicy, Encoder, EncoderConfig};
-use enough::Unstoppable;
 
-let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), &Unstoppable)?;
+let output = zenpng::decode(png_bytes, &PngDecodeConfig::default(), None)?;
 
 // Re-build a Metadata from the fields the decoder surfaced on `output.info`.
 // `with_icc`/`with_exif`/`with_xmp` accept `Vec<u8>`, `&[u8]`, or `Arc<[u8]>`.

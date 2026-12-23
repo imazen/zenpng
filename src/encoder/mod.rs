@@ -680,7 +680,7 @@ mod tests {
         )
         .expect("in-range indices must encode");
         let decoded =
-            crate::decode(&ok, &crate::PngDecodeConfig::none(), &Unstoppable).expect("must decode");
+            crate::decode(&ok, &crate::PngDecodeConfig::none(), None).expect("must decode");
         assert_eq!((decoded.info.width, decoded.info.height), (2, 2));
     }
 
@@ -899,7 +899,7 @@ mod tests {
         // Verify valid PNG signature
         assert!(png[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         // Verify it decodes
-        let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 2);
     }
 
@@ -982,8 +982,7 @@ mod tests {
                 default_opts(),
             )
             .unwrap();
-            let decoded =
-                crate::decode(&png, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(decoded.info.width, 8);
             let raw = decoded
                 .pixels
@@ -1034,8 +1033,7 @@ mod tests {
                 default_opts(),
             )
             .unwrap();
-            let decoded =
-                crate::decode(&png, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
             let raw = decoded
                 .pixels
                 .as_view()

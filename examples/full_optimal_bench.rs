@@ -19,7 +19,7 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
     let short_name = std::path::Path::new(&path)
         .file_stem()
         .unwrap()
@@ -74,8 +74,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -91,8 +90,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             _ => panic!("unsupported pixel format: {:?}", desc),
@@ -144,8 +142,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &maniac_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
         }
         (ChannelOrder::Rgba, SampleType::U8) => {
@@ -161,8 +158,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &maniac_config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
         }
         _ => panic!("unsupported pixel format: {:?}", desc),

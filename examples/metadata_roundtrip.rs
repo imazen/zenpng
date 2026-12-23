@@ -6,7 +6,6 @@
 /// re-encodes with the same metadata, decodes again, and verifies exact match.
 use std::path::{Path, PathBuf};
 
-use enough::Unstoppable;
 use zencodec::Metadata;
 use zenpixels::PixelBuf;
 
@@ -45,7 +44,7 @@ fn main() {
             }
         };
 
-        let orig = match zenpng::decode(&data, &zenpng::PngDecodeConfig::none(), &Unstoppable) {
+        let orig = match zenpng::decode(&data, &zenpng::PngDecodeConfig::none(), None) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("SKIP {name}: decode error: {e}");
@@ -95,7 +94,7 @@ fn main() {
         };
 
         // Decode re-encoded
-        let rt = match zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), &Unstoppable) {
+        let rt = match zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), None) {
             Ok(r) => r,
             Err(e) => {
                 failures.push(format!("{name}: re-decode failed: {e}"));
@@ -159,7 +158,7 @@ fn reencode(
     meta: Option<&Metadata>,
     config: &EncodeConfig,
 ) -> Result<Vec<u8>, whereat::At<zenpng::PngError>> {
-    zenpng::encode(pixels.as_view(), meta, config, &Unstoppable, &Unstoppable)
+    zenpng::encode(pixels.as_view(), meta, config, None)
 }
 
 fn verify_metadata(orig: &PngInfo, rt: &PngInfo) -> Result<(), String> {

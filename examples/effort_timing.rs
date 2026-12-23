@@ -12,7 +12,6 @@
 ///   cargo run --release --no-default-features --features _dev --example effort_timing [-- image.png]
 use std::time::Instant;
 
-use enough::Unstoppable;
 use zenpixels::{ChannelOrder, SampleType};
 
 fn main() {
@@ -25,7 +24,7 @@ fn main() {
     });
 
     let source = std::fs::read(&path).expect("read");
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
 
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
     let bpp = decoded.pixels.format().layout().bytes_per_pixel();
@@ -270,8 +269,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 (ChannelOrder::Rgba, SampleType::U8) => {
@@ -287,8 +285,7 @@ fn main() {
                         .unwrap(),
                         None,
                         &config,
-                        &Unstoppable,
-                        &Unstoppable,
+                        None,
                     )
                 }
                 _ => panic!("unsupported format: {:?}", desc),

@@ -3,7 +3,6 @@
 //! strip, concurrently only when threads are allowed), and the searches at
 //! higher efforts don't depend on thread scheduling.
 
-use enough::Unstoppable;
 use imgref::ImgVec;
 use rgb::{Gray, Rgb, Rgba};
 use zenpng::{Compression, EncodeConfig};
@@ -73,8 +72,7 @@ fn same_bytes_for_every_thread_setting() {
                     .unwrap(),
                 None,
                 c,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         });
@@ -87,8 +85,7 @@ fn same_bytes_for_every_thread_setting() {
                 .unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });
@@ -104,8 +101,7 @@ fn same_bytes_for_every_thread_setting() {
                 .unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });
@@ -116,8 +112,7 @@ fn same_bytes_for_every_thread_setting() {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });
@@ -133,8 +128,7 @@ fn same_bytes_for_every_thread_setting() {
                 .unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });
@@ -150,8 +144,7 @@ fn same_bytes_for_every_thread_setting() {
                 .unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });
@@ -168,8 +161,7 @@ fn same_bytes_at_whole_image_efforts() {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             c,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     });

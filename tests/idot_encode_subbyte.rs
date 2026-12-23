@@ -7,7 +7,6 @@
 
 use imgref::ImgVec;
 use rgb::Rgba;
-use zenflate::Unstoppable;
 use zenpng::{DowncastFlags, EncodeConfig, encode_rgba8};
 
 fn has_idot(png: &[u8]) -> bool {
@@ -41,8 +40,7 @@ fn encode_levels(levels: u32) -> Vec<u8> {
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap()
 }

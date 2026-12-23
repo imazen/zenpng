@@ -18,7 +18,6 @@
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
-use zenflate::Unstoppable;
 use zenpng::{PngDecodeConfig, decode};
 
 struct Fixture {
@@ -97,7 +96,7 @@ fn tiny_idot_fixtures() {
         #[cfg(feature = "_dev")]
         let before = zenpng::__idot_stats();
         for base in [PngDecodeConfig::default(), PngDecodeConfig::strict()] {
-            let serial = decode(&data, &base.clone().with_max_threads(1), &Unstoppable);
+            let serial = decode(&data, &base.clone().with_max_threads(1), None);
             // Strict decoding verifies Adler-32, so the one fixture with a
             // corrupt checksum must fail there (default mode only warns).
             let strict = !base.skip_decompression_checksum;
@@ -108,7 +107,7 @@ fn tiny_idot_fixtures() {
                 "{name}: serial ok mismatch (strict={strict})"
             );
             for threads in [0usize, 2, 4] {
-                let par = decode(&data, &base.clone().with_max_threads(threads), &Unstoppable);
+                let par = decode(&data, &base.clone().with_max_threads(threads), None);
                 match (&serial, &par) {
                     (Ok(s), Ok(p)) => {
                         let (sb, pb) = (

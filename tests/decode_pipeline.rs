@@ -6,7 +6,6 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use zenflate::Unstoppable;
 use zenpng::{PngDecodeConfig, decode};
 
 /// Make every image here pipeline when threads are allowed (`_dev` only).
@@ -100,9 +99,9 @@ fn cases() -> Vec<(&'static str, Vec<u8>)> {
 fn pipelined_decode_matches_serial() {
     for (name, png) in cases() {
         for cfg in [PngDecodeConfig::default(), PngDecodeConfig::strict()] {
-            let serial = decode(&png, &cfg.clone().with_max_threads(1), &Unstoppable).unwrap();
+            let serial = decode(&png, &cfg.clone().with_max_threads(1), None).unwrap();
             let piped = piped(name, || {
-                decode(&png, &cfg.with_max_threads(0), &Unstoppable).unwrap()
+                decode(&png, &cfg.with_max_threads(0), None).unwrap()
             });
             assert!(
                 serial
@@ -131,14 +130,7 @@ fn pipelined_decode_reports_the_same_errors() {
     // Truncated mid-IDAT: both paths fail.
     let cut = &png[..png.len() * 2 / 3];
     for t in [1, 0] {
-        assert!(
-            decode(
-                cut,
-                &PngDecodeConfig::default().with_max_threads(t),
-                &Unstoppable
-            )
-            .is_err()
-        );
+        assert!(decode(cut, &PngDecodeConfig::default().with_max_threads(t), None).is_err());
     }
     // Corrupt Adler-32 (last 4 bytes of IDAT data, before IDAT CRC + IEND):
     // strict fails, default warns, on both paths.
@@ -147,20 +139,10 @@ fn pipelined_decode_reports_the_same_errors() {
     bad[adler_end - 1] ^= 1;
     for t in [1, 0] {
         assert!(
-            decode(
-                &bad,
-                &PngDecodeConfig::strict().with_max_threads(t),
-                &Unstoppable
-            )
-            .is_err(),
+            decode(&bad, &PngDecodeConfig::strict().with_max_threads(t), None).is_err(),
             "strict, {t} threads"
         );
-        let ok = decode(
-            &bad,
-            &PngDecodeConfig::default().with_max_threads(t),
-            &Unstoppable,
-        )
-        .unwrap();
+        let ok = decode(&bad, &PngDecodeConfig::default().with_max_threads(t), None).unwrap();
         assert!(
             ok.warnings
                 .contains(&zenpng::PngWarning::DecompressionChecksumSkipped),
@@ -208,17 +190,13 @@ fn push(png: &[u8], strict: bool) -> Result<Vec<u8>, String> {
 #[test]
 fn pipelined_push_decoder_matches_serial() {
     for (name, png) in cases() {
-        let serial = decode(
-            &png,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        )
-        .unwrap()
-        .pixels
-        .as_view()
-        .to_contiguous_bytes()
-        .unwrap()
-        .into_owned();
+        let serial = decode(&png, &PngDecodeConfig::default().with_max_threads(1), None)
+            .unwrap()
+            .pixels
+            .as_view()
+            .to_contiguous_bytes()
+            .unwrap()
+            .into_owned();
         assert!(
             piped(name, || push(&png, false)).unwrap() == serial,
             "{name}: push differs"
@@ -271,17 +249,13 @@ fn stream_with(png: &[u8], strict: bool, serial: bool) -> Result<Vec<u8>, String
 #[test]
 fn pipelined_streaming_decoder_matches_serial() {
     for (name, png) in cases() {
-        let serial = decode(
-            &png,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        )
-        .unwrap()
-        .pixels
-        .as_view()
-        .to_contiguous_bytes()
-        .unwrap()
-        .into_owned();
+        let serial = decode(&png, &PngDecodeConfig::default().with_max_threads(1), None)
+            .unwrap()
+            .pixels
+            .as_view()
+            .to_contiguous_bytes()
+            .unwrap()
+            .into_owned();
         assert!(
             piped(name, || stream(&png, false)).unwrap() == serial,
             "{name}: stream differs"
@@ -314,11 +288,8 @@ fn default_policy_skips_idat_crc_on_every_path() {
     let adler_end = bad.len() - 12 - 4;
     bad[adler_end - 1] ^= 1;
     let cfg = PngDecodeConfig::default();
-    assert!(decode(&bad, &cfg, &Unstoppable).is_ok(), "decode");
-    assert!(
-        zenpng::decode_apng(&bad, &cfg, &Unstoppable).is_ok(),
-        "decode_apng"
-    );
+    assert!(decode(&bad, &cfg, None).is_ok(), "decode");
+    assert!(zenpng::decode_apng(&bad, &cfg, None).is_ok(), "decode_apng");
     assert!(push(&bad, false).is_ok(), "push_decoder");
     let r = stream(&bad, false);
     assert!(r.is_ok(), "streaming_decoder: {r:?}");
@@ -329,17 +300,13 @@ fn default_policy_skips_idat_crc_on_every_path() {
 #[test]
 fn serial_streaming_decoder_matches_decode() {
     for (name, png) in cases() {
-        let serial = decode(
-            &png,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        )
-        .unwrap()
-        .pixels
-        .as_view()
-        .to_contiguous_bytes()
-        .unwrap()
-        .into_owned();
+        let serial = decode(&png, &PngDecodeConfig::default().with_max_threads(1), None)
+            .unwrap()
+            .pixels
+            .as_view()
+            .to_contiguous_bytes()
+            .unwrap()
+            .into_owned();
         assert!(
             stream_with(&png, false, true).unwrap() == serial,
             "{name}: serial stream differs"

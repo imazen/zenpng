@@ -10,7 +10,6 @@
 //!
 //! Used 2026-10-06 to check the encoder's per-candidate decompress verify:
 //! 2098 encodes over scripts/vs_png_inputs.sh output, efforts 0-24 and 30.
-use zenflate::Unstoppable;
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let efforts: Vec<u32> = std::env::args()
@@ -31,7 +30,7 @@ fn main() {
     let threads: usize = std::env::var("ROUNDTRIP_THREADS").map_or(1, |t| t.parse().unwrap());
     for f in &files {
         let data = std::fs::read(f).unwrap();
-        let d = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let d = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), None).unwrap();
         let src = rgba16(&d.pixels);
         for &e in &efforts {
             let mut cfg = zenpng::EncodeConfig::default()
@@ -45,8 +44,7 @@ fn main() {
                     zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
                 zenpng::encode_rgba8(
@@ -54,24 +52,21 @@ fn main() {
                         .unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
                 zenpng::encode_gray8(
                     zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u16>>() {
                 zenpng::encode_rgb16(
                     zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             } else {
                 println!("skip {} {:?}", f.display(), px.format());
@@ -94,8 +89,7 @@ fn main() {
                     t.elapsed().as_secs_f64() * 1e3
                 );
             }
-            let back =
-                zenpng::decode(&png, &zenpng::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let back = zenpng::decode(&png, &zenpng::PngDecodeConfig::strict(), None).unwrap();
             if rgba16(&back.pixels) != src {
                 panic!(
                     "{} e{e}: pixel mismatch ({:?} -> {:?})",

@@ -625,15 +625,6 @@ pub(crate) struct ComposedApng {
 /// Decode an APNG with full compositing, producing canvas-sized RGBA frames.
 ///
 /// Builds `PixelBuf` directly from the canvas to avoid double-copying.
-pub(crate) fn decode_apng_composed(
-    data: &[u8],
-    config: &PngDecodeConfig,
-    cancel: &dyn Stop,
-) -> crate::error::Result<ComposedApng> {
-    let pulse = how_far::StopOnly::borrowed(cancel);
-    decode_apng_composed_with_pulse(data, config, &pulse)
-}
-
 pub(crate) fn decode_apng_composed_with_pulse(
     data: &[u8],
     config: &PngDecodeConfig,
@@ -1130,13 +1121,11 @@ mod tests {
                 .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
 
-        let result =
-            crate::decode::decode_apng(&encoded, &PngDecodeConfig::none(), &Unstoppable).unwrap();
+        let result = crate::decode::decode_apng(&encoded, &PngDecodeConfig::none(), None).unwrap();
 
         assert_eq!(result.frames.len(), 1);
         assert_eq!(result.info.width, 2);
@@ -1181,7 +1170,7 @@ mod tests {
             let expected_frames = probe.sequence.count().unwrap_or(0);
 
             // Decode via decode_apng
-            match crate::decode::decode_apng(&data, &PngDecodeConfig::none(), &Unstoppable) {
+            match crate::decode::decode_apng(&data, &PngDecodeConfig::none(), None) {
                 Ok(result) => {
                     if result.frames.len() as u32 != expected_frames {
                         failures.push(alloc::format!(
@@ -1227,9 +1216,8 @@ mod tests {
         let dir = apng_corpus_dir();
         let bad_sequence = std::fs::read(dir.join("invalid/bad_sequence.png"))
             .expect("read invalid APNG sequence case");
-        let error =
-            crate::decode::decode_apng(&bad_sequence, &PngDecodeConfig::strict(), &Unstoppable)
-                .expect_err("bad APNG sequence accepted");
+        let error = crate::decode::decode_apng(&bad_sequence, &PngDecodeConfig::strict(), None)
+            .expect_err("bad APNG sequence accepted");
         assert!(error.to_string().contains("sequence"), "{error}");
         let mut tested = 0;
         for folder in ["valid", "edge"] {

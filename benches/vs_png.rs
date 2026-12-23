@@ -22,7 +22,6 @@
 use std::path::PathBuf;
 
 use zenbench::prelude::*;
-use zenflate::Unstoppable;
 
 fn inputs() -> Vec<(String, &'static [u8])> {
     let dir = PathBuf::from(
@@ -56,7 +55,7 @@ fn png_main_decode(data: &[u8]) -> Vec<u8> {
 
 fn zenpng_decode(data: &[u8]) -> zenpng::PngDecodeOutput {
     let cfg = zenpng::PngDecodeConfig::default().with_max_threads(1);
-    zenpng::decode(data, &cfg, &Unstoppable).unwrap()
+    zenpng::decode(data, &cfg, None).unwrap()
 }
 
 fn bench_decode(suite: &mut Suite) {
@@ -94,8 +93,7 @@ fn zenpng_encode(rgb: &[rgb::Rgb<u8>], w: usize, h: usize, effort: u32) -> Vec<u
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap()
 }

@@ -41,7 +41,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use enough::Stop;
+use how_far::Pulse;
 #[allow(unused_imports)]
 use whereat::at;
 use zenpixels::{PixelView, SampleLayout};
@@ -130,13 +130,12 @@ impl SweepVariant {
     pub fn encode_png(
         &self,
         img: PixelView<'_>,
-        cancel: &dyn Stop,
-        deadline: &dyn Stop,
+        pulse: Option<&dyn Pulse>,
     ) -> crate::error::Result<Vec<u8>> {
         let Some(spec) = self.quantize else {
-            return crate::encode_rgb8(img, None, &self.build(), cancel, deadline);
+            return crate::encode_rgb8(img, None, &self.build(), pulse);
         };
-        self.encode_quantized(img, spec, cancel, deadline)
+        self.encode_quantized(img, spec, pulse)
     }
 
     /// Encode the palette-quantize arm. Split out so the feature-gated
@@ -147,8 +146,7 @@ impl SweepVariant {
         &self,
         img: PixelView<'_>,
         spec: QuantizeSpec,
-        cancel: &dyn Stop,
-        deadline: &dyn Stop,
+        pulse: Option<&dyn Pulse>,
     ) -> crate::error::Result<Vec<u8>> {
         crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
         let format = img
@@ -158,7 +156,10 @@ impl SweepVariant {
         let mut rgba = zenpixels::PixelBuf::new(img.width(), img.height(), format)
             .map_err(crate::error::invalid_buffer)?;
         for (y, row) in img.rows().enumerate() {
-            cancel.check().map_err(|e| at!(crate::PngError::from(e)))?;
+            pulse
+                .unwrap_or(&how_far::NoPulse)
+                .check()
+                .map_err(|e| at!(crate::PngError::from(e)))?;
             garb::bytes::rgb_to_rgba(row, rgba.row_mut(y as u32))
                 .map_err(|e| at!(crate::PngError::InvalidBuffer(e.to_string())))?;
         }
@@ -173,7 +174,7 @@ impl SweepVariant {
                 #[cfg(feature = "imagequant")]
                 {
                     let q = crate::ImagequantQuantizer::default().with_max_colors(spec.max_colors);
-                    crate::encode_indexed(rgba_img, &self.build(), &q, None, cancel, deadline)
+                    crate::encode_indexed(rgba_img, &self.build(), &q, None, pulse)
                 }
                 #[cfg(not(feature = "imagequant"))]
                 {
@@ -187,7 +188,7 @@ impl SweepVariant {
                 #[cfg(feature = "quantize")]
                 {
                     let q = crate::ZenquantQuantizer::new().with_max_colors(spec.max_colors);
-                    crate::encode_indexed(rgba_img, &self.build(), &q, None, cancel, deadline)
+                    crate::encode_indexed(rgba_img, &self.build(), &q, None, pulse)
                 }
                 #[cfg(not(feature = "quantize"))]
                 {

@@ -6,7 +6,6 @@
 
 use imgref::ImgVec;
 use rgb::Rgb;
-use zenflate::Unstoppable;
 use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgb8};
 
 /// ~3.1 MB of filtered RGB data: six strips of 512 KiB.
@@ -54,11 +53,10 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
                     .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
-            let back = decode(&png, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let back = decode(&png, &PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(
                 back.pixels
                     .as_view()
@@ -78,8 +76,7 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &EncodeConfig::default().with_compression(Compression::Effort(effort)),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         // Strips reset the match history; the cost is small.

@@ -7,7 +7,6 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use enough::Unstoppable;
 use zencodec::encode::{
     EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, OutputTiming, RowEncoder,
 };
@@ -99,7 +98,7 @@ fn rows(
 }
 
 fn decode(png: &[u8]) -> Vec<u8> {
-    zenpng::decode(png, &PngDecodeConfig::strict(), &Unstoppable)
+    zenpng::decode(png, &PngDecodeConfig::strict(), None)
         .unwrap()
         .pixels
         .as_view()

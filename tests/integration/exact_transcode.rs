@@ -81,8 +81,7 @@ fn hidden_rgb_survives_buffered_strip_and_segmented_output() {
             .with_downcast(DowncastFlags::none())
             .with_decode_segments(4)
             .with_preserve_transparent_rgb(true),
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
     let mut offset = 8;

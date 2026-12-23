@@ -837,8 +837,7 @@ fn push_decoder_and_streaming_strided_parity() {
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 

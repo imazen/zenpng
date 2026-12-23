@@ -12,7 +12,7 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
 
     println!("{:<15} {:>10} {:>8}", "Deadline", "Size", "Time");
     println!("{}", "-".repeat(36));
@@ -32,12 +32,12 @@ fn main() {
             .with_srgb_intent(decoded.info.srgb_intent)
             .with_chromaticities(decoded.info.chromaticities);
 
-        let deadline: Box<dyn enough::Stop> = match deadline_ms {
-            Some(ms) => Box::new(almost_enough::time::WithTimeout::new(
+        let config = match deadline_ms {
+            Some(ms) => config.with_compression_deadline(almost_enough::time::WithTimeout::new(
                 Unstoppable,
                 std::time::Duration::from_millis(ms),
             )),
-            None => Box::new(Unstoppable),
+            None => config,
         };
 
         let desc = decoded.pixels.format();
@@ -56,8 +56,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &*deadline,
+                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -73,8 +72,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &*deadline,
+                    None,
                 )
             }
             _ => panic!("unsupported format: {:?}", desc),
