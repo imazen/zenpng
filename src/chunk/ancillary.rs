@@ -185,9 +185,54 @@ pub(crate) struct PngAncillary {
     /// Whether [`collect_unknown`](Self::collect_unknown) stores payloads.
     /// Set from `PngDecodeConfig::collect_unknown_chunks` by the decoder.
     pub keep_unknown: bool,
+    /// Skip `iCCP` parsing/decompression when decode policy forbids ICC.
+    pub skip_icc: bool,
+    /// Skip `eXIf` extraction when decode policy forbids EXIF.
+    pub skip_exif: bool,
+    /// Skip XMP `iTXt` parsing/decompression when decode policy forbids XMP.
+    pub skip_xmp: bool,
+    /// Optional memory cap for ancillary allocations during probing.
+    pub max_memory_bytes: Option<u64>,
+    /// Cumulative ancillary bytes charged against `max_memory_bytes`.
+    pub memory_used: u64,
+    /// Optional animation frame cap (`acTL` / `fcTL`) enforced during full probes.
+    pub max_frames: Option<u32>,
+    /// Number of `fcTL` chunks seen so far when `max_frames` is enforced.
+    pub fctl_count: u32,
 }
 
 impl PngAncillary {
+    fn remaining_memory_budget(&self) -> Option<u64> {
+        self.max_memory_bytes
+            .map(|max| max.saturating_sub(self.memory_used))
+    }
+
+    fn charge_memory(&mut self, bytes: u64) -> crate::error::Result<()> {
+        if let Some(max) = self.max_memory_bytes {
+            let next = self.memory_used.saturating_add(bytes);
+            if next > max {
+                return Err(at!(PngError::LimitExceeded(
+                    zencodec::LimitExceeded::Memory { actual: next, max }
+                )));
+            }
+            self.memory_used = next;
+        }
+        Ok(())
+    }
+
+    fn check_frame_cap(&self, frames: u32) -> crate::error::Result<()> {
+        if let Some(max) = self.max_frames
+            && frames > max
+        {
+            return Err(at!(PngError::LimitExceeded(
+                zencodec::LimitExceeded::Frames {
+                    actual: frames,
+                    max
+                }
+            )));
+        }
+        Ok(())
+    }
     /// Collect metadata from a single chunk. Returns true if this is an IDAT chunk
     /// (signals the caller to stop collecting pre-IDAT metadata).
     pub fn collect(&mut self, chunk: &ChunkRef<'_>) -> crate::error::Result<bool> {
@@ -215,8 +260,16 @@ impl PngAncillary {
                 }
             }
             b"iCCP" => {
-                if self.parse_iccp(chunk.data).is_err() {
-                    self.invalid_icc_profile = true;
+                if !self.skip_icc {
+                    match self.parse_iccp(chunk.data) {
+                        Ok(()) => {}
+                        Err(e) if matches!(e.error(), PngError::LimitExceeded(_)) => {
+                            return Err(e);
+                        }
+                        Err(_) => {
+                            self.invalid_icc_profile = true;
+                        }
+                    }
                 }
             }
             b"gAMA" if chunk.data.len() == 4 => {
@@ -244,10 +297,15 @@ impl PngAncillary {
                 self.mdcv = Some(chunk.data.to_vec());
             }
             b"eXIf" => {
-                self.exif = Some(chunk.data.to_vec());
+                if !self.skip_exif {
+                    self.charge_memory(chunk.data.len() as u64)?;
+                    self.exif = Some(chunk.data.to_vec());
+                }
             }
             b"iTXt" => {
-                self.try_parse_xmp(chunk.data);
+                if !self.skip_xmp {
+                    self.try_parse_xmp(chunk.data)?;
+                }
                 self.try_extract_creating_tool_itxt(chunk.data);
             }
             b"acTL" if chunk.data.len() == 8 => {
@@ -264,7 +322,12 @@ impl PngAncillary {
                         }
                     )));
                 }
+                self.check_frame_cap(num_frames)?;
                 self.actl = Some((num_frames, num_plays));
+            }
+            b"fcTL" => {
+                self.fctl_count = self.fctl_count.saturating_add(1);
+                self.check_frame_cap(self.fctl_count)?;
             }
             b"pHYs" if chunk.data.len() == 9 => {
                 let ppux = u32::from_be_bytes(chunk.data[0..4].try_into().unwrap());
@@ -273,10 +336,10 @@ impl PngAncillary {
                 self.phys = Some((ppux, ppuy, unit));
             }
             b"tEXt" => {
-                self.parse_text(chunk.data, false);
+                self.parse_text(chunk.data, false)?;
             }
             b"zTXt" => {
-                self.parse_ztxt(chunk.data);
+                self.parse_ztxt(chunk.data)?;
             }
             b"bKGD" => {
                 self.parse_bkgd(chunk.data);
@@ -350,36 +413,64 @@ impl PngAncillary {
 
         // Decompress using zenflate batch decompressor
         // ICC profiles are typically 1-4 KB, allocate generous output buffer
-        let max_output = 1024 * 1024; // 1 MB limit for ICC profiles
+        const ICC_HARD_MAX: usize = 1024 * 1024; // 1 MB limit for ICC profiles
+        let (max_output, bounded_by_limit) = match self.remaining_memory_budget() {
+            Some(rem) => {
+                let capped = rem.min(ICC_HARD_MAX as u64) as usize;
+                if capped == 0 {
+                    return Err(at!(PngError::LimitExceeded(
+                        zencodec::LimitExceeded::Memory {
+                            actual: self.memory_used.saturating_add(1),
+                            max: self.max_memory_bytes.unwrap_or(0),
+                        }
+                    )));
+                }
+                (capped, rem < ICC_HARD_MAX as u64)
+            }
+            None => (ICC_HARD_MAX, false),
+        };
         let mut output = vec![0u8; max_output];
         let mut decompressor = zenflate::Decompressor::new();
-        let outcome = decompressor
-            .zlib_decompress(compressed, &mut output, Unstoppable)
-            .map_err(|e| {
-                at!(PngError::Decode(alloc::format!(
+        let outcome = match decompressor.zlib_decompress(compressed, &mut output, Unstoppable) {
+            Ok(outcome) => outcome,
+            Err(zenflate::DecompressionError::InsufficientSpace) if bounded_by_limit => {
+                return Err(at!(PngError::LimitExceeded(
+                    zencodec::LimitExceeded::Memory {
+                        actual: self
+                            .memory_used
+                            .saturating_add(max_output as u64)
+                            .saturating_add(1),
+                        max: self.max_memory_bytes.unwrap_or(0),
+                    }
+                )));
+            }
+            Err(e) => {
+                return Err(at!(PngError::Decode(alloc::format!(
                     "iCCP decompression failed: {e:?}"
-                )))
-            })?;
+                ))));
+            }
+        };
         output.truncate(outcome.output_written);
+        self.charge_memory(output.len() as u64)?;
         self.icc_profile = Some(output);
         Ok(())
     }
 
     /// Try to extract XMP from an iTXt chunk.
-    fn try_parse_xmp(&mut self, data: &[u8]) {
+    fn try_parse_xmp(&mut self, data: &[u8]) -> crate::error::Result<()> {
         // iTXt: keyword(null) compression_flag(1) compression_method(1)
         //       language_tag(null) translated_keyword(null) text
         let keyword = b"XML:com.adobe.xmp";
         if data.len() <= keyword.len() + 1 {
-            return;
+            return Ok(());
         }
         if &data[..keyword.len()] != keyword.as_slice() || data[keyword.len()] != 0 {
-            return;
+            return Ok(());
         }
 
         let rest = &data[keyword.len() + 1..];
         if rest.len() < 2 {
-            return;
+            return Ok(());
         }
 
         let compression_flag = rest[0];
@@ -389,20 +480,21 @@ impl PngAncillary {
         // Skip language tag (null-terminated)
         let lang_end = memchr::memchr(0, rest).unwrap_or(rest.len());
         if lang_end >= rest.len() {
-            return;
+            return Ok(());
         }
         let rest = &rest[lang_end + 1..];
 
         // Skip translated keyword (null-terminated)
         let trans_end = memchr::memchr(0, rest).unwrap_or(rest.len());
         if trans_end >= rest.len() {
-            return;
+            return Ok(());
         }
         let text_data = &rest[trans_end + 1..];
 
         if compression_flag == 0 {
             // Uncompressed
             if !text_data.is_empty() {
+                self.charge_memory(text_data.len() as u64)?;
                 self.xmp = Some(text_data.to_vec());
             }
         } else if compression_flag == 1 {
@@ -412,19 +504,50 @@ impl PngAncillary {
                 .text_compressed_bytes_consumed
                 .saturating_add(text_data.len() as u64);
             if new_consumed > MAX_TEXT_COMPRESSED_BYTES {
-                return;
+                return Ok(());
             }
             self.text_compressed_bytes_consumed = new_consumed;
-            let max_output = 4 * 1024 * 1024; // 4 MB limit for XMP
+            const XMP_HARD_MAX: usize = 4 * 1024 * 1024; // 4 MB limit for XMP
+            let (max_output, bounded_by_limit) = match self.remaining_memory_budget() {
+                Some(rem) => {
+                    let capped = rem.min(XMP_HARD_MAX as u64) as usize;
+                    if capped == 0 {
+                        return Err(at!(PngError::LimitExceeded(
+                            zencodec::LimitExceeded::Memory {
+                                actual: self.memory_used.saturating_add(1),
+                                max: self.max_memory_bytes.unwrap_or(0),
+                            }
+                        )));
+                    }
+                    (capped, rem < XMP_HARD_MAX as u64)
+                }
+                None => (XMP_HARD_MAX, false),
+            };
             let mut output = vec![0u8; max_output];
             let mut decompressor = zenflate::Decompressor::new();
-            if let Ok(outcome) = decompressor.zlib_decompress(text_data, &mut output, Unstoppable) {
-                output.truncate(outcome.output_written);
-                if !output.is_empty() {
-                    self.xmp = Some(output);
+            match decompressor.zlib_decompress(text_data, &mut output, Unstoppable) {
+                Ok(outcome) => {
+                    output.truncate(outcome.output_written);
+                    if !output.is_empty() {
+                        self.charge_memory(output.len() as u64)?;
+                        self.xmp = Some(output);
+                    }
                 }
+                Err(zenflate::DecompressionError::InsufficientSpace) if bounded_by_limit => {
+                    return Err(at!(PngError::LimitExceeded(
+                        zencodec::LimitExceeded::Memory {
+                            actual: self
+                                .memory_used
+                                .saturating_add(max_output as u64)
+                                .saturating_add(1),
+                            max: self.max_memory_bytes.unwrap_or(0),
+                        }
+                    )));
+                }
+                Err(_) => {}
             }
         }
+        Ok(())
     }
 
     /// Try to extract a creating-tool string from an iTXt chunk.
@@ -468,11 +591,12 @@ impl PngAncillary {
     }
 
     /// Parse tEXt chunk: keyword\0text (Latin-1).
-    fn parse_text(&mut self, data: &[u8], compressed: bool) {
+    fn parse_text(&mut self, data: &[u8], compressed: bool) -> crate::error::Result<()> {
         if let Some(null_pos) = memchr::memchr(0, data) {
             let keyword = &data[..null_pos];
             let text = &data[null_pos + 1..];
             if !keyword.is_empty() && keyword.len() <= 79 {
+                self.charge_memory((keyword.len() + text.len()) as u64)?;
                 // Latin-1 → UTF-8 (lossy for non-ASCII but preserves valid text)
                 let kw: String = keyword.iter().map(|&b| b as char).collect();
                 let val: String = text.iter().map(|&b| b as char).collect();
@@ -488,7 +612,7 @@ impl PngAncillary {
                 if self.text_chunks.len() >= MAX_TEXT_CHUNKS {
                     // Silently drop further text chunks; creating_tool above
                     // still gets the first match for detect::probe parity.
-                    return;
+                    return Ok(());
                 }
                 self.text_chunks.push(TextChunk {
                     keyword: kw,
@@ -497,58 +621,90 @@ impl PngAncillary {
                 });
             }
         }
+        Ok(())
     }
 
     /// Parse zTXt chunk: keyword\0compression_method + compressed_text.
-    fn parse_ztxt(&mut self, data: &[u8]) {
+    fn parse_ztxt(&mut self, data: &[u8]) -> crate::error::Result<()> {
         let Some(null_pos) = memchr::memchr(0, data) else {
-            return;
+            return Ok(());
         };
         let keyword = &data[..null_pos];
         if keyword.is_empty() || keyword.len() > 79 {
-            return;
+            return Ok(());
         }
         // Byte after null is compression method (must be 0 = zlib)
         if null_pos + 1 >= data.len() {
-            return;
+            return Ok(());
         }
         let compression_method = data[null_pos + 1];
         if compression_method != 0 {
-            return;
+            return Ok(());
         }
         let compressed = &data[null_pos + 2..];
         if compressed.is_empty() {
-            return;
+            return Ok(());
         }
 
         // Skip decompression entirely once we've hit either cap. Bounds the
         // attacker's ability to drive transient 1-MiB zlib output buffers and
         // permanent decompressed-text storage via many small zTXt chunks.
         if self.text_chunks.len() >= MAX_TEXT_CHUNKS {
-            return;
+            return Ok(());
         }
         let new_consumed = self
             .text_compressed_bytes_consumed
             .saturating_add(compressed.len() as u64);
         if new_consumed > MAX_TEXT_COMPRESSED_BYTES {
-            return;
+            return Ok(());
         }
         self.text_compressed_bytes_consumed = new_consumed;
 
         // Decompress
-        let max_output = 1024 * 1024; // 1 MB limit for text
+        const ZTXT_HARD_MAX: usize = 1024 * 1024; // 1 MB limit for text
+        let (max_output, bounded_by_limit) = match self.remaining_memory_budget() {
+            Some(rem) => {
+                let capped = rem.min(ZTXT_HARD_MAX as u64) as usize;
+                if capped == 0 {
+                    return Err(at!(PngError::LimitExceeded(
+                        zencodec::LimitExceeded::Memory {
+                            actual: self.memory_used.saturating_add(1),
+                            max: self.max_memory_bytes.unwrap_or(0),
+                        }
+                    )));
+                }
+                (capped, rem < ZTXT_HARD_MAX as u64)
+            }
+            None => (ZTXT_HARD_MAX, false),
+        };
         let mut output = vec![0u8; max_output];
         let mut decompressor = zenflate::Decompressor::new();
-        if let Ok(outcome) = decompressor.zlib_decompress(compressed, &mut output, Unstoppable) {
-            output.truncate(outcome.output_written);
-            let kw: String = keyword.iter().map(|&b| b as char).collect();
-            let val: String = output.iter().map(|&b| b as char).collect();
-            self.text_chunks.push(TextChunk {
-                keyword: kw,
-                text: val,
-                compressed: true,
-            });
+        match decompressor.zlib_decompress(compressed, &mut output, Unstoppable) {
+            Ok(outcome) => {
+                output.truncate(outcome.output_written);
+                self.charge_memory((keyword.len() + output.len()) as u64)?;
+                let kw: String = keyword.iter().map(|&b| b as char).collect();
+                let val: String = output.iter().map(|&b| b as char).collect();
+                self.text_chunks.push(TextChunk {
+                    keyword: kw,
+                    text: val,
+                    compressed: true,
+                });
+            }
+            Err(zenflate::DecompressionError::InsufficientSpace) if bounded_by_limit => {
+                return Err(at!(PngError::LimitExceeded(
+                    zencodec::LimitExceeded::Memory {
+                        actual: self
+                            .memory_used
+                            .saturating_add(max_output as u64)
+                            .saturating_add(1),
+                        max: self.max_memory_bytes.unwrap_or(0),
+                    }
+                )));
+            }
+            Err(_) => {}
         }
+        Ok(())
     }
 
     /// Parse bKGD chunk. Interpretation depends on color type (from PLTE presence).
@@ -598,21 +754,34 @@ impl PngAncillary {
     /// Collect late metadata from post-IDAT chunks (eXIf, iTXt that some
     /// encoders place after IDAT).
     pub fn collect_late(&mut self, chunk: &ChunkRef<'_>) {
+        let _ = self.collect_late_checked(chunk);
+    }
+
+    /// Checked variant of [`collect_late`](Self::collect_late) used by probes
+    /// enforcing memory or animation frame limits.
+    pub fn collect_late_checked(&mut self, chunk: &ChunkRef<'_>) -> crate::error::Result<()> {
         match &chunk.chunk_type {
             b"eXIf" if self.exif.is_none() => {
-                self.exif = Some(chunk.data.to_vec());
+                if !self.skip_exif {
+                    self.charge_memory(chunk.data.len() as u64)?;
+                    self.exif = Some(chunk.data.to_vec());
+                }
             }
             b"iTXt" => {
-                if self.xmp.is_none() {
-                    self.try_parse_xmp(chunk.data);
+                if !self.skip_xmp && self.xmp.is_none() {
+                    self.try_parse_xmp(chunk.data)?;
                 }
                 self.try_extract_creating_tool_itxt(chunk.data);
             }
             b"tEXt" => {
-                self.parse_text(chunk.data, false);
+                self.parse_text(chunk.data, false)?;
             }
             b"zTXt" => {
-                self.parse_ztxt(chunk.data);
+                self.parse_ztxt(chunk.data)?;
+            }
+            b"fcTL" => {
+                self.fctl_count = self.fctl_count.saturating_add(1);
+                self.check_frame_cap(self.fctl_count)?;
             }
             b"tIME" if self.last_modified.is_none() && chunk.data.len() == 7 => {
                 let year = u16::from_be_bytes(chunk.data[0..2].try_into().unwrap());
@@ -627,6 +796,7 @@ impl PngAncillary {
             }
             _ => self.collect_unknown(chunk, crate::chunk::AncillaryPosition::AfterIdat),
         }
+        Ok(())
     }
 }
 
