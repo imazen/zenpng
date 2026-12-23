@@ -4076,15 +4076,22 @@ impl PngDecoderConfig {
                 "expected straight alpha".into()
             )));
         }
-        // Explicit numeric destinations request the historical sample-only
-        // path. The returned ImageInfo retains the source color declarations.
-        if matches!(dst.format().color(), ColorSpace::Untagged { .. }) {
+        // Integer destinations can request just the stored codes. Float
+        // decoding always applies the sRGB curve, even for untagged output.
+        let numeric = matches!(dst.format().color(), ColorSpace::Untagged { .. });
+        let float = layout.sample() == zenpixels::SampleType::F32;
+        if numeric && !float {
             return Ok(());
         }
         let info = crate::decoder::probe_png_with(data, true)?;
-        let expected = if layout.sample() == zenpixels::SampleType::F32 {
-            let source = decoded_spec_for_policy(PixelFormat::RGB8_SRGB, &info, None)?;
-            if source != PixelFormat::RGB8_SRGB {
+        let expected = if float {
+            // Check the source model, including RGB primaries for RGB-to-gray.
+            let srgb = if matches!(info.color_type, 0 | 4) {
+                PixelFormat::GRAY8_SRGB
+            } else {
+                PixelFormat::RGB8_SRGB
+            };
+            if decoded_spec_for_policy(srgb.clone(), &info, None)? != srgb {
                 return Err(at!(PngError::InvalidInput(
                     "direct float decode requires sRGB input".into()
                 )));
@@ -4093,7 +4100,7 @@ impl PngDecoderConfig {
         } else {
             decoded_spec_for_policy(crate::pixel::default_spec(layout), &info, None)?
         };
-        if dst.format() != &expected {
+        if !numeric && dst.format() != &expected {
             return Err(at!(PngError::InvalidBuffer(
                 "destination color does not match decoded pixels".into()
             )));
@@ -4187,9 +4194,9 @@ impl PngDecoderConfig {
     /// Convenience: decode directly into an RGB F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     ///
-    /// Tagged destinations must match the decoded color. An explicit
-    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
-    /// returned image information for source color declarations.
+    /// Converts sRGB samples to linear floats. Unsupported source colors
+    /// return an error before any write, even for an untagged destination.
+    /// Tagged destinations must match the linear output color.
     pub fn decode_into_rgb_f32(
         &self,
         data: &[u8],
@@ -4213,9 +4220,9 @@ impl PngDecoderConfig {
     /// Convenience: decode directly into an RGBA F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     ///
-    /// Tagged destinations must match the decoded color. An explicit
-    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
-    /// returned image information for source color declarations.
+    /// Converts sRGB samples to linear floats. Unsupported source colors
+    /// return an error before any write, even for an untagged destination.
+    /// Tagged destinations must match the linear output color.
     pub fn decode_into_rgba_f32(
         &self,
         data: &[u8],
@@ -4239,9 +4246,9 @@ impl PngDecoderConfig {
     /// Convenience: decode directly into a Gray F32 target buffer without
     /// allocating a full-frame intermediate pixel buffer for non-interlaced PNGs.
     ///
-    /// Tagged destinations must match the decoded color. An explicit
-    /// [`ColorSpace::Untagged`] requests numeric samples only. Inspect the
-    /// returned image information for source color declarations.
+    /// Converts sRGB samples to linear floats. Unsupported source colors
+    /// return an error before any write, even for an untagged destination.
+    /// Tagged destinations must match the linear output color.
     pub fn decode_into_gray_f32(
         &self,
         data: &[u8],
