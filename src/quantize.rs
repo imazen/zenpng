@@ -172,6 +172,18 @@ fn validate_rgba(view: &PixelView<'_>) -> crate::error::Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+pub(crate) fn can_score(view: &PixelView<'_>) -> bool {
+    view.format() == &PixelFormat::RGBA8_SRGB && view.hdr_ref().is_none()
+}
+
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+fn unsupported_palette_color() -> whereat::At<PngError> {
+    at!(PngError::InvalidInput(
+        "lossy palette quantization requires sRGB RGBA8 without HDR metadata".into()
+    ))
+}
+
 fn validate_frames<'a>(frames: &'a [PixelView<'_>]) -> crate::error::Result<&'a PixelView<'a>> {
     let first = frames
         .first()
@@ -182,6 +194,8 @@ fn validate_frames<'a>(frames: &'a [PixelView<'_>]) -> crate::error::Result<&'a 
             || f.height() != first.height()
             || f.format() != first.format()
             || f.hdr() != first.hdr()
+            || f.orientation() != first.orientation()
+            || f.origin() != first.origin()
     }) {
         return Err(at!(PngError::InvalidBuffer(
             "quantization requires a common canvas and format".into()
@@ -200,6 +214,8 @@ pub trait Quantizer: Send + Sync {
     /// Quantize RGBA8 pixels to a palette + index map.
     ///
     /// Strided views are accepted. Palette entries use the input color space.
+    /// Built-in lossy backends require sRGB without HDR metadata. The zenquant
+    /// backend can also return a byte-exact single-frame palette in other spaces.
     /// Poll the supplied pulse throughout long operations and preserve the first
     /// stop reason. Pass None when no progress or cancellation is needed.
     fn quantize_rgba(
@@ -210,7 +226,8 @@ pub trait Quantizer: Send + Sync {
 
     /// Quantize multiple frames with a shared palette (for APNG).
     ///
-    /// Frames must share dimensions and a straight RGBA8 format.
+    /// Frames must share dimensions, orientation, origin, HDR metadata
+    /// and a straight RGBA8 format.
     ///
     /// Default implementation concatenates all frames vertically, quantizes as
     /// one image, then splits indices per frame. Backends with native multi-frame
@@ -249,7 +266,9 @@ pub trait Quantizer: Send + Sync {
         }
         let view = PixelView::from_bytes(&concat, first.width(), height, first.format())
             .map_err(crate::error::invalid_buffer)?;
-        let view = view.with_hdr(first.hdr());
+        let view = view
+            .with_hdr(first.hdr())
+            .with_orientation(first.orientation());
         let view = match first.origin() {
             Some(origin) => view.with_origin(origin),
             None => view,
@@ -483,6 +502,29 @@ mod zenquant_backend {
                             .at_crate(crate::at_crate_info())
                     })?;
             active.check().map_err(|e| at!(PngError::from(e)))?;
+            // Keep exact non-sRGB palettes, including the configured color
+            // and pixel limits enforced by zenquant. Never accept a lossy
+            // mapping or its sRGB-only estimates for another color space.
+            if !can_score(&view) {
+                if pixels.len() != result.indices().len() {
+                    return Err(invalid_output());
+                }
+                for (src, indices) in pixels.chunks(4096).zip(result.indices().chunks(4096)) {
+                    active.check().map_err(|e| at!(PngError::from(e)))?;
+                    if src
+                        .iter()
+                        .zip(indices)
+                        .any(|(p, &i)| result.palette_rgba().get(i as usize) != Some(p))
+                    {
+                        return Err(unsupported_palette_color());
+                    }
+                }
+                return Ok(QuantizeOutput::new(
+                    view.format().clone(),
+                    result.palette_rgba().to_vec(),
+                    result.indices().to_vec(),
+                ));
+            }
             Ok(QuantizeOutput {
                 format: view.format().clone(),
                 palette_rgba: result.palette_rgba().to_vec(),
@@ -503,6 +545,9 @@ mod zenquant_backend {
             let active = pulse.unwrap_or(&how_far::NoPulse);
             active.check().map_err(|e| at!(PngError::from(e)))?;
             let first = validate_frames(frames)?;
+            if !can_score(first) {
+                return Err(unsupported_palette_color());
+            }
             let (width, height) = (first.width() as usize, first.height() as usize);
             let storage = frames
                 .iter()
@@ -694,6 +739,9 @@ mod imagequant_backend {
             let active = pulse.unwrap_or(&how_far::NoPulse);
             active.check().map_err(|e| at!(PngError::from(e)))?;
             validate_rgba(&view)?;
+            if !can_score(&view) {
+                return Err(unsupported_palette_color());
+            }
             let (width, height) = (view.width() as usize, view.height() as usize);
             let storage = crate::encode::packed_bytes(&view, active)?;
             let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);
@@ -860,6 +908,9 @@ mod quantette_backend {
             let active = pulse.unwrap_or(&how_far::NoPulse);
             active.check().map_err(|e| at!(PngError::from(e)))?;
             validate_rgba(&view)?;
+            if !can_score(&view) {
+                return Err(unsupported_palette_color());
+            }
             let (width, height) = (view.width() as usize, view.height() as usize);
             let storage = crate::encode::packed_bytes(&view, active)?;
             let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);

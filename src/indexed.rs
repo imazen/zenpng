@@ -51,10 +51,14 @@ impl QualityGate {
     /// conservatively (falls back to truecolor).
     #[must_use]
     pub fn check(&self, output: &QuantizeOutput, delta_e: f64) -> bool {
+        self.accepts(delta_e, output.mpe_score, output.ssim2_estimate)
+    }
+
+    fn accepts(&self, delta_e: f64, mpe: Option<f32>, ssim2: Option<f32>) -> bool {
         match *self {
             QualityGate::MaxDeltaE(max) => delta_e <= max,
-            QualityGate::MaxMpe(max) => output.mpe_score.is_some_and(|mpe| mpe <= max),
-            QualityGate::MinSsim2(min) => output.ssim2_estimate.is_some_and(|ss2| ss2 >= min),
+            QualityGate::MaxMpe(max) => mpe.is_some_and(|mpe| mpe <= max),
+            QualityGate::MinSsim2(min) => ssim2.is_some_and(|ss2| ss2 >= min),
         }
     }
 }
@@ -99,10 +103,9 @@ struct ExactPalette {
 /// colors across all frames, build an exact palette and per-frame index buffers.
 /// Returns `None` if more than 256 unique colors are found (early exit).
 ///
-/// Each entry in `frame_pixels` is a flat `&[u8]` of RGBA8 pixels (4 bytes each).
+/// Scan active rows directly, even when the input has padding or multiple bands.
 fn try_build_exact_palette(
-    frame_pixels: &[&[u8]],
-    pixels_per_frame: usize,
+    frame_pixels: &[PixelView<'_>],
     cancel: &dyn Stop,
 ) -> crate::error::Result<Option<ExactPalette>> {
     let mut color_to_index: HashMap<[u8; 4], u8> = HashMap::with_capacity(257);
@@ -110,8 +113,11 @@ fn try_build_exact_palette(
 
     // First pass: collect unique colors across all frames
     for frame in frame_pixels {
-        let rgba: &[[u8; 4]] = bytemuck::cast_slice(&frame[..pixels_per_frame * 4]);
-        for (i, &color) in rgba.iter().enumerate() {
+        for (i, &color) in frame
+            .rows()
+            .flat_map(|row| row.as_chunks::<4>().0)
+            .enumerate()
+        {
             if i.is_multiple_of(4096) {
                 cancel.check().map_err(|e| at!(PngError::from(e)))?;
             }
@@ -145,14 +151,15 @@ fn try_build_exact_palette(
     // Second pass: build index buffers
     let mut frame_indices = Vec::with_capacity(frame_pixels.len());
     for frame in frame_pixels {
-        let rgba: &[[u8; 4]] = bytemuck::cast_slice(&frame[..pixels_per_frame * 4]);
         let mut indices = Vec::new();
         indices
-            .try_reserve_exact(pixels_per_frame)
+            .try_reserve_exact(frame.tight_byte_len() / 4)
             .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
-        for chunk in rgba.chunks(4096) {
-            cancel.check().map_err(|e| at!(PngError::from(e)))?;
-            indices.extend(chunk.iter().map(|color| color_to_index[color]));
+        for row in frame.rows() {
+            for chunk in row.as_chunks::<4>().0.chunks(4096) {
+                cancel.check().map_err(|e| at!(PngError::from(e)))?;
+                indices.extend(chunk.iter().map(|color| color_to_index[color]));
+            }
         }
         frame_indices.push(indices);
     }
@@ -173,7 +180,8 @@ pub struct AutoEncodeResult {
     /// If `false`, the image was encoded as truecolor RGBA8.
     pub indexed: bool,
     /// Mean OKLab ΔE between the original and quantized image.
-    /// Only meaningful when `indexed` is `true` (always `0.0` for truecolor).
+    /// Zero for exact palettes and when quantization was skipped. A rejected
+    /// palette reports its measured error even when truecolor was written.
     pub quality_loss: f64,
     /// MPE quality score (lower = better). `None` unless `QualityGate::MaxMpe` used.
     pub mpe_score: Option<f32>,
@@ -183,6 +191,19 @@ pub struct AutoEncodeResult {
     /// Estimated butteraugli distance (lower = better).
     /// `None` unless `QualityGate::MaxMpe` or `QualityGate::MinSsim2` used.
     pub butteraugli_estimate: Option<f32>,
+}
+
+// The quality gates use sRGB transfer and primaries. When an exact palette
+// is impossible in another space, preserve the original samples instead.
+fn unscored_truecolor(data: Vec<u8>) -> AutoEncodeResult {
+    AutoEncodeResult {
+        data,
+        indexed: false,
+        quality_loss: 0.0,
+        mpe_score: None,
+        ssim2_estimate: None,
+        butteraugli_estimate: None,
+    }
 }
 
 /// Encode RGBA8 pixels to indexed PNG using any [`Quantizer`] backend.
@@ -223,6 +244,7 @@ pub fn encode_indexed(
 ///
 /// Tries quantizing to ≤256 colors. If the quality gate passes, emits an
 /// indexed PNG (typically much smaller). Otherwise falls back to truecolor RGBA8.
+/// Outside sRGB or with HDR metadata, only exact palettes are eligible.
 ///
 /// **Quality gates with metrics** (`MaxMpe`, `MinSsim2`) require a backend that
 /// provides those metrics (currently only zenquant with `compute_quality_metric`
@@ -251,10 +273,8 @@ pub fn encode_auto(
     let (bound, meta) = encode::bind_view(&img, encode_config, metadata)?;
     let (encode_config, metadata) = (&bound, meta.as_ref());
     let (width, height) = (img.width(), img.height());
-    let buf = encode::packed_bytes(&img, cancel)?;
-    let pixel_bytes = buf.as_ref();
     // Fast path: if ≤256 unique colors, use exact palette (zero quality loss)
-    if let Some(exact) = try_build_exact_palette(&[pixel_bytes], pixel_bytes.len() / 4, cancel)? {
+    if let Some(exact) = try_build_exact_palette(core::slice::from_ref(&img), cancel)? {
         return encode_exact_palette_result(
             &exact,
             0,
@@ -265,6 +285,10 @@ pub fn encode_auto(
             cancel,
             deadline,
         );
+    }
+
+    if !crate::quantize::can_score(&img) {
+        return encode::encode_rgba8(img, metadata, encode_config, pulse).map(unscored_truecolor);
     }
 
     // Enable quality metrics if the gate needs them
@@ -289,7 +313,7 @@ pub fn encode_auto(
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     result.validate(img.format(), img.tight_byte_len() / 4, cancel)?;
 
-    let original: &[Rgba<u8>] = bytemuck::cast_slice(buf.as_ref());
+    let original = img.rows().flat_map(bytemuck::cast_slice::<u8, Rgba<u8>>);
     let loss = compute_mean_delta_e(original, &result.palette_rgba, &result.indices, cancel)?;
 
     if gate.check(&result, loss) {
@@ -439,14 +463,9 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
     };
     let metadata = meta.as_ref();
     let pixels_per_frame = first.tight_byte_len() / 4;
-    let storage = frames
-        .iter()
-        .map(|f| encode::packed_bytes(&f.pixels, cancel))
-        .collect::<crate::error::Result<Vec<_>>>()?;
-
     // Fast path: ≤256 unique colors across all frames
-    let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
-    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame, cancel)? {
+    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
+    if let Some(exact) = try_build_exact_palette(&frame_rgba, cancel)? {
         return encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
@@ -472,8 +491,6 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
         None => params.quantizer,
     };
 
-    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
-
     let mf = quantizer
         .quantize_multi_frame(&frame_rgba, pulse)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
@@ -497,6 +514,7 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
 ///
 /// Quantizes via [`Quantizer::quantize_multi_frame`], checks quality gate
 /// per frame. Falls back to truecolor if any frame fails the gate.
+/// Outside sRGB or with HDR metadata, only exact palettes are eligible.
 ///
 /// **Note:** `MaxMpe`/`MinSsim2` gates require per-frame metrics, which only
 /// zenquant provides. With other backends these gates fail → truecolor fallback.
@@ -520,14 +538,9 @@ pub fn encode_apng_auto(
     };
     let metadata = meta.as_ref();
     let pixels_per_frame = first.tight_byte_len() / 4;
-    let storage = frames
-        .iter()
-        .map(|f| encode::packed_bytes(&f.pixels, cancel))
-        .collect::<crate::error::Result<Vec<_>>>()?;
-
     // Fast path: ≤256 unique colors (zero loss)
-    let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
-    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame, cancel)? {
+    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
+    if let Some(exact) = try_build_exact_palette(&frame_rgba, cancel)? {
         let data = encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
@@ -547,6 +560,10 @@ pub fn encode_apng_auto(
             ssim2_estimate: Some(100.0),
             butteraugli_estimate: Some(0.0),
         });
+    }
+
+    if !crate::quantize::can_score(first) {
+        return encode::encode_apng(frames, config, metadata, pulse).map(unscored_truecolor);
     }
 
     // Enable quality metrics only if the gate needs them; otherwise disable them
@@ -571,7 +588,6 @@ pub fn encode_apng_auto(
     };
 
     // Multi-frame quantization
-    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
 
     let mf = quantizer
         .quantize_multi_frame(&frame_rgba, pulse)
@@ -588,28 +604,21 @@ pub fn encode_apng_auto(
     for (i, indices) in mf.frame_indices.iter().enumerate() {
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
-        let frame_pixels: &[Rgba<u8>] = bytemuck::cast_slice(frame_pixel_slices[i]);
+        let frame_pixels = frame_rgba[i]
+            .rows()
+            .flat_map(bytemuck::cast_slice::<u8, Rgba<u8>>);
         let frame_loss = compute_mean_delta_e(frame_pixels, &mf.palette_rgba, indices, cancel)?;
 
-        let frame_output = QuantizeOutput {
-            format: mf.format.clone(),
-            palette_rgba: mf.palette_rgba.clone(),
-            indices: indices.clone(),
-            mpe_score: mf.mpe_scores[i],
-            ssim2_estimate: mf.ssim2_estimates[i],
-            butteraugli_estimate: mf.butteraugli_estimates[i],
-        };
-
-        if !gate.check(&frame_output, frame_loss) {
+        if !gate.accepts(frame_loss, mf.mpe_scores[i], mf.ssim2_estimates[i]) {
             // Frame failed — bail to truecolor
             let data = crate::encode::encode_apng(frames, config, metadata, pulse)?;
             return Ok(AutoEncodeResult {
                 data,
                 indexed: false,
                 quality_loss: frame_loss,
-                mpe_score: frame_output.mpe_score,
-                ssim2_estimate: frame_output.ssim2_estimate,
-                butteraugli_estimate: frame_output.butteraugli_estimate,
+                mpe_score: mf.mpe_scores[i],
+                ssim2_estimate: mf.ssim2_estimates[i],
+                butteraugli_estimate: mf.butteraugli_estimates[i],
             });
         }
 
@@ -685,8 +694,8 @@ fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
     let lb = linear_srgb::default::srgb_u8_to_linear(b);
 
     let l = 0.412_221_46_f32.mul_add(lr, 0.536_332_55_f32.mul_add(lg, 0.051_445_995 * lb));
-    let m = 0.211_903_5_f32.mul_add(lr, 0.713_695_2_f32.mul_add(lg, 0.074_399_3 * lb));
-    let s = 0.324_425_76_f32.mul_add(lr, 0.568_564_5_f32.mul_add(lg, 0.106_909_87 * lb));
+    let m = 0.211_903_5_f32.mul_add(lr, 0.680_699_5_f32.mul_add(lg, 0.107_396_96 * lb));
+    let s = 0.088_302_46_f32.mul_add(lr, 0.281_718_85_f32.mul_add(lg, 0.629_978_7 * lb));
 
     let l_ = l.cbrt();
     let m_ = m.cbrt();
@@ -699,20 +708,15 @@ fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
     ]
 }
 
-/// Compute mean OKLab ΔE between original pixels and their quantized versions.
 /// Mean OKLab ΔE between original and quantized pixels, alpha-aware via dual-background
 /// compositing: each pixel is composited against black and white, and the max ΔE of the
 /// two is used. This makes alpha mismatches visible as color differences.
-fn compute_mean_delta_e(
-    original: &[Rgba<u8>],
+fn compute_mean_delta_e<'a>(
+    original: impl IntoIterator<Item = &'a Rgba<u8>>,
     palette_rgba: &[[u8; 4]],
     indices: &[u8],
     cancel: &dyn Stop,
 ) -> crate::error::Result<f64> {
-    if original.is_empty() {
-        return Ok(0.0);
-    }
-
     // Precompute OKLab for all palette entries composited against black and white
     let palette_on_black: Vec<[f32; 3]> = palette_rgba
         .iter()
@@ -731,7 +735,7 @@ fn compute_mean_delta_e(
 
     let mut sum = 0.0_f64;
     let mut count = 0usize;
-    for (pixel, &idx) in original.iter().zip(indices.iter()) {
+    for (pixel, &idx) in original.into_iter().zip(indices.iter()) {
         if count.is_multiple_of(4096) {
             cancel.check().map_err(|e| at!(PngError::from(e)))?;
         }
@@ -1737,6 +1741,23 @@ mod tests {
     }
 
     // ── compute_mean_delta_e edge case ──────────────────────────────
+
+    #[test]
+    fn oklab_srgb_primaries_match_reference() {
+        for (rgb, expected) in [
+            ([255, 0, 0], [0.62795536, 0.22486306, 0.12584630]),
+            ([0, 255, 0], [0.86643961, -0.23388757, 0.17949848]),
+            ([0, 0, 255], [0.45201372, -0.03245698, -0.31152815]),
+        ] {
+            let [r, g, b] = rgb;
+            for (actual, reference) in srgb_u8_to_oklab(r, g, b).into_iter().zip(expected) {
+                assert!(
+                    (f64::from(actual) - reference).abs() < 1e-6,
+                    "{rgb:?}: {actual} vs {reference}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn delta_e_empty_returns_zero() {

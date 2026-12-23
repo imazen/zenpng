@@ -1405,7 +1405,12 @@ impl PngEncoder {
             } else {
                 bytes
             };
-            let rgba = palette_view(rgba_bytes, w, h)?;
+            let source = self.declared.as_ref().ok_or_else(|| {
+                at!(PngError::InvalidState(
+                    "missing palette input format".into()
+                ))
+            })?;
+            let rgba = palette_view(rgba_bytes, w, h, source)?;
             let work_units = u64::from(h).max(1);
             let result = crate::error::run_single_stage(
                 pulse,
@@ -1871,7 +1876,14 @@ impl PngEncoder {
             if config.cicp.is_none() && metadata.as_ref().is_none_or(|m| m.cicp.is_none()) {
                 config.cicp = Some(cicp);
             }
+            // A matching cICP does not establish that its companion ICC
+            // still describes the current pixels after a conversion.
             if let Some(icc) = origin.icc()
+                && same_meaning(
+                    (Some(icc), None),
+                    (None, Some(current)),
+                    pixels.format().layout().order().is_gray_family(),
+                )
                 && metadata.as_ref().is_none_or(|m| m.icc_profile.is_none())
             {
                 metadata.get_or_insert_with(Metadata::none).icc_profile = Some(icc.clone());
@@ -1988,6 +2000,11 @@ impl PngEncoder {
         }
 
         self.resolve_still(pixels.width(), pixels.height(), pixels.format(), true)?;
+        // Buffered rows already retain the input declaration through finish.
+        // The one-shot checked palette path needs the same information.
+        if self.config.has_checked_palette() {
+            self.declared = Some(pixels.format().clone());
+        }
         self.describe_stored_f32(pixels.format());
         Self::bind_origin(&pixels, &mut self.config.config, &mut self.metadata)?;
         self.bind_color(pixels.format())?;
@@ -2109,7 +2126,7 @@ impl PngEncoder {
                     && let Some(q) = self.config.quality
                     && q < 100.0
                 {
-                    let img = palette_view(&srgb, w, h)?;
+                    let img = palette_view(&srgb, w, h, pixels.format())?.with_hdr(pixels.hdr());
                     let mpe = quality_to_mpe(q);
                     let quantizer = crate::default_quantizer();
                     let config = self.config_with_threading();
@@ -6284,15 +6301,26 @@ fn check_truncation_policy(
     ))))
 }
 
-// The job has already bound the output color to the metadata, including
-// any f32 transfer conversion. Do not introduce another sRGB declaration.
+// Expansion and channel reordering leave color unchanged. Float inputs
+// have already been encoded with the sRGB transfer in their own primaries.
 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
-fn palette_view(bytes: &[u8], w: u32, h: u32) -> crate::error::Result<PixelView<'_>> {
-    let format = PixelFormat::new(
-        SampleLayout::RGBA8,
-        ColorSpace::untagged(4, AlphaMode::Straight),
-    )
-    .map_err(crate::error::invalid_buffer)?;
+fn palette_view<'a>(
+    bytes: &'a [u8],
+    w: u32,
+    h: u32,
+    source: &PixelFormat,
+) -> crate::error::Result<PixelView<'a>> {
+    let color = match source.color() {
+        ColorSpace::Untagged { .. } => ColorSpace::untagged(4, AlphaMode::Straight),
+        color => color.clone().with_alpha(AlphaMode::Straight),
+    };
+    let color = if source.layout().sample() == zenpixels::SampleType::F32 {
+        color.with_transfer(Transfer::Srgb)
+    } else {
+        color
+    };
+    let format =
+        PixelFormat::new(SampleLayout::RGBA8, color).map_err(crate::error::invalid_buffer)?;
     PixelView::from_bytes(bytes, w, h, format).map_err(crate::error::invalid_buffer)
 }
 

@@ -586,3 +586,141 @@ fn optional_backends_honor_a_one_shot_timeout() {
         ));
     }
 }
+
+#[test]
+fn stale_companion_profile_does_not_override_current_samples() {
+    use zenpixels::{Cicp, ColorOrigin};
+    for profile in [
+        zenpixels_convert::icc_profiles::DISPLAY_P3_V4,
+        &b"unknown-icc"[..],
+    ] {
+        let origin =
+            ColorOrigin::from_icc_cicp(Some(profile.into()), Some(Cicp::new(1, 13, 0, true)))
+                .unwrap();
+        let view = PixelView::from_bytes(&[11, 22, 33, 255], 1, 1, PixelFormat::RGBA8_SRGB)
+            .unwrap()
+            .with_origin(&origin);
+        let data = encode(view, None, &lossless(), None).unwrap();
+        let decoded = decode(&data, &PngDecodeConfig::strict(), None).unwrap();
+        assert!(decoded.info.icc_profile.is_none());
+        assert_eq!(decoded.info.cicp, origin.cicp());
+        assert_eq!(decoded.pixels.format(), &PixelFormat::RGBA8_SRGB);
+    }
+}
+
+#[cfg(feature = "quantize")]
+#[test]
+fn linear_pixels_never_pass_an_srgb_quality_gate() {
+    let pixels: Vec<u8> = (0..1024u32)
+        .flat_map(|i| [(i % 32) as u8, (i / 32) as u8, 0, 255])
+        .collect();
+    let fmt = PixelFormat::RGBA8_SRGB
+        .with_transfer(zenpixels::Transfer::Linear)
+        .unwrap();
+    let view = PixelView::from_bytes(&pixels, 32, 32, fmt).unwrap();
+    let q = ZenquantQuantizer::new().with_max_colors(4);
+    let result = encode_auto(
+        view.reborrow(),
+        &lossless(),
+        &q,
+        QualityGate::MaxDeltaE(0.03),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!result.indexed);
+    let decoded = decode(&result.data, &PngDecodeConfig::strict(), None).unwrap();
+    assert_eq!(decoded.pixels.format(), view.format());
+    assert_eq!(decoded.pixels.row(31), view.row(31));
+    assert!(encode_indexed(view.reborrow(), &lossless(), &q, None, None).is_err());
+    let frames = [ApngFrameInput::new(view, 1, 10)];
+    let cfg = ApngEncodeConfig::default();
+    let params = ApngEncodeParams {
+        frames: &frames,
+        config: &cfg,
+        quantizer: &q,
+        metadata: None,
+        pulse: None,
+    };
+    assert!(
+        !encode_apng_auto(&params, QualityGate::MaxMpe(1.0))
+            .unwrap()
+            .indexed
+    );
+    assert!(encode_apng_indexed(&params).is_err());
+}
+
+#[test]
+fn apng_rejects_mixed_orientation_and_provenance_before_encoding() {
+    let view = PixelView::from_bytes(&[12, 23, 34, 255], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
+    let cfg = ApngEncodeConfig::default();
+    let origin = zenpixels::ColorOrigin::gama_chrm();
+    for other in [
+        view.reborrow()
+            .with_orientation(zenpixels::Orientation::Rotate90),
+        view.reborrow().with_origin(&origin),
+    ] {
+        let frames = [
+            ApngFrameInput::new(view.reborrow(), 1, 10),
+            ApngFrameInput::new(other.reborrow(), 1, 10),
+        ];
+        let err = encode_apng(&frames, &cfg, None, None).unwrap_err();
+        assert!(matches!(err.error(), PngError::InvalidBuffer(_)));
+        #[cfg(feature = "quantize")]
+        {
+            let q = ZenquantQuantizer::new();
+            let err = q
+                .quantize_multi_frame(&[view.reborrow(), other], None)
+                .unwrap_err();
+            assert!(matches!(err.error(), PngError::InvalidBuffer(_)));
+        }
+    }
+}
+
+#[cfg(feature = "quantize")]
+#[test]
+fn padded_palette_scans_and_quality_gates_ignore_row_tails() {
+    let cfg = ApngEncodeConfig::default().with_encode(lossless());
+    let q = ZenquantQuantizer::new().with_max_colors(4);
+    for mask in [1u8, 31] {
+        let bytes: Vec<_> = (0..1024u32)
+            .flat_map(|i| [(i % 32) as u8 & mask, (i / 32) as u8 & mask, 0, 255])
+            .collect();
+        let mut padded: Vec<_> = bytes
+            .as_chunks::<128>()
+            .0
+            .iter()
+            .flat_map(|r| r.iter().copied().chain([201, 74, 221, 120, 44]))
+            .collect();
+        padded.truncate(padded.len() - 5);
+        let packed = PixelView::from_bytes(&bytes, 32, 32, PixelFormat::RGBA8_SRGB).unwrap();
+        let strided = PixelView::new(&padded, 32, 32, 133, PixelFormat::RGBA8_SRGB).unwrap();
+        let check = |view: PixelView<'_>| {
+            let gate = QualityGate::MaxDeltaE(0.03);
+            let still = encode_auto(view.reborrow(), &cfg.encode, &q, gate, None, None).unwrap();
+            let frames = [
+                ApngFrameInput::new(view.reborrow(), 1, 10),
+                ApngFrameInput::new(view.reborrow(), 2, 10),
+            ];
+            let params = ApngEncodeParams {
+                frames: &frames,
+                config: &cfg,
+                quantizer: &q,
+                metadata: None,
+                pulse: None,
+            };
+            let anim = encode_apng_auto(&params, gate).unwrap();
+            let indexed = encode_apng_indexed(&params).unwrap();
+            assert!(still.indexed);
+            assert_eq!(still.quality_loss == 0.0, mask == 1);
+            (
+                still.data,
+                still.quality_loss,
+                anim.data,
+                anim.quality_loss,
+                indexed,
+            )
+        };
+        assert_eq!(check(strided), check(packed));
+    }
+}

@@ -208,16 +208,17 @@ let result = encode_auto(
 )?;
 
 // result.indexed: whether palette encoding was used
-// result.quality_loss: mean OKLab ΔE (0.0 for truecolor or exact palette)
+// result.quality_loss: mean OKLab ΔE of the candidate (0.0 if skipped or exact)
 // result.mpe_score: masked perceptual error (when MaxMpe or MinSsim2 gate used)
 // result.ssim2_estimate: estimated SSIMULACRA2 score (when MaxMpe or MinSsim2 gate used)
 // result.butteraugli_estimate: estimated butteraugli distance (when MaxMpe or MinSsim2 gate used)
 ```
 
-If the image has ≤256 unique colors, an exact palette is used with zero quality
-loss — no quantization, just a lookup table. Otherwise, zenquant quantizes to
-256 colors and the quality gate decides whether the result is acceptable. If
-the gate fails, the encoder falls back to lossless truecolor.
+For up to 256 unique colors, the automatic encoders use an exact palette.
+With more colors, they evaluate a lossy palette only for sRGB RGBA8 without
+HDR metadata. Other color spaces and rejected palettes use truecolor.
+The built-in quantizers refuse lossy indexed output for unsupported colors.
+Quantette requires opaque pixels.
 
 Three gate types:
 
