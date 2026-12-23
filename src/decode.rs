@@ -308,14 +308,11 @@ impl PngDecodeConfig {
     ) -> crate::error::Result<imgref::ImgVec<rgb::Rgba<u8>>> {
         let decoded = decode(data, self, cancel)?;
         let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
-            .map_err(|error| {
-                whereat::at!(crate::error::PngError::InvalidBuffer(error.to_string()))
-            })?;
+            .map_err(crate::error::invalid_buffer)?;
         cancel
             .check()
             .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
-        rgba.into_imgvec()
-            .map_err(|error| whereat::at!(crate::error::PngError::InvalidBuffer(error.to_string())))
+        rgba.into_imgvec().map_err(crate::error::invalid_buffer)
     }
 
     /// Default maximum pixel count: 120 million.

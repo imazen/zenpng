@@ -151,7 +151,7 @@ pub(super) fn start(
                     let pixels = image.pixels();
                     let rows = pixels
                         .sub_rows(y, 64.min(output.height - y))
-                        .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
+                        .map_err(crate::error::invalid_buffer)?;
                     ctx.write_rows(BatchMeta::final_rows(y), &rows).await?;
                 }
             } else {

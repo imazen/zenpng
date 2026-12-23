@@ -540,8 +540,11 @@ impl ApngCompositor {
         } else {
             zenpixels::PixelFormat::RGBA8_SRGB
         };
-        let canvas = PixelBuf::new(ihdr.width, ihdr.height, descriptor)
-            .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
+        let canvas = PixelBuf::new(ihdr.width, ihdr.height, descriptor).map_err(|e| {
+            e.map_error(|e| PngError::OutOfMemory(e.to_string()))
+                .at()
+                .at_crate(crate::at_crate_info())
+        })?;
         Ok(Self {
             canvas,
             saved_region: None,
@@ -597,11 +600,15 @@ impl ApngCompositor {
             self.canvas.height(),
             self.canvas.format().clone(),
         )
-        .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
+        .map_err(|e| {
+            e.map_error(|e| PngError::OutOfMemory(e.to_string()))
+                .at()
+                .at_crate(crate::at_crate_info())
+        })?;
         output
             .as_view_mut()
             .copy_from(self.canvas.as_view())
-            .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
+            .map_err(crate::error::invalid_buffer)?;
         Ok(output)
     }
 }

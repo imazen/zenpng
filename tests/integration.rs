@@ -72,3 +72,6 @@ mod zenpixels_color;
 
 #[path = "integration/release_020_contracts.rs"]
 mod release_020_contracts;
+
+#[path = "integration/native_pixels.rs"]
+mod native_pixels;
