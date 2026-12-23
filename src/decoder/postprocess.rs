@@ -534,7 +534,11 @@ pub(crate) fn build_pixel_buffer(
         OutBuf::U8(v) => PixelBuf::from_bytes(v, w as u32, h as u32, spec),
         OutBuf::U16(v) => PixelBuf::from_typed(v, w as u32, h as u32, spec),
     };
-    pixels.map_err(|e| at!(PngError::Decode(e.to_string())))
+    pixels.map_err(|e| {
+        e.map_error(|e| PngError::Decode(e.to_string()))
+            .at()
+            .at_crate(crate::at_crate_info())
+    })
 }
 
 /// Determine the output PixelData variant info for `PngInfo` construction.
@@ -665,7 +669,11 @@ pub(crate) fn build_pixel_data(
             ancillary.trns.is_some(),
         ),
     )
-    .map_err(|e| at!(PngError::Decode(e.to_string())))
+    .map_err(|e| {
+        e.map_error(|e| PngError::Decode(e.to_string()))
+            .at()
+            .at_crate(crate::at_crate_info())
+    })
 }
 
 #[cfg(test)]

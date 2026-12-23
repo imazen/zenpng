@@ -5,6 +5,14 @@ use whereat::At;
 /// Result type alias using `At<PngError>` for automatic location tracking.
 pub type Result<T> = core::result::Result<T, At<PngError>>;
 
+#[track_caller]
+pub(crate) fn invalid_buffer<E: core::fmt::Display>(error: At<E>) -> At<PngError> {
+    error
+        .map_error(|e| PngError::InvalidBuffer(e.to_string()))
+        .at()
+        .at_crate(crate::at_crate_info())
+}
+
 /// Errors from PNG encode/decode operations.
 ///
 /// Each variant maps to exactly one coarse [`zencodec::ErrorCategory`] (see the
@@ -109,6 +117,10 @@ pub enum PngError {
     /// [`ErrorCategory::Io`]: zencodec::ErrorCategory::Io
     #[error("I/O error: {0}")]
     Io(alloc::string::String),
+
+    /// A row sink failed. The original error remains available via Error::source.
+    #[error("sink error: {0}")]
+    Sink(#[source] zencodec::decode::SinkError),
 
     /// A configured resource limit was (or would be) exceeded. Wraps the
     /// typed [`zencodec::LimitExceeded`] so the
@@ -262,7 +274,7 @@ impl zencodec::errors::CategorizedError for PngError {
             PngError::CmsRequired(_) => C::Request(RequestError::CmsRequired),
 
             // Output sink / I/O failures.
-            PngError::Io(_) => C::Io(CodecIoKind::opaque()),
+            PngError::Io(_) | PngError::Sink(_) => C::Io(CodecIoKind::opaque()),
 
             // Memory acquisition failure (alloc failed or address-space
             // overflow) — distinct from a configured `LimitExceeded` cap.
@@ -334,7 +346,7 @@ impl zencodec::errors::CategorizedError for crate::detect::ProbeError {
 /// Bridge a bare [`PngError`] into the shared
 /// [`CodecError`](zencodec::CodecError) envelope (Pattern B).
 ///
-/// `.start_at()` begins the location trace; [`CodecError::of`] then reads the
+/// `at!()` begins the location trace; [`CodecError::of`] then reads the
 /// [`category`](zencodec::errors::CategorizedError::category) *and* the
 /// [`codec_name`](zencodec::errors::CategorizedError::codec_name) from the value, keeping
 /// the trace on the outside. With this, `?`/`.into()` on a bare `PngError`
@@ -348,8 +360,7 @@ impl zencodec::errors::CategorizedError for crate::detect::ProbeError {
 impl From<PngError> for At<zencodec::CodecError> {
     #[track_caller]
     fn from(e: PngError) -> Self {
-        use whereat::ErrorAtExt;
-        zencodec::CodecError::of(e.start_at())
+        zencodec::CodecError::of(whereat::at!(e))
     }
 }
 

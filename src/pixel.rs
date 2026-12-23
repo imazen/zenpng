@@ -90,7 +90,7 @@ pub(crate) fn view_from_imgref<P: PixelElement>(
         stride,
         default_spec_ref(P::LAYOUT),
     )
-    .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))
+    .map_err(crate::error::invalid_buffer)
 }
 
 pub(crate) fn view_from_imgref_mut<P: PixelElement>(
@@ -115,5 +115,5 @@ pub(crate) fn view_from_imgref_mut<P: PixelElement>(
         stride,
         default_spec_ref(P::LAYOUT),
     )
-    .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))
+    .map_err(crate::error::invalid_buffer)
 }

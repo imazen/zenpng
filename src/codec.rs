@@ -1883,8 +1883,7 @@ impl PngEncoder {
 
     /// Bind color before any output bytes are written.
     fn bind_color(&mut self, spec: &PixelFormat) -> Result<(), At<PngError>> {
-        spec.validate()
-            .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))?;
+        spec.validate().map_err(crate::error::invalid_buffer)?;
         let stored = Self::stored_color(spec)?;
         let written = self.written_color();
         if written != (None, None) {
@@ -4432,7 +4431,7 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
     }
 
     fn wrap_sink_error(err: zencodec::decode::SinkError) -> At<CodecError> {
-        CodecError::of(at!(PngError::Io(alloc::format!("sink error: {err}"))))
+        CodecError::of(sink_error(err))
     }
 
     #[cfg(feature = "controlled-decode")]
@@ -4597,9 +4596,13 @@ impl PngDecoder<'_> {
                 resolved,
                 Some(pulse),
             )
-            .map_err(|e| match *e.error() {
-                zenpixels_convert::ConvertError::Cancelled(r) => at!(PngError::from(r)),
-                _ => at!(PngError::InvalidBuffer(e.to_string())),
+            .map_err(|e| {
+                e.map_error(|e| match e {
+                    zenpixels_convert::ConvertError::Cancelled(r) => PngError::from(r),
+                    _ => PngError::InvalidBuffer(e.to_string()),
+                })
+                .at()
+                .at_crate(crate::at_crate_info())
             })?;
             info.width = pixels.width();
             info.height = pixels.height();
@@ -4654,7 +4657,7 @@ fn decoded_spec(
     use zenpixels::{CustomPrimaries, Gamma, IccColorSpace, RenderingIntent};
     let layout = spec.layout();
     let gray = layout.order().is_gray_family();
-    let invalid_format = |e: At<zenpixels::ColorError>| at!(PngError::InvalidBuffer(e.to_string()));
+    let invalid_format = crate::error::invalid_buffer::<zenpixels::ColorError>;
     let source_gray = matches!(info.color_type, 0 | 4);
     let alpha = spec.color().alpha();
     if let Some(cicp) = info.cicp.filter(|c| c.matrix_coefficients == 0) {
@@ -4770,7 +4773,20 @@ pub(crate) fn tag_decoded_pixels(
     pixels
         .relabel_format(spec)
         .map(|pixels| metadata.attach_owned(pixels))
-        .map_err(|e| at!(PngError::InvalidBuffer(e.to_string())))
+        .map_err(crate::error::invalid_buffer)
+}
+
+// SinkError erases its concrete type. Lift known traces into the outer
+// envelope, retaining every other boxed error (and its sources) intact.
+#[track_caller]
+fn sink_error(error: zencodec::decode::SinkError) -> At<PngError> {
+    match error.downcast::<At<zenpixels::BufferError>>() {
+        Ok(error) => error
+            .map_error(|cause| PngError::Sink(Box::new(cause)))
+            .at()
+            .at_crate(crate::at_crate_info()),
+        Err(error) => at!(PngError::Sink(error)),
+    }
 }
 
 /// Native row-streaming push decoder. Decodes PNG rows one at a time
@@ -4819,7 +4835,7 @@ fn push_decoder_native<'a>(
         .is_some_and(|output| !output.orientation_applied.is_identity());
     if interlaced || convert || needs_orient {
         return zencodec::helpers::copy_decode_to_sink(job, data, sink, preferred, |e| {
-            PngError::Io(alloc::format!("sink error: {e}")).into()
+            CodecError::of(sink_error(e))
         });
     }
 
@@ -4834,10 +4850,6 @@ fn push_decoder_native_noninterlaced<'a>(
     data: Cow<'a, [u8]>,
     sink: &mut dyn zencodec::decode::DecodeRowSink,
 ) -> Result<OutputInfo, At<PngError>> {
-    let wrap_sink = |e: zencodec::decode::SinkError| -> At<PngError> {
-        at!(PngError::Io(alloc::format!("sink error: {e}")))
-    };
-
     // Build effective config (limits + policy)
     let limits = job.limits.as_ref().unwrap_or(&job.config.limits);
     let png_config = PngDecodeConfig {
@@ -4892,7 +4904,7 @@ fn push_decoder_native_noninterlaced<'a>(
         )));
     }
 
-    sink.begin(w, h, descriptor.clone()).map_err(wrap_sink)?;
+    sink.begin(w, h, descriptor.clone()).map_err(sink_error)?;
     let max_rows = sink.max_buffer_rows().get();
     macro_rules! lend_rows {
         ($y:expr, $n:expr) => {
@@ -4902,7 +4914,7 @@ fn push_decoder_native_noninterlaced<'a>(
                 &descriptor,
                 &metadata,
             )
-            .map_err(wrap_sink)
+            .map_err(sink_error)
         };
     }
 
@@ -5047,7 +5059,7 @@ fn push_decoder_native_noninterlaced<'a>(
             Ok(())
         },
     )?;
-    sink.finish().map_err(wrap_sink)?;
+    sink.finish().map_err(sink_error)?;
 
     let has_alpha = descriptor.layout().order().has_alpha_slot();
     Ok(OutputInfo::full_decode(w, h, descriptor).with_alpha(has_alpha))
@@ -5401,10 +5413,14 @@ impl PngStreamingDecoder<'_> {
             &self.descriptor,
         )
         .map_err(|e| {
-            at!(PngError::Internal(
-                zencodec::errors::InternalKind::Bug,
-                alloc::format!("pixel slice: {e}")
-            ))
+            e.map_error(|e| {
+                PngError::Internal(
+                    zencodec::errors::InternalKind::Bug,
+                    alloc::format!("pixel slice: {e}"),
+                )
+            })
+            .at()
+            .at_crate(crate::at_crate_info())
         })?;
 
         Ok(Some((y, self.row_metadata.attach(slice))))
@@ -5518,7 +5534,7 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
     type Error = At<CodecError>;
 
     fn wrap_sink_error(err: zencodec::decode::SinkError) -> At<CodecError> {
-        PngError::Io(alloc::format!("sink error: {err}")).into()
+        CodecError::of(sink_error(err))
     }
 
     fn info(&self) -> &ImageInfo {
@@ -5639,7 +5655,7 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
                 let spec_ref = self.frame_spec.as_ref().expect("set above");
                 let view = view
                     .with_format(spec_ref)
-                    .map_err(|e| CodecError::of(at!(PngError::InvalidBuffer(e.to_string()))))?;
+                    .map_err(|e| CodecError::of(crate::error::invalid_buffer(e)))?;
                 self.row_metadata.attach(view)
             };
             self.failed = false;
@@ -6174,9 +6190,13 @@ fn check_truncation_policy(
 /// Returns `Cow::Borrowed` when rows are tightly packed (zero-copy),
 /// `Cow::Owned` when stride padding must be stripped.
 fn contiguous_bytes<'a>(pixels: &PixelView<'a>) -> Result<Cow<'a, [u8]>, At<PngError>> {
-    pixels.to_contiguous_bytes().map_err(|e| match e.error() {
-        zenpixels::BufferError::AllocationFailed => at!(PngError::OutOfMemory(e.to_string())),
-        _ => at!(PngError::InvalidBuffer(e.to_string())),
+    pixels.to_contiguous_bytes().map_err(|e| {
+        e.map_error(|e| match e {
+            zenpixels::BufferError::AllocationFailed => PngError::OutOfMemory(e.to_string()),
+            _ => PngError::InvalidBuffer(e.to_string()),
+        })
+        .at()
+        .at_crate(crate::at_crate_info())
     })
 }
 

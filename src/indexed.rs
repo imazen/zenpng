@@ -189,7 +189,9 @@ pub fn encode_indexed(
     let (buf, w, h) = img.to_contiguous_buf();
     let rgba: &[[u8; 4]] = bytemuck::cast_slice(buf.as_ref());
 
-    let result = quantizer.quantize_rgba(rgba, w, h)?;
+    let result = quantizer
+        .quantize_rgba(rgba, w, h)
+        .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
     encode_from_quantize_output(
         &result,
         width,
@@ -262,7 +264,9 @@ pub fn encode_auto(
 
     // Quantization path
     let rgba: &[[u8; 4]] = bytemuck::cast_slice(buf.as_ref());
-    let result = quantizer.quantize_rgba(rgba, w, _h)?;
+    let result = quantizer
+        .quantize_rgba(rgba, w, _h)
+        .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
 
     let original: &[Rgba<u8>] = bytemuck::cast_slice(buf.as_ref());
     let loss = compute_mean_delta_e(original, &result.palette_rgba, &result.indices);
@@ -473,7 +477,9 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
         })
         .collect();
 
-    let mf = quantizer.quantize_multi_frame(&frame_rgba, w, h)?;
+    let mf = quantizer
+        .quantize_multi_frame(&frame_rgba, w, h)
+        .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
 
     encode_apng_from_palette(
         frames,
@@ -566,7 +572,9 @@ pub fn encode_apng_auto(
         })
         .collect();
 
-    let mf = quantizer.quantize_multi_frame(&frame_rgba, w, h)?;
+    let mf = quantizer
+        .quantize_multi_frame(&frame_rgba, w, h)
+        .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
 
     // Per-frame quality gate check
     let mut worst_loss = 0.0_f64;
