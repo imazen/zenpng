@@ -103,17 +103,21 @@ struct ExactPalette {
 fn try_build_exact_palette(
     frame_pixels: &[&[u8]],
     pixels_per_frame: usize,
-) -> Option<ExactPalette> {
+    cancel: &dyn Stop,
+) -> crate::error::Result<Option<ExactPalette>> {
     let mut color_to_index: HashMap<[u8; 4], u8> = HashMap::with_capacity(257);
     let mut palette_rgba: Vec<[u8; 4]> = Vec::with_capacity(256);
 
     // First pass: collect unique colors across all frames
     for frame in frame_pixels {
         let rgba: &[[u8; 4]] = bytemuck::cast_slice(&frame[..pixels_per_frame * 4]);
-        for &color in rgba {
+        for (i, &color) in rgba.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            }
             if let std::collections::hash_map::Entry::Vacant(e) = color_to_index.entry(color) {
                 if palette_rgba.len() >= 256 {
-                    return None; // >256 unique colors
+                    return Ok(None); // >256 unique colors
                 }
                 let idx = palette_rgba.len() as u8;
                 e.insert(idx);
@@ -142,14 +146,21 @@ fn try_build_exact_palette(
     let mut frame_indices = Vec::with_capacity(frame_pixels.len());
     for frame in frame_pixels {
         let rgba: &[[u8; 4]] = bytemuck::cast_slice(&frame[..pixels_per_frame * 4]);
-        let indices: Vec<u8> = rgba.iter().map(|color| color_to_index[color]).collect();
+        let mut indices = Vec::new();
+        indices
+            .try_reserve_exact(pixels_per_frame)
+            .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
+        for chunk in rgba.chunks(4096) {
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            indices.extend(chunk.iter().map(|color| color_to_index[color]));
+        }
         frame_indices.push(indices);
     }
 
-    Some(ExactPalette {
+    Ok(Some(ExactPalette {
         palette_rgba,
         frame_indices,
-    })
+    }))
 }
 
 /// Result of [`encode_auto`], indicating which encoding path was chosen.
@@ -183,18 +194,20 @@ pub fn encode_indexed(
     encode_config: &EncodeConfig,
     quantizer: &dyn Quantizer,
     metadata: Option<&Metadata>,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
+    let deadline = encode_config.compression_deadline();
     crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     let (bound, meta) = encode::bind_view(&img, encode_config, metadata)?;
     let (encode_config, metadata) = (&bound, meta.as_ref());
     let (width, height) = (img.width(), img.height());
     let result = quantizer
-        .quantize_rgba(img.reborrow())
+        .quantize_rgba(img.reborrow(), pulse)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
-    result.validate(img.format(), img.tight_byte_len() / 4)?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    result.validate(img.format(), img.tight_byte_len() / 4, cancel)?;
     encode_from_quantize_output(
         &result,
         width,
@@ -229,18 +242,19 @@ pub fn encode_auto(
     quantizer: &dyn Quantizer,
     gate: QualityGate,
     metadata: Option<&Metadata>,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<AutoEncodeResult> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
+    let deadline = encode_config.compression_deadline();
     crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     let (bound, meta) = encode::bind_view(&img, encode_config, metadata)?;
     let (encode_config, metadata) = (&bound, meta.as_ref());
     let (width, height) = (img.width(), img.height());
-    let buf = crate::codec::contiguous_bytes(&img)?;
+    let buf = encode::packed_bytes(&img, cancel)?;
     let pixel_bytes = buf.as_ref();
     // Fast path: if ≤256 unique colors, use exact palette (zero quality loss)
-    if let Some(exact) = try_build_exact_palette(&[pixel_bytes], pixel_bytes.len() / 4) {
+    if let Some(exact) = try_build_exact_palette(&[pixel_bytes], pixel_bytes.len() / 4, cancel)? {
         return encode_exact_palette_result(
             &exact,
             0,
@@ -270,12 +284,13 @@ pub fn encode_auto(
     // Quantization path
 
     let result = quantizer
-        .quantize_rgba(img.reborrow())
+        .quantize_rgba(img.reborrow(), pulse)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
-    result.validate(img.format(), img.tight_byte_len() / 4)?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    result.validate(img.format(), img.tight_byte_len() / 4, cancel)?;
 
     let original: &[Rgba<u8>] = bytemuck::cast_slice(buf.as_ref());
-    let loss = compute_mean_delta_e(original, &result.palette_rgba, &result.indices);
+    let loss = compute_mean_delta_e(original, &result.palette_rgba, &result.indices, cancel)?;
 
     if gate.check(&result, loss) {
         let data = encode_from_quantize_output(
@@ -296,7 +311,7 @@ pub fn encode_auto(
             butteraugli_estimate: result.butteraugli_estimate,
         })
     } else {
-        let data = encode::encode_rgba8(img, metadata, encode_config, cancel, deadline)?;
+        let data = encode::encode_rgba8(img, metadata, encode_config, pulse)?;
         Ok(AutoEncodeResult {
             data,
             indexed: false,
@@ -399,10 +414,8 @@ pub struct ApngEncodeParams<'a> {
     pub quantizer: &'a dyn Quantizer,
     /// Optional PNG metadata (gAMA, sRGB, cHRM, iCCP, etc.).
     pub metadata: Option<&'a Metadata>,
-    /// Cancellation token.
-    pub cancel: &'a dyn Stop,
-    /// Deadline/timeout token.
-    pub deadline: &'a dyn Stop,
+    /// Optional progress and cancellation for the entire animation.
+    pub pulse: Option<&'a dyn how_far::Pulse>,
 }
 
 /// Encode canvas-sized RGBA8 frames into an indexed APNG with any [`Quantizer`].
@@ -415,7 +428,9 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
     let first = encode::canvas(frames)?;
     crate::pixel::require_layout(first.format(), SampleLayout::RGBA8)?;
     let (width, height) = (first.width(), first.height());
-    let (cancel, deadline) = (params.cancel, params.deadline);
+    let pulse = params.pulse;
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
+    let deadline = params.config.encode.compression_deadline();
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     let (encode, meta) = encode::bind_view(first, &params.config.encode, params.metadata)?;
     let config = &encode::ApngEncodeConfig {
@@ -426,12 +441,12 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
     let pixels_per_frame = first.tight_byte_len() / 4;
     let storage = frames
         .iter()
-        .map(|f| crate::codec::contiguous_bytes(&f.pixels))
+        .map(|f| encode::packed_bytes(&f.pixels, cancel))
         .collect::<crate::error::Result<Vec<_>>>()?;
 
     // Fast path: ≤256 unique colors across all frames
     let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
-    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame) {
+    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame, cancel)? {
         return encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
@@ -460,9 +475,10 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
     let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
 
     let mf = quantizer
-        .quantize_multi_frame(&frame_rgba)
+        .quantize_multi_frame(&frame_rgba, pulse)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
-    mf.validate(first.format(), pixels_per_frame, frames.len())?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    mf.validate(first.format(), pixels_per_frame, frames.len(), cancel)?;
 
     encode_apng_from_palette(
         frames,
@@ -493,7 +509,9 @@ pub fn encode_apng_auto(
     let first = encode::canvas(frames)?;
     crate::pixel::require_layout(first.format(), SampleLayout::RGBA8)?;
     let (width, height) = (first.width(), first.height());
-    let (cancel, deadline) = (params.cancel, params.deadline);
+    let pulse = params.pulse;
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
+    let deadline = params.config.encode.compression_deadline();
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     let (encode, meta) = encode::bind_view(first, &params.config.encode, params.metadata)?;
     let config = &encode::ApngEncodeConfig {
@@ -504,12 +522,12 @@ pub fn encode_apng_auto(
     let pixels_per_frame = first.tight_byte_len() / 4;
     let storage = frames
         .iter()
-        .map(|f| crate::codec::contiguous_bytes(&f.pixels))
+        .map(|f| encode::packed_bytes(&f.pixels, cancel))
         .collect::<crate::error::Result<Vec<_>>>()?;
 
     // Fast path: ≤256 unique colors (zero loss)
     let frame_pixel_slices: Vec<&[u8]> = storage.iter().map(|buf| buf.as_ref()).collect();
-    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame) {
+    if let Some(exact) = try_build_exact_palette(&frame_pixel_slices, pixels_per_frame, cancel)? {
         let data = encode_apng_from_palette(
             frames,
             &exact.palette_rgba,
@@ -556,9 +574,10 @@ pub fn encode_apng_auto(
     let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
 
     let mf = quantizer
-        .quantize_multi_frame(&frame_rgba)
+        .quantize_multi_frame(&frame_rgba, pulse)
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
-    mf.validate(first.format(), pixels_per_frame, frames.len())?;
+    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+    mf.validate(first.format(), pixels_per_frame, frames.len(), cancel)?;
 
     // Per-frame quality gate check
     let mut worst_loss = 0.0_f64;
@@ -570,7 +589,7 @@ pub fn encode_apng_auto(
         cancel.check().map_err(|e| at!(PngError::from(e)))?;
 
         let frame_pixels: &[Rgba<u8>] = bytemuck::cast_slice(frame_pixel_slices[i]);
-        let frame_loss = compute_mean_delta_e(frame_pixels, &mf.palette_rgba, indices);
+        let frame_loss = compute_mean_delta_e(frame_pixels, &mf.palette_rgba, indices, cancel)?;
 
         let frame_output = QuantizeOutput {
             format: mf.format.clone(),
@@ -583,7 +602,7 @@ pub fn encode_apng_auto(
 
         if !gate.check(&frame_output, frame_loss) {
             // Frame failed — bail to truecolor
-            let data = crate::encode::encode_apng(frames, config, metadata, cancel, deadline)?;
+            let data = crate::encode::encode_apng(frames, config, metadata, pulse)?;
             return Ok(AutoEncodeResult {
                 data,
                 indexed: false,
@@ -684,9 +703,14 @@ fn srgb_u8_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
 /// Mean OKLab ΔE between original and quantized pixels, alpha-aware via dual-background
 /// compositing: each pixel is composited against black and white, and the max ΔE of the
 /// two is used. This makes alpha mismatches visible as color differences.
-fn compute_mean_delta_e(original: &[Rgba<u8>], palette_rgba: &[[u8; 4]], indices: &[u8]) -> f64 {
+fn compute_mean_delta_e(
+    original: &[Rgba<u8>],
+    palette_rgba: &[[u8; 4]],
+    indices: &[u8],
+    cancel: &dyn Stop,
+) -> crate::error::Result<f64> {
     if original.is_empty() {
-        return 0.0;
+        return Ok(0.0);
     }
 
     // Precompute OKLab for all palette entries composited against black and white
@@ -708,6 +732,9 @@ fn compute_mean_delta_e(original: &[Rgba<u8>], palette_rgba: &[[u8; 4]], indices
     let mut sum = 0.0_f64;
     let mut count = 0usize;
     for (pixel, &idx) in original.iter().zip(indices.iter()) {
+        if count.is_multiple_of(4096) {
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        }
         let idx = idx as usize;
 
         let (ob_r, ob_g, ob_b) = composite_over_black(pixel.r, pixel.g, pixel.b, pixel.a);
@@ -729,9 +756,9 @@ fn compute_mean_delta_e(original: &[Rgba<u8>], palette_rgba: &[[u8; 4]], indices
     }
 
     if count == 0 {
-        return 0.0;
+        return Ok(0.0);
     }
-    sum / count as f64
+    Ok(sum / count as f64)
 }
 
 /// Composite RGBA over black background → resulting sRGB u8.
@@ -890,8 +917,7 @@ mod tests {
             &config,
             &*quantizer,
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(!encoded.is_empty());
@@ -900,12 +926,8 @@ mod tests {
         assert_eq!(&encoded[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
         // Full decode roundtrip through zenpng
-        let decoded = crate::decode::decode(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&encoded, &crate::decode::PngDecodeConfig::none(), None).unwrap();
         assert_eq!(decoded.info.width, 4);
         assert_eq!(decoded.info.height, 4);
     }
@@ -934,16 +956,11 @@ mod tests {
             &config,
             &*quantizer,
             Some(&meta),
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded = crate::decode::decode(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&encoded, &crate::decode::PngDecodeConfig::none(), None).unwrap();
         assert_eq!(decoded.info.width, 4);
         assert_eq!(decoded.info.height, 4);
 
@@ -981,16 +998,12 @@ mod tests {
                 &config,
                 &*quantizer,
                 None,
-                &enough::Unstoppable,
-                &enough::Unstoppable,
+                None,
             )
             .unwrap();
-            let decoded = crate::decode::decode(
-                &encoded,
-                &crate::decode::PngDecodeConfig::none(),
-                &enough::Unstoppable,
-            )
-            .unwrap();
+            let decoded =
+                crate::decode::decode(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                    .unwrap();
             assert_eq!(decoded.info.width, 4);
             assert_eq!(decoded.info.height, 4);
         }
@@ -1009,8 +1022,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxDeltaE(0.02),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(
@@ -1023,12 +1035,9 @@ mod tests {
         );
 
         // Verify it decodes correctly
-        let decoded = crate::decode::decode(
-            &result.data,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&result.data, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.info.width, 4);
         assert_eq!(decoded.info.height, 4);
     }
@@ -1046,8 +1055,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(
@@ -1085,16 +1093,12 @@ mod tests {
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded = crate::decode::decode(
-            &result.data,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&result.data, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.info.width, 16);
         assert_eq!(decoded.info.height, 16);
     }
@@ -1123,8 +1127,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxDeltaE(0.10),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(
@@ -1138,12 +1141,9 @@ mod tests {
             result.quality_loss
         );
 
-        let decoded = crate::decode::decode(
-            &result.data,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&result.data, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.info.width, 64);
         assert_eq!(decoded.info.height, 64);
     }
@@ -1163,20 +1163,15 @@ mod tests {
             &config,
             &quantizer,
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(!encoded.is_empty());
 
         assert_eq!(&encoded[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 
-        let decoded = crate::decode::decode(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&encoded, &crate::decode::PngDecodeConfig::none(), None).unwrap();
         assert_eq!(decoded.info.width, 4);
         assert_eq!(decoded.info.height, 4);
     }
@@ -1207,8 +1202,7 @@ mod tests {
             &config,
             &q_standard,
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
 
@@ -1219,23 +1213,15 @@ mod tests {
             &config,
             &q_joint,
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
 
-        let dec_standard = crate::decode::decode(
-            &standard,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
-        let dec_joint = crate::decode::decode(
-            &joint,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let dec_standard =
+            crate::decode::decode(&standard, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
+        let dec_joint =
+            crate::decode::decode(&joint, &crate::decode::PngDecodeConfig::none(), None).unwrap();
         assert_eq!(dec_standard.info.width, 64);
         assert_eq!(dec_joint.info.width, 64);
 
@@ -1265,8 +1251,7 @@ mod tests {
             &quantizer,
             QualityGate::MaxDeltaE(0.02),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(
@@ -1274,12 +1259,9 @@ mod tests {
             "few-color image should use indexed encoding"
         );
 
-        let decoded = crate::decode::decode(
-            &result.data,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&result.data, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.info.width, 4);
         assert_eq!(decoded.info.height, 4);
     }
@@ -1298,8 +1280,7 @@ mod tests {
                 &config,
                 &q_std,
                 None,
-                &enough::Unstoppable,
-                &enough::Unstoppable,
+                None,
             )
             .unwrap();
 
@@ -1312,8 +1293,7 @@ mod tests {
                 &config,
                 &q_joint,
                 None,
-                &enough::Unstoppable,
-                &enough::Unstoppable,
+                None,
             )
             .unwrap();
 
@@ -1354,12 +1334,9 @@ mod tests {
         for path in &paths {
             if std::path::Path::new(path.as_str()).exists() {
                 let data = std::fs::read(path).unwrap();
-                let decoded = crate::decode::decode(
-                    &data,
-                    &crate::decode::PngDecodeConfig::none(),
-                    &enough::Unstoppable,
-                )
-                .unwrap();
+                let decoded =
+                    crate::decode::decode(&data, &crate::decode::PngDecodeConfig::none(), None)
+                        .unwrap();
                 let name = std::path::Path::new(path)
                     .file_stem()
                     .unwrap()
@@ -1411,8 +1388,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxDeltaE(0.0),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
 
@@ -1422,12 +1398,9 @@ mod tests {
         assert_eq!(result.ssim2_estimate, Some(100.0));
         assert_eq!(result.butteraugli_estimate, Some(0.0));
 
-        let decoded = crate::decode::decode(
-            &result.data,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&result.data, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         let decoded_rgba = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
             &decoded.pixels,
             zenpixels::PixelFormat::RGBA8_SRGB,
@@ -1534,8 +1507,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxMpe(0.008),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(result.indexed);
@@ -1556,8 +1528,7 @@ mod tests {
             &*quantizer,
             QualityGate::MinSsim2(85.0),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(result.indexed);
@@ -1591,8 +1562,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxMpe(1.0), // very lenient
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         // Should have MPE metric populated
@@ -1626,8 +1596,7 @@ mod tests {
             &*quantizer,
             QualityGate::MaxMpe(0.0),
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
         assert!(!result.indexed, "should fall back to truecolor");
@@ -1646,16 +1615,12 @@ mod tests {
             &config,
             &*quantizer,
             None,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded = crate::decode::decode(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode(&encoded, &crate::decode::PngDecodeConfig::strict(), None)
+                .unwrap();
         assert_eq!(decoded.info.width, 4);
     }
 
@@ -1706,8 +1671,7 @@ mod tests {
             config: &config,
             quantizer: &*quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let encoded = encode_apng_indexed(&params).unwrap();
         assert!(!encoded.is_empty());
@@ -1749,8 +1713,7 @@ mod tests {
             config: &config,
             quantizer: &*quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let result = encode_apng_auto(&params, QualityGate::MaxDeltaE(0.02)).unwrap();
         assert!(result.indexed, "2-color APNG should use indexed");
@@ -1767,8 +1730,7 @@ mod tests {
             config: &config,
             quantizer: &*quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let result = encode_apng_auto(&params, QualityGate::MaxDeltaE(0.02));
         assert!(result.is_err());
@@ -1778,7 +1740,7 @@ mod tests {
 
     #[test]
     fn delta_e_empty_returns_zero() {
-        let result = compute_mean_delta_e(&[], &[], &[]);
+        let result = compute_mean_delta_e(&[], &[], &[], &how_far::NoPulse).unwrap();
         assert_eq!(result, 0.0);
     }
 
@@ -1792,7 +1754,7 @@ mod tests {
         }];
         let palette = vec![[128, 64, 32, 255]];
         let indices = vec![0];
-        let result = compute_mean_delta_e(&pixels, &palette, &indices);
+        let result = compute_mean_delta_e(&pixels, &palette, &indices, &how_far::NoPulse).unwrap();
         assert!(result < 1e-10);
     }
 
@@ -1807,7 +1769,7 @@ mod tests {
         }];
         let palette = vec![[200, 100, 50, 0]]; // fully transparent
         let indices = vec![0];
-        let result = compute_mean_delta_e(&pixels, &palette, &indices);
+        let result = compute_mean_delta_e(&pixels, &palette, &indices, &how_far::NoPulse).unwrap();
         // Opaque vs transparent must produce significant ΔE
         assert!(
             result > 0.1,
@@ -1826,7 +1788,7 @@ mod tests {
         }];
         let palette = vec![[0, 255, 0, 0]]; // different RGB but both alpha=0
         let indices = vec![0];
-        let result = compute_mean_delta_e(&pixels, &palette, &indices);
+        let result = compute_mean_delta_e(&pixels, &palette, &indices, &how_far::NoPulse).unwrap();
         assert!(
             result < 1e-10,
             "transparent pixels should match regardless of RGB, got {result}"
@@ -1858,7 +1820,7 @@ mod tests {
         ];
         let palette = vec![[0, 0, 0, 255], [255, 255, 255, 255]];
         let indices = vec![0, 1]; // only 2 indices for 3 pixels
-        let result = compute_mean_delta_e(&pixels, &palette, &indices);
+        let result = compute_mean_delta_e(&pixels, &palette, &indices, &how_far::NoPulse).unwrap();
         // Both matched pixels are exact matches → ΔE should be ~0
         assert!(
             result < 1e-10,

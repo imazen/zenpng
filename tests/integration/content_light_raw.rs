@@ -1,5 +1,4 @@
 //! Preserve PNG's full cLLI range through the native API and check it independently.
-use enough::Unstoppable;
 use imgref::ImgRef;
 use zenpng::{ApngEncodeConfig, ApngFrameInput, Compression, EncodeConfig, PngDecodeConfig};
 
@@ -25,8 +24,7 @@ fn exact_content_light_static_and_animation() {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let anim = zenpng::encode_apng(
@@ -64,17 +62,15 @@ fn exact_content_light_static_and_animation() {
             ],
             &ApngEncodeConfig::default().with_encode(config.clone()),
             None,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         for bytes in [&still, &anim] {
             let info = zenpng::probe(bytes).unwrap();
             assert_eq!(info.content_light_level_raw, Some(raw));
-            let decoded = zenpng::decode(bytes, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let decoded = zenpng::decode(bytes, &PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(decoded.info.content_light_level_raw, Some(raw));
-            let decoded =
-                zenpng::decode_apng(bytes, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let decoded = zenpng::decode_apng(bytes, &PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(decoded.info.content_light_level_raw, Some(raw));
             let mut oracle = png::Decoder::new(std::io::Cursor::new(bytes))
                 .read_info()
@@ -109,8 +105,7 @@ fn exact_content_light_static_and_animation() {
             .unwrap(),
             None,
             &reset,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         assert_eq!(

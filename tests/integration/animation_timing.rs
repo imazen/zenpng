@@ -1,4 +1,3 @@
-use enough::Unstoppable;
 use std::borrow::Cow;
 use zencodec::animation::FrameDuration;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
@@ -116,7 +115,7 @@ fn native_zero_denominator_means_centiseconds_without_rounding() {
         ),
     ];
     let config = zenpng::ApngEncodeConfig::default();
-    let encoded = zenpng::encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable).unwrap();
+    let encoded = zenpng::encode_apng(&frames, &config, None, None).unwrap();
     let mut decoder = PngDecoderConfig::new()
         .job()
         .animation_frame_decoder(Cow::Borrowed(&encoded), &[])

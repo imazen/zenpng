@@ -2,7 +2,6 @@
 ///
 /// Tries many filter/compression combos and reports sizes.
 /// Usage: cargo run --release --features zopfli --example single_image_lab [-- /path/to/image.png]
-use enough::Unstoppable;
 use std::path::Path;
 
 fn main() {
@@ -21,7 +20,7 @@ fn main() {
     );
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
 
     let bpp = decoded.pixels.format().layout().bytes_per_pixel();

@@ -175,11 +175,11 @@ fn main() {
 
         // ── Serial reference: production decoder ──
         let cfg = zenpng::PngDecodeConfig::default();
-        let reference = zenpng::decode(&b, &cfg, &Unstoppable).unwrap();
+        let reference = zenpng::decode(&b, &cfg, None).unwrap();
         let mut t_full = Vec::new();
         for _ in 0..iters {
             let t = Instant::now();
-            let o = zenpng::decode(&b, &cfg, &Unstoppable).unwrap();
+            let o = zenpng::decode(&b, &cfg, None).unwrap();
             t_full.push(t.elapsed());
             std::hint::black_box(o);
         }

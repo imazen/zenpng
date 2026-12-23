@@ -8,17 +8,16 @@
 //!
 //! ```no_run
 //! use zenpng::{decode, probe, encode_rgb8, EncodeConfig, PngDecodeConfig};
-//! use enough::Unstoppable;
 //! use zenpixels::{PixelView, PixelFormat};
 //!
 //! // Decode
 //! let data: &[u8] = &[]; // your PNG bytes
-//! let output = decode(data, &PngDecodeConfig::default(), &Unstoppable)?;
+//! let output = decode(data, &PngDecodeConfig::default(), None)?;
 //! println!("{}x{}", output.info.width, output.info.height);
 //!
 //! // Encode
 //! let pixels = PixelView::from_bytes(&[0; 192], 8, 8, PixelFormat::RGB8_SRGB).unwrap();
-//! let encoded = encode_rgb8(pixels, None, &EncodeConfig::default(), &Unstoppable, &Unstoppable)?;
+//! let encoded = encode_rgb8(pixels, None, &EncodeConfig::default(), None)?;
 //! # Ok::<(), whereat::At<zenpng::PngError>>(())
 //! ```
 //!

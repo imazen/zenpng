@@ -9,7 +9,6 @@
 
 use std::time::{Duration, Instant};
 
-use zenflate::Unstoppable;
 use zenpng::{PngDecodeConfig, decode};
 
 fn median(mut v: Vec<Duration>) -> f64 {
@@ -30,7 +29,7 @@ fn main() {
     for path in &args {
         let data = std::fs::read(path).unwrap();
         let serial_cfg = PngDecodeConfig::default().with_max_threads(1);
-        let reference = decode(&data, &serial_cfg, &Unstoppable).unwrap();
+        let reference = decode(&data, &serial_cfg, None).unwrap();
         let ref_bytes = reference
             .pixels
             .as_view()
@@ -44,7 +43,7 @@ fn main() {
             let cfg = PngDecodeConfig::default().with_max_threads(threads);
             // Identity once, outside the timed loop (the 20 MB copy + compare
             // would otherwise change which pages the allocator hands back).
-            let out = decode(&data, &cfg, &Unstoppable).unwrap();
+            let out = decode(&data, &cfg, None).unwrap();
             if out
                 .pixels
                 .as_view()
@@ -59,7 +58,7 @@ fn main() {
             let mut times = Vec::with_capacity(iters);
             for _ in 0..iters {
                 let t = Instant::now();
-                let out = decode(&data, &cfg, &Unstoppable).unwrap();
+                let out = decode(&data, &cfg, None).unwrap();
                 times.push(t.elapsed());
                 drop(out);
             }

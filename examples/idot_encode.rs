@@ -7,7 +7,6 @@
 use std::time::Instant;
 
 use imgref::ImgVec;
-use zenflate::Unstoppable;
 use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgba8};
 
 fn main() {
@@ -18,12 +17,7 @@ fn main() {
     println!("file\teffort\tsegments\tbytes\tdelta_vs_1\tencode_ms\tidot_written\troundtrip_ok");
     for path in &args[2..] {
         let data = std::fs::read(path).unwrap();
-        let dec = decode(
-            &data,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        )
-        .unwrap();
+        let dec = decode(&data, &PngDecodeConfig::default().with_max_threads(1), None).unwrap();
         let w = dec.info.width as usize;
         let h = dec.info.height as usize;
         let bytes = dec
@@ -70,8 +64,7 @@ fn main() {
                     .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             let ms = t.elapsed().as_secs_f64() * 1e3;
@@ -79,7 +72,7 @@ fn main() {
                 base = png.len();
             }
             let has_idot = png.windows(4).any(|w| w == b"iDOT");
-            let back = decode(&png, &PngDecodeConfig::default(), &Unstoppable).unwrap();
+            let back = decode(&png, &PngDecodeConfig::default(), None).unwrap();
             // The encoder may downcast (e.g. opaque RGBA -> RGB), so compare
             // every segment count against the unsegmented encode's decode.
             let px = back

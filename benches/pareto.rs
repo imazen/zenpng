@@ -49,7 +49,6 @@
 use std::path::PathBuf;
 
 use zenbench::prelude::*;
-use zenflate::Unstoppable;
 
 fn env_list(name: &str, default: &[u32]) -> Vec<u32> {
     // Unset: the default list. Set but empty: no arms.
@@ -101,7 +100,7 @@ fn size_line(group: &str, arm: &str, bytes: usize) {
 
 fn zenpng_decode(data: &[u8], threads: usize) -> zenpng::PngDecodeOutput {
     let cfg = zenpng::PngDecodeConfig::default().with_max_threads(threads);
-    zenpng::decode(data, &cfg, &Unstoppable).unwrap()
+    zenpng::decode(data, &cfg, None).unwrap()
 }
 
 fn png_decode(data: &[u8]) -> Vec<u8> {
@@ -156,8 +155,7 @@ fn zenpng_encode(img: Img, cfg: &zenpng::EncodeConfig) -> Vec<u8> {
             .unwrap(),
             None,
             cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     } else {
         let p: &[rgb::Rgb<u8>] = bytemuck::cast_slice(img.px);
@@ -169,8 +167,7 @@ fn zenpng_encode(img: Img, cfg: &zenpng::EncodeConfig) -> Vec<u8> {
             .unwrap(),
             None,
             cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     }
     .unwrap()
@@ -513,24 +510,21 @@ fn idot_reencode(data: &[u8]) -> Option<Vec<u8>> {
             zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
         zenpng::encode_rgba8(
             zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
             None,
             &cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
         zenpng::encode_gray8(
             zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
             None,
             &cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     } else {
         let i = px.as_view().as_imgref::<rgb::Rgb<u16>>().ok()?;
@@ -538,8 +532,7 @@ fn idot_reencode(data: &[u8]) -> Option<Vec<u8>> {
             zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &cfg,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
     }
     .unwrap();

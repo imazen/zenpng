@@ -24,7 +24,6 @@
 use std::fs;
 use std::time::Instant;
 
-use enough::Unstoppable;
 use imgref::Img;
 use rgb::{Rgb, Rgba};
 use zenpng::{Compression, EncodeConfig};
@@ -150,8 +149,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (16, _) => {
@@ -176,8 +174,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (_, "rgba") => {
@@ -200,8 +197,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             _ => {
@@ -223,8 +219,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &cfg,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
         };
@@ -252,7 +247,7 @@ fn main() {
         let data = fs::read(outp).expect("read png");
         let (b0, t0) = (vmhwm_kb(), Instant::now());
         let (cu0, cs0) = cpu_ticks();
-        let out = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), &Unstoppable)
+        let out = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), None)
             .expect("decode failed");
         let wall = t0.elapsed();
         let (cu1, cs1) = cpu_ticks();

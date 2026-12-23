@@ -1,4 +1,3 @@
-use enough::Unstoppable;
 use zenpixels::{ChannelOrder, SampleType};
 
 /// Time each compression level on a single image.
@@ -12,7 +11,7 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
 
     let levels = [
         ("Fastest", zenpng::Compression::Fastest),
@@ -63,8 +62,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -80,8 +78,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             _ => panic!("unsupported format: {:?}", desc),

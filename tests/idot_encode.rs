@@ -6,7 +6,6 @@
 
 use imgref::ImgVec;
 use rgb::Rgba;
-use zenflate::Unstoppable;
 use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgba8};
 
 /// Varied RGBA content: blocky gradients plus a noise band (not trivially
@@ -85,8 +84,7 @@ fn segment_count_follows_size_rule() {
             .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     assert!(idot_table(&png).is_none());
@@ -97,8 +95,7 @@ fn segment_count_follows_size_rule() {
         zenpixels::PixelView::from_imgref(big.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let t = idot_table(&png).expect("iDOT expected");
@@ -120,8 +117,7 @@ fn zero_or_one_segment_leaves_output_unchanged() {
                 .unwrap(),
             None,
             &base,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         for n in [0u32, 1] {
@@ -130,8 +126,7 @@ fn zero_or_one_segment_leaves_output_unchanged() {
                     .unwrap(),
                 None,
                 &base.clone().with_decode_segments(n),
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             assert_eq!(a, b, "effort {effort}, segments {n}");
@@ -154,8 +149,7 @@ fn segmented_output_roundtrips_everywhere() {
                     .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             let table = idot_table(&png).expect("iDOT expected");
@@ -176,18 +170,9 @@ fn segmented_output_roundtrips_everywhere() {
             // zenpng serial and parallel.
             #[cfg(feature = "_dev")]
             let before = zenpng::__idot_stats();
-            let serial = decode(
-                &png,
-                &PngDecodeConfig::strict().with_max_threads(1),
-                &Unstoppable,
-            )
-            .unwrap();
-            let par = decode(
-                &png,
-                &PngDecodeConfig::strict().with_max_threads(0),
-                &Unstoppable,
-            )
-            .unwrap();
+            let serial =
+                decode(&png, &PngDecodeConfig::strict().with_max_threads(1), None).unwrap();
+            let par = decode(&png, &PngDecodeConfig::strict().with_max_threads(0), None).unwrap();
             assert_eq!(
                 serial
                     .pixels
@@ -227,8 +212,7 @@ fn effort_zero_stays_unsegmented() {
         zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     assert!(idot_table(&png).is_none());
@@ -255,8 +239,7 @@ fn parallel_strip_segments_roundtrip_everywhere() {
                     .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             let table = idot_table(&png).expect("iDOT expected");
@@ -266,12 +249,7 @@ fn parallel_strip_segments_roundtrip_everywhere() {
             #[cfg(feature = "_dev")]
             let before = zenpng::__idot_stats();
             for t in [1, 0] {
-                let d = decode(
-                    &png,
-                    &PngDecodeConfig::strict().with_max_threads(t),
-                    &Unstoppable,
-                )
-                .unwrap();
+                let d = decode(&png, &PngDecodeConfig::strict().with_max_threads(t), None).unwrap();
                 assert_eq!(
                     d.pixels
                         .as_view()
@@ -301,8 +279,7 @@ fn parallel_strip_segments_roundtrip_everywhere() {
             &EncodeConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(3),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let growth = outs[0].len() as f64 / serial.len() as f64;

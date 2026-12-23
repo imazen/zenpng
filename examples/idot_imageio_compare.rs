@@ -16,7 +16,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use zenflate::Unstoppable;
 use zenpng::{PngDecodeConfig, decode};
 
 #[path = "../tests/common/imageio.rs"]
@@ -95,17 +94,9 @@ fn main() {
             continue;
         };
         let data = std::fs::read(&path).unwrap();
-        let serial = decode(
-            &data,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        );
+        let serial = decode(&data, &PngDecodeConfig::default().with_max_threads(1), None);
         zenpng::__set_idot_min_bytes(1);
-        let par = decode(
-            &data,
-            &PngDecodeConfig::default().with_max_threads(0),
-            &Unstoppable,
-        );
+        let par = decode(&data, &PngDecodeConfig::default().with_max_threads(0), None);
         zenpng::__set_idot_min_bytes(0);
         let par_eq = match (&serial, &par) {
             (Ok(s), Ok(p)) => {

@@ -76,11 +76,7 @@ fn load_corpus() -> Vec<DecodedApng> {
             Ok(d) => d,
             Err(_) => continue,
         };
-        let decoded = match zenpng::decode_apng(
-            &data,
-            &zenpng::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        ) {
+        let decoded = match zenpng::decode_apng(&data, &zenpng::PngDecodeConfig::none(), None) {
             Ok(d) => d,
             Err(_) => continue,
         };
@@ -200,8 +196,7 @@ fn bench_corpus(
             config: &config,
             quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let result = match encode_apng_auto(&apng_params, gate) {
             Ok(r) => r,

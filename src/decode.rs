@@ -2,7 +2,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use enough::Stop;
+use how_far::Pulse;
 use zencodec::Cicp;
 use zenpixels::PixelBuf;
 use zenpixels::hdr::{ContentLightLevel, MasteringDisplay};
@@ -304,12 +304,13 @@ impl PngDecodeConfig {
     pub fn decode_rgba8(
         &self,
         data: &[u8],
-        cancel: &dyn enough::Stop,
+        pulse: Option<&dyn Pulse>,
     ) -> crate::error::Result<PixelBuf> {
-        let decoded = decode(data, self, cancel)?;
+        let decoded = decode(data, self, pulse)?;
         let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
             .map_err(crate::error::invalid_buffer)?;
-        cancel
+        pulse
+            .unwrap_or(&how_far::NoPulse)
             .check()
             .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
         Ok(rgba)
@@ -499,14 +500,14 @@ pub fn probe(data: &[u8]) -> crate::error::Result<PngInfo> {
 /// Preserves 16-bit depth when present in the source. Expands indexed
 /// and sub-8-bit formats to their natural RGB/RGBA/Gray equivalents.
 ///
-/// The `cancel` signal is checked between rows; pass `&Unstoppable` when
-/// cancellation is not needed.
+/// Pass a pulse to report progress and check cancellation between rows, or None.
 pub fn decode(
     data: &[u8],
     config: &PngDecodeConfig,
-    cancel: &dyn Stop,
+    pulse: Option<&dyn Pulse>,
 ) -> crate::error::Result<PngDecodeOutput> {
-    let mut output = crate::decoder::decode_png(data, config, cancel)?;
+    let mut output =
+        crate::decoder::decode_png_with_pulse(data, config, pulse.unwrap_or(&how_far::NoPulse))?;
     let icc = output
         .info
         .icc_profile
@@ -562,14 +563,16 @@ pub struct ApngDecodeOutput {
 pub fn decode_apng(
     data: &[u8],
     config: &PngDecodeConfig,
-    cancel: &dyn Stop,
+    pulse: Option<&dyn Pulse>,
 ) -> crate::error::Result<ApngDecodeOutput> {
+    let active = pulse.unwrap_or(&how_far::NoPulse);
+    active.check().map_err(|e| at!(PngError::from(e)))?;
     // Check if this is actually an APNG (with the decode's own CRC policy,
     // so probing doesn't reject a file `decode` accepts).
     let probe_info = crate::decoder::probe_png_with(data, config.skip_critical_chunk_crc)?;
     if !probe_info.sequence.is_animation() {
         // Non-animated PNG: decode normally, wrap as single frame
-        let output = decode(data, config, cancel)?;
+        let output = decode(data, config, pulse)?;
         let frame = ApngFrame {
             pixels: output.pixels,
             frame_info: ApngFrameInfo {
@@ -585,7 +588,7 @@ pub fn decode_apng(
         });
     }
 
-    let mut result = crate::decoder::apng::decode_apng_composed(data, config, cancel)?;
+    let mut result = crate::decoder::apng::decode_apng_composed_with_pulse(data, config, active)?;
 
     let info = crate::decoder::build_png_info(&result.ihdr, &mut result.ancillary);
 
@@ -698,7 +701,7 @@ mod tests {
     #[test]
     fn limits_default_rejects_oversized() {
         let png = craft_ihdr_png(65535, 65535, 6, 8);
-        let result = decode(&png, &PngDecodeConfig::default(), &enough::Unstoppable);
+        let result = decode(&png, &PngDecodeConfig::default(), None);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -710,7 +713,7 @@ mod tests {
     #[test]
     fn limits_none_skips_checks() {
         let png = craft_ihdr_png(65535, 65535, 6, 8);
-        let result = decode(&png, &PngDecodeConfig::none(), &enough::Unstoppable);
+        let result = decode(&png, &PngDecodeConfig::none(), None);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -723,7 +726,7 @@ mod tests {
     fn limits_custom_pixel_threshold() {
         let png = craft_ihdr_png(100, 100, 6, 8);
         let config = PngDecodeConfig::none().with_max_pixels(5_000);
-        let result = decode(&png, &config, &enough::Unstoppable);
+        let result = decode(&png, &config, None);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err().error(),
@@ -735,7 +738,7 @@ mod tests {
     fn limits_custom_memory_threshold() {
         let png = craft_ihdr_png(100, 100, 6, 8);
         let config = PngDecodeConfig::none().with_max_memory(20_000);
-        let result = decode(&png, &config, &enough::Unstoppable);
+        let result = decode(&png, &config, None);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err().error(),
@@ -1044,8 +1047,7 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
 
@@ -1079,8 +1081,7 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &enough::Unstoppable,
-            &enough::Unstoppable,
+            None,
         )
         .unwrap();
 

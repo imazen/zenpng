@@ -53,7 +53,6 @@ fn sink_traces_survive_both_codec_boundaries() {
 #[cfg(feature = "quantize")]
 #[test]
 fn quantizer_traces_survive_all_palette_routes() {
-    use enough::Unstoppable as Stop;
     let pixels: Vec<_> = (0..257u16)
         .map(|i| rgb::Rgba::new(i as u8, (i >> 8) as u8, 0, 255))
         .collect();
@@ -68,13 +67,12 @@ fn quantizer_traces_survive_all_palette_routes() {
         config: &cfg,
         quantizer: &q,
         metadata: None,
-        cancel: &Stop,
-        deadline: &Stop,
+        pulse: None,
     };
     let gate = QualityGate::MaxDeltaE(0.01);
     for err in [
-        encode_indexed(view.reborrow(), &cfg.encode, &q, None, &Stop, &Stop).unwrap_err(),
-        encode_auto(view.reborrow(), &cfg.encode, &q, gate, None, &Stop, &Stop).unwrap_err(),
+        encode_indexed(view.reborrow(), &cfg.encode, &q, None, None).unwrap_err(),
+        encode_auto(view.reborrow(), &cfg.encode, &q, gate, None, None).unwrap_err(),
         encode_apng_indexed(&params).unwrap_err(),
         encode_apng_auto(&params, gate).unwrap_err(),
     ] {
@@ -109,7 +107,6 @@ fn quantizer_traces_survive_all_palette_routes() {
     }
 }
 
-use enough::Unstoppable;
 use zenpixels::{AlphaMode, ColorSpace, Primaries, SampleLayout, SignalRange, Transfer};
 
 fn lossless() -> EncodeConfig {
@@ -165,15 +162,8 @@ fn native_still_and_animation_keep_strided_color_and_samples() {
             ApngFrameInput::new(view.reborrow(), 1, 10),
             ApngFrameInput::new(view.reborrow(), 2, 10),
         ];
-        let still = encode_rgba8(
-            view.reborrow(),
-            None,
-            &cfg.encode,
-            &Unstoppable,
-            &Unstoppable,
-        )
-        .unwrap();
-        let animation = encode_apng(&frames, &cfg, None, &Unstoppable, &Unstoppable).unwrap();
+        let still = encode_rgba8(view.reborrow(), None, &cfg.encode, None).unwrap();
+        let animation = encode_apng(&frames, &cfg, None, None).unwrap();
         for file in [&still, &animation] {
             let mut oracle = png::Decoder::new(std::io::Cursor::new(file))
                 .read_info()
@@ -209,22 +199,21 @@ fn native_still_and_animation_keep_strided_color_and_samples() {
                     matches!(format.transfer(), Some(Transfer::Gamma(_))).then_some(45455)
                 );
             }
-            let native = decode(file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let native = decode(file, &PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(native.pixels.format(), &format);
             assert_eq!(native.info.srgb_intent, intent);
             let copied = encode(
                 native.pixels.as_view(),
                 None,
                 &lossless().with_source_color(&native.info),
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             assert_eq!(copied, still);
             let shared = PngDecoderConfig::new().decode(file).unwrap();
             assert_eq!(shared.pixels().format(), &format);
         }
-        let decoded = decode_apng(&animation, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = decode_apng(&animation, &PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.frames.len(), 2);
         let mut adapter = PngDecoderConfig::new()
             .job()
@@ -253,8 +242,7 @@ fn native_rgba16_animation_preserves_pq_and_byte_order() {
         &[ApngFrameInput::new(view, 1, 3)],
         &ApngEncodeConfig::default(),
         None,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let mut oracle = png::Decoder::new(std::io::Cursor::new(&file))
@@ -271,7 +259,7 @@ fn native_rgba16_animation_preserves_pq_and_byte_order() {
             .transfer_function,
         16
     );
-    let decoded = decode_apng(&file, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+    let decoded = decode_apng(&file, &PngDecodeConfig::strict(), None).unwrap();
     assert_eq!(decoded.frames[0].pixels.format(), &format);
     assert_eq!(
         decoded.frames[0].pixels.row(0),
@@ -293,27 +281,17 @@ fn palette_routes_preserve_p3_and_report_expanded_channels() {
             config: &cfg,
             quantizer: &q,
             metadata: None,
-            cancel: &Unstoppable,
-            deadline: &Unstoppable,
+            pulse: None,
         };
         for data in [
-            encode_indexed(
-                view.reborrow(),
-                &cfg.encode,
-                &q,
-                None,
-                &Unstoppable,
-                &Unstoppable,
-            )
-            .unwrap(),
+            encode_indexed(view.reborrow(), &cfg.encode, &q, None, None).unwrap(),
             encode_auto(
                 view.reborrow(),
                 &cfg.encode,
                 &q,
                 QualityGate::MaxDeltaE(1.0),
                 None,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
             .data,
@@ -336,7 +314,7 @@ fn palette_routes_preserve_p3_and_report_expanded_channels() {
             );
             let mut row = [0u8; 8];
             let frame = reader.next_frame(&mut row).unwrap();
-            let native = decode(&data, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            let native = decode(&data, &PngDecodeConfig::strict(), None).unwrap();
             assert_eq!(native.pixels.row(0), &row[..frame.buffer_size()]);
             assert_eq!(
                 native.pixels.format().primaries(),
@@ -355,23 +333,13 @@ fn palette_routes_preserve_p3_and_report_expanded_channels() {
 fn typed_inputs_reject_reinterpretation() {
     let view = PixelView::from_bytes(&[1, 2, 3, 4], 1, 1, PixelFormat::RGBA8_DISPLAY_P3).unwrap();
     let srgb = PixelView::from_bytes(&[1, 2, 3, 4], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
-    assert!(
-        encode_rgb8(
-            view.reborrow(),
-            None,
-            &lossless(),
-            &Unstoppable,
-            &Unstoppable
-        )
-        .is_err()
-    );
+    assert!(encode_rgb8(view.reborrow(), None, &lossless(), None).is_err());
     assert!(
         encode(
             view.reborrow(),
             None,
             &lossless().with_srgb_intent(Some(0)),
-            &Unstoppable,
-            &Unstoppable
+            None
         )
         .is_err()
     );
@@ -380,8 +348,7 @@ fn typed_inputs_reject_reinterpretation() {
             view.reborrow(),
             None,
             &lossless().with_cicp(Some(zenpixels::Cicp::SRGB)),
-            &Unstoppable,
-            &Unstoppable
+            None
         )
         .is_err()
     );
@@ -393,8 +360,7 @@ fn typed_inputs_reject_reinterpretation() {
             srgb.reborrow().with_format(&associated).unwrap(),
             None,
             &lossless(),
-            &Unstoppable,
-            &Unstoppable
+            None
         )
         .is_err()
     );
@@ -402,16 +368,7 @@ fn typed_inputs_reject_reinterpretation() {
         ApngFrameInput::new(view, 1, 10),
         ApngFrameInput::new(srgb, 1, 10),
     ];
-    assert!(
-        encode_apng(
-            &frames,
-            &ApngEncodeConfig::default(),
-            None,
-            &Unstoppable,
-            &Unstoppable
-        )
-        .is_err()
-    );
+    assert!(encode_apng(&frames, &ApngEncodeConfig::default(), None, None).is_err());
 }
 
 #[test]
@@ -433,7 +390,7 @@ fn invalid_ihdr_retains_probe_trace() {
 fn direct_decode_checks_color_before_writing() {
     use zenpixels::PixelViewMut;
     let view = PixelView::from_bytes(&[10, 20, 30], 1, 1, PixelFormat::RGB8_DISPLAY_P3).unwrap();
-    let file = encode(view, None, &lossless(), &Unstoppable, &Unstoppable).unwrap();
+    let file = encode(view, None, &lossless(), None).unwrap();
     let dec = PngDecoderConfig::new();
     let mut dst = [99; 3];
     let target = PixelViewMut::from_bytes(&mut dst, 1, 1, PixelFormat::RGB8_SRGB).unwrap();
@@ -455,6 +412,7 @@ fn custom_quantizers_cannot_relabel_palettes_or_return_bad_indices() {
         fn quantize_rgba(
             &self,
             view: PixelView<'_>,
+            _pulse: Option<&dyn how_far::Pulse>,
         ) -> Result<QuantizeOutput, whereat::At<PngError>> {
             let index = u8::from(view.format() == &PixelFormat::RGBA8_SRGB);
             Ok(QuantizeOutput::new(
@@ -466,15 +424,165 @@ fn custom_quantizers_cannot_relabel_palettes_or_return_bad_indices() {
     }
     for format in [PixelFormat::RGBA8_DISPLAY_P3, PixelFormat::RGBA8_SRGB] {
         let view = PixelView::from_bytes(&[1, 2, 3, 255], 1, 1, format).unwrap();
-        let err = encode_indexed(
-            view,
-            &lossless(),
-            &BadPalette,
-            None,
-            &Unstoppable,
-            &Unstoppable,
-        )
-        .unwrap_err();
+        let err = encode_indexed(view, &lossless(), &BadPalette, None, None).unwrap_err();
         assert!(matches!(err.error(), PngError::Internal(..)));
+    }
+}
+
+struct TimeoutOnPoll(std::sync::atomic::AtomicUsize);
+
+impl TimeoutOnPoll {
+    fn new(n: usize) -> Self {
+        Self(n.into())
+    }
+}
+
+impl enough::Stop for TimeoutOnPoll {
+    fn check(&self) -> Result<(), enough::StopReason> {
+        if self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+            return Err(enough::StopReason::TimedOut);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn one_pulse_aborts_native_jobs_but_the_soft_deadline_still_returns_a_file() {
+    use how_far::StopOnly;
+    let view = PixelView::from_bytes(&[11, 22, 33, 150], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
+    let cfg = EncodeConfig::default().with_compression_deadline(TimeoutOnPoll::new(1));
+    let file = encode(view.reborrow(), None, &cfg, None).unwrap();
+    assert_eq!(
+        decode(&file, &PngDecodeConfig::strict(), None)
+            .unwrap()
+            .pixels
+            .row(0),
+        view.row(0)
+    );
+    let frames = [ApngFrameInput::new(view.reborrow(), 1, 10)];
+    let apng = ApngEncodeConfig::default();
+    let animation = encode_apng(&frames, &apng, None, None).unwrap();
+    let timeout = || StopOnly::new(TimeoutOnPoll::new(1));
+    for err in [
+        encode(view.reborrow(), None, &cfg, Some(&timeout())).unwrap_err(),
+        decode(&file, &PngDecodeConfig::strict(), Some(&timeout())).unwrap_err(),
+        encode_apng(&frames, &apng, None, Some(&timeout())).unwrap_err(),
+        decode_apng(&animation, &PngDecodeConfig::strict(), Some(&timeout())).unwrap_err(),
+    ] {
+        assert!(matches!(
+            err.error(),
+            PngError::Stopped(enough::StopReason::TimedOut)
+        ));
+    }
+}
+
+#[cfg(feature = "quantize")]
+#[test]
+fn one_shot_timeout_reaches_zenquant_on_every_palette_route() {
+    use enough::{AsStopReason, StopReason};
+    let pixels: Vec<_> = (0..512u16)
+        .map(|i| [i as u8, (i >> 8) as u8, 0, 255u8])
+        .collect();
+    let view = PixelView::from_bytes(
+        bytemuck::cast_slice(&pixels),
+        32,
+        16,
+        PixelFormat::RGBA8_SRGB,
+    )
+    .unwrap();
+    let frames = [
+        ApngFrameInput::new(view.reborrow(), 1, 10),
+        ApngFrameInput::new(view.reborrow(), 1, 10),
+    ];
+    let q = ZenquantQuantizer::new();
+    let cfg = ApngEncodeConfig::default();
+    let gate = QualityGate::MaxMpe(0.01);
+    // Move the one-shot failure past preflight and into the backend without
+    // depending on a particular number of preflight checks.
+    for route in 0..4 {
+        let mut reached = false;
+        for n in 1..=32 {
+            let stop = TimeoutOnPoll::new(n);
+            let pulse = how_far::StopOnly::borrowed(&stop);
+            let params = ApngEncodeParams {
+                frames: &frames,
+                config: &cfg,
+                quantizer: &q,
+                metadata: None,
+                pulse: Some(&pulse),
+            };
+            let err = match route {
+                0 => encode_indexed(view.reborrow(), &cfg.encode, &q, None, Some(&pulse))
+                    .unwrap_err(),
+                1 => encode_auto(view.reborrow(), &cfg.encode, &q, gate, None, Some(&pulse))
+                    .unwrap_err(),
+                2 => encode_apng_indexed(&params).unwrap_err(),
+                _ => encode_apng_auto(&params, gate).unwrap_err(),
+            };
+            assert_eq!(err.error().as_stop_reason(), Some(StopReason::TimedOut));
+            if matches!(
+                err.error(),
+                PngError::Quantize(zenquant::QuantizeError::Cancelled(StopReason::TimedOut))
+            ) {
+                assert_eq!(err.crate_info().unwrap().name(), "zenquant");
+                assert!(
+                    err.frames()
+                        .last()
+                        .unwrap()
+                        .location()
+                        .unwrap()
+                        .file()
+                        .ends_with("indexed.rs")
+                );
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "route {route} never polled inside zenquant");
+    }
+}
+
+#[test]
+fn default_multiframe_quantizer_forwards_the_borrowed_pulse() {
+    struct Caller;
+    impl Quantizer for Caller {
+        fn name(&self) -> &str {
+            "caller"
+        }
+        fn quantize_rgba(
+            &self,
+            view: PixelView<'_>,
+            pulse: Option<&dyn how_far::Pulse>,
+        ) -> Result<QuantizeOutput, whereat::At<PngError>> {
+            assert_eq!((view.width(), view.height()), (1, 2));
+            pulse.expect("forwarded pulse").check().unwrap();
+            Ok(QuantizeOutput::new(
+                view.format().clone(),
+                vec![[1, 2, 3, 255]],
+                vec![0; 2],
+            ))
+        }
+    }
+    let view = PixelView::from_bytes(&[1, 2, 3, 255], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
+    let stop = TimeoutOnPoll::new(100);
+    let pulse = how_far::StopOnly::borrowed(&stop);
+    let result = Caller
+        .quantize_multi_frame(&[view.reborrow(), view.reborrow()], Some(&pulse))
+        .unwrap();
+    assert_eq!(result.frame_indices, [vec![0], vec![0]]);
+}
+
+#[cfg(any(feature = "imagequant", feature = "quantette"))]
+#[test]
+fn optional_backends_honor_a_one_shot_timeout() {
+    let view = PixelView::from_bytes(&[1, 2, 3, 255], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
+    for name in available_backends() {
+        let q = quantizer_by_name(name).unwrap();
+        let pulse = how_far::StopOnly::new(TimeoutOnPoll::new(1));
+        let err = q.quantize_rgba(view.reborrow(), Some(&pulse)).unwrap_err();
+        assert!(matches!(
+            err.error(),
+            PngError::Stopped(enough::StopReason::TimedOut)
+        ));
     }
 }

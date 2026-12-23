@@ -1,7 +1,6 @@
 /// Run a single effort level on the test corpus and output CSV columns.
 ///
 /// Usage: cargo run --release --features _dev --example single_effort -- EFFORT [CORPUS]
-use enough::Unstoppable;
 use std::path::{Path, PathBuf};
 use zenpixels::{ChannelOrder, SampleType};
 
@@ -43,11 +42,10 @@ fn main() {
             continue;
         }
 
-        let decoded =
-            match zenpng::decode(&source_data, &zenpng::PngDecodeConfig::none(), &Unstoppable) {
-                Ok(d) => d,
-                Err(_) => continue,
-            };
+        let decoded = match zenpng::decode(&source_data, &zenpng::PngDecodeConfig::none(), None) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
 
         let w = decoded.info.width;
         let h = decoded.info.height;
@@ -77,8 +75,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -94,8 +91,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             (ChannelOrder::Gray, SampleType::U8) => {
@@ -111,8 +107,7 @@ fn main() {
                     .unwrap(),
                     None,
                     &config,
-                    &Unstoppable,
-                    &Unstoppable,
+                    None,
                 )
             }
             _ => continue,

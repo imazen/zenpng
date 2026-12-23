@@ -26,7 +26,6 @@
 
 use std::path::{Path, PathBuf};
 
-use enough::Unstoppable;
 use sha2::{Digest, Sha256};
 use zenpixels::SampleType;
 use zenpng::{Compression, EncodeConfig, PngDecodeConfig, PngDecodeOutput};
@@ -63,7 +62,7 @@ fn decode_one(data: &[u8], single_thread: bool) -> PngDecodeOutput {
     } else {
         PngDecodeConfig::default()
     };
-    zenpng::decode(data, &cfg, &Unstoppable).unwrap_or_else(|e| panic!("zenpng decode failed: {e}"))
+    zenpng::decode(data, &cfg, None).unwrap_or_else(|e| panic!("zenpng decode failed: {e}"))
 }
 
 fn encode_one(out: &PngDecodeOutput, effort: u32) -> Vec<u8> {
@@ -74,7 +73,7 @@ fn encode_one_cfg(out: &PngDecodeOutput, effort: u32, single_thread: bool) -> Ve
     let cfg = EncodeConfig::default()
         .with_compression(Compression::Effort(effort))
         .with_parallel(!single_thread);
-    zenpng::encode(out.pixels.as_view(), None, &cfg, &Unstoppable, &Unstoppable)
+    zenpng::encode(out.pixels.as_view(), None, &cfg, None)
         .unwrap_or_else(|e| panic!("zenpng encode failed: {e}"))
 }
 

@@ -18,10 +18,21 @@ use whereat::at;
 use crate::error::PngError;
 use crate::types::{Compression, Filter};
 
+// Clones share one soft cutoff across all strips and animation frames.
+#[derive(Clone)]
+pub(crate) struct CompressionDeadline(alloc::sync::Arc<dyn Stop + core::panic::RefUnwindSafe>);
+
+impl core::fmt::Debug for CompressionDeadline {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CompressionDeadline")
+    }
+}
+
 /// PNG encode configuration.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct EncodeConfig {
+    pub(crate) compression_deadline: Option<CompressionDeadline>,
     /// PNG compression level.
     pub compression: Compression,
     /// PNG row filter strategy.
@@ -174,6 +185,7 @@ pub(crate) const DEFAULT_SMALL_IMAGE_E1_BUFFER_PIXELS: u64 = 256 * 256;
 impl Default for EncodeConfig {
     fn default() -> Self {
         Self {
+            compression_deadline: None,
             compression: Compression::default(),
             filter: Filter::default(),
             parallel: true,
@@ -276,6 +288,25 @@ impl DowncastFlags {
 }
 
 impl EncodeConfig {
+    /// Stop searching for smaller output once this signal fires. The encoder
+    /// can still finish a valid file. To abort the operation, use its pulse.
+    /// Clones of this configuration share the same deadline.
+    #[must_use]
+    pub fn with_compression_deadline(
+        mut self,
+        deadline: impl Stop + core::panic::RefUnwindSafe + 'static,
+    ) -> Self {
+        self.compression_deadline = Some(CompressionDeadline(alloc::sync::Arc::new(deadline)));
+        self
+    }
+
+    pub(crate) fn compression_deadline(&self) -> &dyn Stop {
+        match &self.compression_deadline {
+            Some(d) => d.0.as_ref(),
+            None => &how_far::NoPulse,
+        }
+    }
+
     /// Retain PNG-specific color and HDR codes for a native transcode.
     /// Pass the matching decoded view so it supplies the active ICC profile.
     /// Lower-priority declarations superseded on read are omitted.
@@ -620,7 +651,7 @@ pub(crate) fn bind_view(
     Ok((config, metadata))
 }
 
-fn packed_bytes<'a>(
+pub(crate) fn packed_bytes<'a>(
     img: &PixelView<'a>,
     cancel: &dyn Stop,
 ) -> crate::error::Result<alloc::borrow::Cow<'a, [u8]>> {
@@ -655,9 +686,9 @@ pub fn encode(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
     let layout = img.format().layout();
     let (color, depth) = crate::codec::pixel_format_to_png(layout)
         .filter(|_| {
@@ -680,7 +711,7 @@ pub fn encode(
         })?;
     let (config, metadata) = bind_view(&img, config, metadata)?;
     let bytes = packed_bytes(&img, cancel)?;
-    encode_raw(
+    encode_raw_with_pulse(
         &bytes,
         img.width(),
         img.height(),
@@ -689,7 +720,7 @@ pub fn encode(
         metadata.as_ref(),
         &config,
         cancel,
-        deadline,
+        config.compression_deadline(),
     )
 }
 
@@ -698,11 +729,10 @@ pub fn encode_rgb8(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Encode RGBA8 pixels to PNG.
@@ -715,11 +745,10 @@ pub fn encode_rgba8(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Encode Gray8 pixels to PNG.
@@ -727,11 +756,10 @@ pub fn encode_gray8(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::GRAY8)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Encode RGB16 pixels to PNG.
@@ -742,11 +770,10 @@ pub fn encode_rgb16(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::RGB16)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Encode RGBA16 pixels to PNG.
@@ -757,11 +784,10 @@ pub fn encode_rgba16(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::RGBA16)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Encode Gray16 pixels to PNG.
@@ -772,11 +798,10 @@ pub fn encode_gray16(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
     crate::pixel::require_layout(img.format(), SampleLayout::GRAY16)?;
-    encode(img, metadata, config, cancel, deadline)
+    encode(img, metadata, config, pulse)
 }
 
 /// Chunk names the encoder writes itself. `unknown_chunks` entries naming
@@ -869,24 +894,6 @@ fn downcast_for_icc(dc: &DowncastFlags, meta: &PngWriteMetadata<'_>) -> Downcast
 /// - RGB → Grayscale (when R==G==B)
 /// - 16-bit → 8-bit (when all samples fit in 8 bits)
 /// - Truecolor → Indexed (when ≤256 unique colors)
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn encode_raw(
-    bytes: &[u8],
-    width: u32,
-    height: u32,
-    color_type: ColorType,
-    bit_depth: BitDepth,
-    metadata: Option<&Metadata>,
-    config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
-) -> crate::error::Result<Vec<u8>> {
-    let pulse = how_far::StopOnly::borrowed(cancel);
-    encode_raw_with_pulse(
-        bytes, width, height, color_type, bit_depth, metadata, config, &pulse, deadline,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_raw_with_pulse(
     bytes: &[u8],
@@ -1106,9 +1113,9 @@ pub fn encode_rgb8_with_stats(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<(Vec<u8>, crate::encoder::PhaseStats)> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
     crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
     let (config, metadata) = bind_view(&img, config, metadata)?;
     let bytes = packed_bytes(&img, cancel)?;
@@ -1121,7 +1128,7 @@ pub fn encode_rgb8_with_stats(
         metadata.as_ref(),
         &config,
         cancel,
-        deadline,
+        config.compression_deadline(),
     )
 }
 
@@ -1131,9 +1138,9 @@ pub fn encode_rgba8_with_stats(
     img: PixelView<'_>,
     metadata: Option<&Metadata>,
     config: &EncodeConfig,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<(Vec<u8>, crate::encoder::PhaseStats)> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
     crate::pixel::require_layout(img.format(), SampleLayout::RGBA8)?;
     let (config, metadata) = bind_view(&img, config, metadata)?;
     let bytes = packed_bytes(&img, cancel)?;
@@ -1146,13 +1153,13 @@ pub fn encode_rgba8_with_stats(
         metadata.as_ref(),
         &config,
         cancel,
-        deadline,
+        config.compression_deadline(),
     )
 }
 
 /// Low-level encode with stats: raw bytes to PNG with per-phase timing.
 ///
-/// Applies the same auto-optimization as `encode_raw` (color type reduction,
+/// Applies the same auto-optimization as `encode` (color type reduction,
 /// bit depth reduction, auto-indexing).
 #[cfg(feature = "_dev")]
 #[allow(clippy::too_many_arguments)]
@@ -1387,9 +1394,9 @@ pub fn encode_apng(
     frames: &[ApngFrameInput<'_>],
     config: &ApngEncodeConfig,
     metadata: Option<&Metadata>,
-    cancel: &dyn Stop,
-    deadline: &dyn Stop,
+    pulse: Option<&dyn how_far::Pulse>,
 ) -> crate::error::Result<Vec<u8>> {
+    let cancel = pulse.unwrap_or(&how_far::NoPulse);
     let first = canvas(frames)?;
     let depth = match first.format().layout() {
         SampleLayout::RGBA8 => 8,
@@ -1426,7 +1433,7 @@ pub fn encode_apng(
         &config,
         metadata.as_ref(),
         cancel,
-        deadline,
+        config.encode.compression_deadline(),
     )
 }
 
@@ -1588,12 +1595,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::default(), None).unwrap();
         // PNG color_type 6 = RGBA, NOT gray.
         assert_eq!(
             decoded.info.color_type, 6,
@@ -1643,12 +1648,10 @@ mod tests {
             .unwrap(),
             Some(&metadata),
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::default(), None).unwrap();
         // After downcast, the file should NOT carry P3 cICP.
         assert!(
             decoded.info.cicp.is_none() || decoded.info.cicp == Some(Cicp::SRGB),
@@ -1690,12 +1693,10 @@ mod tests {
             .unwrap(),
             Some(&metadata),
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::default(), None).unwrap();
         assert_eq!(
             decoded.info.cicp,
             Some(Cicp::DISPLAY_P3),
@@ -1721,12 +1722,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::default(), None).unwrap();
         // Should be Gray (0) or Indexed (3) — both fine, just not RGBA (6).
         assert!(
             decoded.info.color_type == 0 || decoded.info.color_type == 3,
@@ -1838,13 +1837,11 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         assert!(encoded[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
         assert_eq!(decoded.info.height, h as u32);
         // Pixel-perfect verification
@@ -1898,12 +1895,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
         assert!(decoded.info.has_alpha);
         // Verify pixels: opaque pixels exact, transparent pixels preserve alpha
@@ -1935,12 +1930,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert!(!decoded.info.has_alpha);
         let raw = decoded
@@ -1968,12 +1961,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         let raw = decoded
             .pixels
@@ -2005,12 +1996,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         let raw = decoded
             .pixels
@@ -2043,12 +2032,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         let raw = decoded
             .pixels
@@ -2073,12 +2060,10 @@ mod tests {
             &EncodeConfig::default()
                 .with_compression(Compression::Fastest)
                 .with_near_lossless_bits(3),
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
         // With 3 near-lossless bits, max error per sample is 2^2 = 4
         let raw = decoded
@@ -2131,7 +2116,7 @@ mod tests {
     #[test]
     fn apng_empty_frames_error() {
         let config = ApngEncodeConfig::default();
-        let result = encode_apng(&[], &config, None, &Unstoppable, &Unstoppable);
+        let result = encode_apng(&[], &config, None, None);
         assert!(result.is_err());
         assert!(
             result
@@ -2180,11 +2165,10 @@ mod tests {
         )];
         let config = ApngEncodeConfig::default()
             .with_encode(EncodeConfig::default().with_compression(Compression::Fastest));
-        let encoded = encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable).unwrap();
+        let encoded = encode_apng(&frames, &config, None, None).unwrap();
         assert!(encoded[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         // Decode APNG and verify frame pixels
-        let apng =
-            crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let apng = crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(apng.frames.len(), 1);
         let frame_bytes = apng.frames[0]
             .pixels
@@ -2238,12 +2222,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
     }
 
@@ -2334,8 +2316,7 @@ mod tests {
                     .unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap();
             // At effort 0 (store), output is larger; but from effort 1+, should be monotonic
@@ -2367,12 +2348,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
         // Alpha must be exact; RGB bounded error
         let raw = decoded
@@ -2415,12 +2394,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         let raw = decoded
             .pixels
@@ -2464,12 +2441,10 @@ mod tests {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.source_gamma, Some(45455));
         assert_eq!(decoded.info.chromaticities.unwrap().red_x, 64000);
     }
@@ -2485,12 +2460,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.srgb_intent, Some(0));
     }
 
@@ -2508,12 +2481,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
         assert_eq!(decoded.info.height, h as u32);
     }
@@ -2529,12 +2500,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
     }
 
@@ -2549,12 +2518,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
     }
 
@@ -2569,12 +2536,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, w as u32);
     }
 
@@ -2596,12 +2561,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert_eq!(decoded.info.bit_depth, 16);
         let raw = decoded
@@ -2634,12 +2597,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert_eq!(decoded.info.bit_depth, 16);
         assert!(decoded.info.has_alpha);
@@ -2674,12 +2635,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert_eq!(decoded.info.bit_depth, 16);
         assert!(!decoded.info.has_alpha);
@@ -2717,12 +2676,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert_eq!(decoded.info.bit_depth, 8);
     }
@@ -2746,12 +2703,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         assert!(!decoded.info.has_alpha);
     }
@@ -2772,12 +2727,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
         // Should be decoded as grayscale
         assert!(!decoded.info.has_alpha);
@@ -2823,12 +2776,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
     }
 
@@ -2844,12 +2795,10 @@ mod tests {
                 .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
     }
 
@@ -2870,12 +2819,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.info.width, 8);
     }
 
@@ -2904,9 +2851,9 @@ mod tests {
         ];
         let config = ApngEncodeConfig::default()
             .with_encode(EncodeConfig::default().with_compression(Compression::Fastest));
-        let encoded = encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable).unwrap();
+        let encoded = encode_apng(&frames, &config, None, None).unwrap();
         let decoded =
-            crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.info.width, w);
         assert_eq!(decoded.info.height, h);
@@ -2950,9 +2897,9 @@ mod tests {
         ];
         let config = ApngEncodeConfig::default()
             .with_encode(EncodeConfig::default().with_compression(Compression::High));
-        let encoded = encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable).unwrap();
+        let encoded = encode_apng(&frames, &config, None, None).unwrap();
         let decoded =
-            crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), &Unstoppable).unwrap();
+            crate::decode_apng(&encoded, &crate::PngDecodeConfig::strict(), None).unwrap();
         assert_eq!(decoded.frames.len(), 2);
         let f0 = decoded.frames[0]
             .pixels
@@ -2981,12 +2928,10 @@ mod tests {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode_apng(&encoded, &crate::PngDecodeConfig::none(), &Unstoppable).unwrap();
+        let decoded = crate::decode_apng(&encoded, &crate::PngDecodeConfig::none(), None).unwrap();
         assert_eq!(decoded.frames.len(), 1);
         assert_eq!(decoded.info.width, w as u32);
         assert_eq!(decoded.num_plays, 0);
@@ -3019,12 +2964,10 @@ mod tests {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let decoded =
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &crate::PngDecodeConfig::default(), None).unwrap();
         // 16-bit HDR samples preserved (no downcast).
         assert_eq!(decoded.info.bit_depth, 16);
         // BT.2100 PQ signaling survives in the PNG RGB form.
@@ -3071,8 +3014,7 @@ mod tests {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let chunks: Vec<_> = crate::ancillary_chunks(&encoded, false)
@@ -3105,8 +3047,7 @@ mod tests {
                     .unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap_err();
             assert!(
@@ -3131,8 +3072,7 @@ mod tests {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap_err();
         assert!(err.to_string().contains("duplicate"), "{err}");
@@ -3188,17 +3128,16 @@ mod tests {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let decode_config = crate::PngDecodeConfig::default().with_collect_unknown_chunks(true);
-        let decoded = crate::decode(&encoded, &decode_config, &Unstoppable).unwrap();
+        let decoded = crate::decode(&encoded, &decode_config, None).unwrap();
         // Opt-in collection reports both supplied chunks verbatim with their
         // declared side — the same records the decoder skipped while walking
         // the file once. Off by default (no decode-time payload copies).
         assert!(
-            crate::decode(&encoded, &crate::PngDecodeConfig::default(), &Unstoppable)
+            crate::decode(&encoded, &crate::PngDecodeConfig::default(), None)
                 .unwrap()
                 .info
                 .unknown_chunks
@@ -3230,11 +3169,10 @@ mod tests {
             .unwrap(),
             None,
             &reconfig,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
-        let redecoded = crate::decode(&reencoded, &decode_config, &Unstoppable).unwrap();
+        let redecoded = crate::decode(&reencoded, &decode_config, None).unwrap();
         assert_eq!(redecoded.info.unknown_chunks, decoded.info.unknown_chunks);
     }
 }

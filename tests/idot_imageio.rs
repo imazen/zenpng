@@ -14,7 +14,6 @@
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
-use zenflate::Unstoppable;
 use zenpng::{PngDecodeConfig, decode};
 
 mod common;
@@ -63,11 +62,7 @@ fn zenpng_matches_imageio_serial_decode() {
             f[9],
         );
         let data = std::fs::read(dir().join(name)).unwrap();
-        let ours = decode(
-            &data,
-            &PngDecodeConfig::default().with_max_threads(1),
-            &Unstoppable,
-        );
+        let ours = decode(&data, &PngDecodeConfig::default().with_max_threads(1), None);
         let Ok(ours) = ours else {
             // zenpng rejects only the files whose image data ends early;
             // ImageIO pads those. Make sure that's all it is.

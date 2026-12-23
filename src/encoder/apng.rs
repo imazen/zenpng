@@ -2626,12 +2626,9 @@ mod tests {
         .unwrap();
 
         // Decode and verify
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.info.width, w);
@@ -2706,12 +2703,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
 
@@ -2752,12 +2746,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 1);
     }
@@ -2795,12 +2786,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.num_plays, 3);
         assert_eq!(decoded.frames[0].frame_info.delay_num, 1);
@@ -2844,12 +2832,9 @@ mod tests {
             )
             .unwrap();
 
-            let decoded = crate::decode::decode_apng(
-                &encoded,
-                &crate::decode::PngDecodeConfig::none(),
-                &enough::Unstoppable,
-            )
-            .unwrap();
+            let decoded =
+                crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                    .unwrap();
             assert_eq!(decoded.frames.len(), 2, "effort {effort} failed");
         }
     }
@@ -2907,18 +2892,14 @@ mod tests {
             config: &apng_config,
             quantizer: &*quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let encoded = crate::indexed::encode_apng_indexed(&apng_params).unwrap();
 
         // Verify it decodes (will be indexed, decoded as palette)
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.frames.len(), 2);
     }
 
@@ -2993,12 +2974,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
         for (i, (orig_input, dec_frame)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3081,12 +3059,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 5);
         for (i, (orig, dec)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3169,12 +3144,9 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
         for (i, (orig, dec)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3263,12 +3235,9 @@ mod tests {
         assert_eq!(encoded[8 + 8 + 9], 2, "expected RGB color_type in IHDR");
 
         // Decode and verify pixel-exact roundtrip
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
 
@@ -3392,18 +3361,14 @@ mod tests {
             config: &apng_config,
             quantizer: &quantizer,
             metadata: None,
-            cancel: &enough::Unstoppable,
-            deadline: &enough::Unstoppable,
+            pulse: None,
         };
         let encoded = crate::indexed::encode_apng_indexed(&params).unwrap();
 
         // Decode with full APNG compositing and check frame count & dimensions
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.frames.len(), 2);
         let f0_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
             &decoded.frames[0].pixels,
@@ -3506,12 +3471,9 @@ mod tests {
             &enough::Unstoppable,
         )
         .unwrap();
-        let decoded = crate::decode::decode_apng(
-            &encoded,
-            &crate::decode::PngDecodeConfig::none(),
-            &enough::Unstoppable,
-        )
-        .unwrap();
+        let decoded =
+            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                .unwrap();
         assert_eq!(decoded.frames.len(), 3);
         let f1_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
             &decoded.frames[1].pixels,
@@ -3562,7 +3524,7 @@ mod tests {
             let original = match crate::decode::decode_apng(
                 &data,
                 &crate::decode::PngDecodeConfig::none(),
-                &enough::Unstoppable,
+                None,
             ) {
                 Ok(o) => o,
                 Err(_) => continue, // skip files we can't decode
@@ -3622,12 +3584,9 @@ mod tests {
             };
 
             // Re-decode
-            let redecoded = crate::decode::decode_apng(
-                &encoded,
-                &crate::decode::PngDecodeConfig::none(),
-                &enough::Unstoppable,
-            )
-            .unwrap();
+            let redecoded =
+                crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
+                    .unwrap();
 
             assert_eq!(
                 redecoded.frames.len(),

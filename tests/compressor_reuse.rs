@@ -3,7 +3,6 @@
 
 use imgref::ImgVec;
 use rgb::Rgb;
-use zenflate::Unstoppable;
 use zenpng::{Compression, EncodeConfig, encode_rgb8};
 
 fn image(w: usize, h: usize, seed: u32) -> ImgVec<Rgb<u8>> {
@@ -35,8 +34,7 @@ fn reused_compressors_give_the_same_bytes() {
                     .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .unwrap()
         };

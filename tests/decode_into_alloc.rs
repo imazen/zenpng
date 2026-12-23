@@ -130,8 +130,7 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 
@@ -166,8 +165,7 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 
@@ -181,8 +179,7 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .unwrap(),
         None,
         &cfg,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 

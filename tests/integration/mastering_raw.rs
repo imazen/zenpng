@@ -1,5 +1,4 @@
 //! Exact HDR mastering output through native and common writer routes.
-use enough::Unstoppable;
 use imgref::ImgRef;
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView};
@@ -108,8 +107,7 @@ fn raw_mastering_still_animation_and_row_routes() {
         .unwrap(),
         None,
         &config,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     verify(&still, raw, png::ColorType::Rgb, 1);
@@ -148,8 +146,7 @@ fn raw_mastering_still_animation_and_row_routes() {
         ],
         &ApngEncodeConfig::default().with_encode(config.clone()),
         None,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     verify(&animation, raw, png::ColorType::Rgba, 2);
@@ -200,8 +197,7 @@ fn raw_mastering_still_animation_and_row_routes() {
         .unwrap(),
         None,
         &reset,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     assert_ne!(
@@ -216,8 +212,7 @@ fn raw_mastering_still_animation_and_row_routes() {
         .unwrap(),
         None,
         &config.with_cicp(None),
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     assert!(

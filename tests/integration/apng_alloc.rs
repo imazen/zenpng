@@ -29,7 +29,7 @@ fn seed(name: &str) -> Vec<u8> {
 fn apng_canvas_allocation_failure_is_an_error_not_an_abort() {
     let data = seed("huge-ihdr-rgba8-apng-2147483647sq.png");
 
-    let err = zenpng::decode_apng(&data, &PngDecodeConfig::none(), &enough::Unstoppable)
+    let err = zenpng::decode_apng(&data, &PngDecodeConfig::none(), None)
         .expect_err("a 2^64-byte canvas cannot be allocated");
     assert!(
         matches!(err.error(), PngError::OutOfMemory(_)),
@@ -49,7 +49,7 @@ fn apng_canvas_allocation_failure_is_an_error_not_an_abort() {
 fn apng_huge_canvas_is_rejected_by_default_limits() {
     let data = seed("huge-ihdr-rgba8-apng-2147483647sq.png");
 
-    let err = zenpng::decode_apng(&data, &PngDecodeConfig::default(), &enough::Unstoppable)
+    let err = zenpng::decode_apng(&data, &PngDecodeConfig::default(), None)
         .expect_err("2^31-1 square exceeds the 120 MP default cap");
     assert!(
         matches!(err.error(), PngError::LimitExceeded(_)),

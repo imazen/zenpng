@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
-use enough::Unstoppable;
 use imgref::ImgVec;
 use rgb::Rgb;
 use zenpng::{EncodeConfig, PngDecodeConfig, decode, encode_rgb8};
@@ -47,8 +46,7 @@ fn png_encode_all_tiers_match() {
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap();
         let h = hash_bytes(&encoded);
@@ -66,7 +64,7 @@ fn png_encode_all_tiers_match() {
             // corrupt — the reference bytes must also DECODE and roundtrip
             // (the zenjpeg locked-values lesson: hash locks without a decode
             // blessed undecodable streams for months).
-            let decoded = zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), &Unstoppable)
+            let decoded = zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), None)
                 .expect("tier-parity reference bytes must decode");
             assert_eq!(
                 (decoded.info.width, decoded.info.height),
@@ -87,15 +85,14 @@ fn png_roundtrip_all_tiers_match() {
         zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
         None,
         &config,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 
     let mut reference_hash: Option<u64> = None;
 
     let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let decoded = decode(&encoded, &PngDecodeConfig::default(), &Unstoppable).unwrap();
+        let decoded = decode(&encoded, &PngDecodeConfig::default(), None).unwrap();
         let pixel_bytes = decoded
             .pixels
             .as_view()

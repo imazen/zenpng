@@ -1,7 +1,6 @@
 /// Benchmark zenpng APNG compression across effort levels.
 ///
 /// Usage: cargo run --release --example apng_bench [-- /path/to/apng/dir]
-use enough::Unstoppable;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -57,8 +56,7 @@ fn main() {
 
         // Decode APNG
         let decoded =
-            match zenpng::decode_apng(&source_data, &zenpng::PngDecodeConfig::none(), &Unstoppable)
-            {
+            match zenpng::decode_apng(&source_data, &zenpng::PngDecodeConfig::none(), None) {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("SKIP: {e}");
@@ -93,7 +91,7 @@ fn main() {
                 .with_num_plays(decoded.num_plays);
 
             let start = Instant::now();
-            let encoded = zenpng::encode_apng(&inputs, &config, None, &Unstoppable, &Unstoppable);
+            let encoded = zenpng::encode_apng(&inputs, &config, None, None);
             let elapsed = start.elapsed().as_secs_f64();
 
             match encoded {

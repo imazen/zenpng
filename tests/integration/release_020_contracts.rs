@@ -475,8 +475,7 @@ fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
         .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let rgba = sample_rgba8_image(97, 65, false);
@@ -488,8 +487,7 @@ fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
         .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let pal_png = make_palette_png(97, 65);
@@ -579,8 +577,7 @@ fn pulse_push_decode_and_streaming_decode_report_progress() {
         .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 
@@ -847,8 +844,8 @@ fn apng_rejects_non_fdat_chunk_after_fctl() {
     png.extend(chunk(b"zzZz", &bogus_payload));
     png.extend(chunk(b"IEND", &[]));
 
-    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::default(), &Unstoppable).is_err());
-    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::strict(), &Unstoppable).is_err());
+    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::default(), None).is_err());
+    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::strict(), None).is_err());
 
     let mut dec = PngDecoderConfig::new()
         .job()
@@ -881,7 +878,7 @@ fn apng_rejects_invalid_sequence_numbers() {
 
     // Valid 0, 1, 2 succeeds.
     let valid = build_apng(0, 1, 2);
-    let ok = zenpng::decode_apng(&valid, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+    let ok = zenpng::decode_apng(&valid, &PngDecodeConfig::strict(), None).unwrap();
     assert_eq!(ok.frames.len(), 2);
 
     // Invalid sequences: non-zero start (7, 100, 3) and gap (0, 2, 3) both fail.
@@ -892,7 +889,7 @@ fn apng_rejects_invalid_sequence_numbers() {
     ] {
         for cfg in [PngDecodeConfig::default(), PngDecodeConfig::strict()] {
             assert!(
-                zenpng::decode_apng(&bad, &cfg, &Unstoppable).is_err(),
+                zenpng::decode_apng(&bad, &cfg, None).is_err(),
                 "{label} must be rejected by native decode_apng"
             );
         }
@@ -931,7 +928,7 @@ fn bad_crc_ancillary_chunk_warns_and_is_observable() {
         })
     };
 
-    let native = zenpng::decode(&png, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+    let native = zenpng::decode(&png, &PngDecodeConfig::strict(), None).unwrap();
     assert!(native.info.exif.is_none(), "corrupt eXIf must be skipped");
     assert!(
         has_exif_crc_warning(&native.warnings),
@@ -1009,17 +1006,17 @@ fn gama_chrm_display_p3_zencodec_decode_matches_icc_conversion() {
     );
 
     let srgb_from_gc = PngDecodeConfig::default()
-        .decode_rgba8(&gama_chrm_png, &Unstoppable)
+        .decode_rgba8(&gama_chrm_png, None)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     let srgb_from_icc = PngDecodeConfig::default()
-        .decode_rgba8(&icc_png, &Unstoppable)
+        .decode_rgba8(&icc_png, None)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     let srgb_untagged = PngDecodeConfig::default()
-        .decode_rgba8(&srgb_png, &Unstoppable)
+        .decode_rgba8(&srgb_png, None)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
@@ -1070,8 +1067,7 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
         .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Effort(1)),
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     let boosted = zenpng::encode_rgb8(
@@ -1082,8 +1078,7 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
         .unwrap(),
         None,
         &cfg_budget,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
     assert!(
@@ -1092,7 +1087,7 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
         boosted.len(),
         baseline.len()
     );
-    let decoded = zenpng::decode(&boosted, &PngDecodeConfig::strict(), &Unstoppable).unwrap();
+    let decoded = zenpng::decode(&boosted, &PngDecodeConfig::strict(), None).unwrap();
     assert_eq!(decoded.pixels.as_view().row(0).len(), 32 * 3);
 
     // Effort 0 stays uncompressed even with a time budget, and high effort is never lowered.

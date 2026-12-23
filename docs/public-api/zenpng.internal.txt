@@ -75,8 +75,8 @@ pub fn __pipeline_runs() -> usize
 pub fn __set_idot_min_bytes(usize)
 pub fn __set_pipeline_min_bytes(usize)
 pub fn detect::Recommendation::assert_fields_are_eq(&self)
-pub fn encode_rgb8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, &dyn enough::Stop, &dyn enough::Stop) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
-pub fn encode_rgba8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, &dyn enough::Stop, &dyn enough::Stop) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
+pub fn encode_rgb8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
+pub fn encode_rgba8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
 pub fn internal_params::InternalParams::clone(&self) -> Self
 pub fn internal_params::InternalParams::default() -> Self
 pub fn internal_params::InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

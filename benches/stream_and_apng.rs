@@ -26,8 +26,7 @@ fn main() {
         .unwrap(),
         None,
         &zenpng::EncodeConfig::default(),
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
     let frame = zenpng::ApngFrameInput::new(
@@ -40,8 +39,7 @@ fn main() {
         &[frame.clone(), frame.clone(), frame],
         &zenpng::ApngEncodeConfig::default(),
         None,
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
     let result = zenbench::run_gated(zenbench::GateConfig::disabled(), |suite| {
@@ -50,12 +48,8 @@ fn main() {
             g.bench("decode_png_256", move |b| {
                 let png = png.clone();
                 b.iter(move || {
-                    let out = zenpng::decode(
-                        &png,
-                        &zenpng::PngDecodeConfig::default(),
-                        &enough::Unstoppable,
-                    )
-                    .unwrap();
+                    let out =
+                        zenpng::decode(&png, &zenpng::PngDecodeConfig::default(), None).unwrap();
                     zenbench::black_box(out.info.width)
                 })
             });
@@ -63,12 +57,8 @@ fn main() {
             g.bench("decode_apng_128x3", move |b| {
                 let apng = apng.clone();
                 b.iter(move || {
-                    let out = zenpng::decode_apng(
-                        &apng,
-                        &zenpng::PngDecodeConfig::default(),
-                        &enough::Unstoppable,
-                    )
-                    .unwrap();
+                    let out = zenpng::decode_apng(&apng, &zenpng::PngDecodeConfig::default(), None)
+                        .unwrap();
                     zenbench::black_box(out.frames.len())
                 })
             });
@@ -85,8 +75,7 @@ fn main() {
                             .unwrap(),
                             None,
                             &zenpng::EncodeConfig::default(),
-                            &enough::Unstoppable,
-                            &enough::Unstoppable,
+                            None,
                         )
                         .unwrap()
                         .len(),

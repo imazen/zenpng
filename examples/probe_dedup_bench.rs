@@ -151,8 +151,7 @@ fn synth_png_with_text_chunks() -> Vec<u8> {
         zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
         None,
         &config,
-        &Unstoppable,
-        &Unstoppable,
+        None,
     )
     .unwrap();
 

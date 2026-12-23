@@ -10,8 +10,6 @@
 /// instruction counts. `DECODE_WITH=stream` / `push` run zenpng's zencodec
 /// `streaming_decoder` (rows consumed and dropped) / `push_decoder` (into a
 /// `Vec` sink).
-use enough::Unstoppable;
-
 fn main() {
     let path = std::env::args().nth(1).unwrap_or_else(|| {
         format!(
@@ -59,7 +57,7 @@ fn main() {
             std::hint::black_box(&buf);
             info.buffer_size()
         } else {
-            let d = zenpng::decode(data, &config, &Unstoppable).unwrap();
+            let d = zenpng::decode(data, &config, None).unwrap();
             std::hint::black_box(&d);
             d.pixels.format().layout().bytes_per_pixel()
                 * d.info.width as usize

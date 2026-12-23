@@ -33,7 +33,6 @@
 //!   w  h  pixels  mode  effort  quality
 //!   out_bytes  pre_rss_kb  vmhwm_kb  marginal_kb
 
-use enough::Unstoppable;
 use imgref::Img;
 use rgb::{Rgb, Rgba};
 use std::hint::black_box;
@@ -162,8 +161,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             );
             (pre, out)
         }
@@ -195,8 +193,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             );
             (pre, out)
         }
@@ -225,8 +222,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             );
             (pre, out)
         }
@@ -250,8 +246,7 @@ fn main() {
                 .unwrap(),
                 None,
                 &cfg,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             );
             (pre, out)
         }

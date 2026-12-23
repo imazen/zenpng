@@ -1,6 +1,5 @@
 //! Authored PNG containers with native zenpng-compressed pixels and hand-derived
 //! displayed canvases. No decoder's output is used as the expected image.
-use enough::Unstoppable;
 use std::borrow::Cow;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
 use zenpixels::PixelFormat;
@@ -34,8 +33,7 @@ fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     } else {
@@ -56,8 +54,7 @@ fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
             .unwrap(),
             None,
             &config,
-            &Unstoppable,
-            &Unstoppable,
+            None,
         )
         .unwrap()
     }
@@ -141,8 +138,7 @@ fn subframes_blend_dispose_and_skip_at_both_precisions() {
             for excluded_default in [false, true] {
                 let (bytes, expected) = fixture(depth, disposal, excluded_default);
                 let whole =
-                    zenpng::decode_apng(&bytes, &zenpng::PngDecodeConfig::strict(), &Unstoppable)
-                        .unwrap();
+                    zenpng::decode_apng(&bytes, &zenpng::PngDecodeConfig::strict(), None).unwrap();
                 for start in 0..4 {
                     let mut decoder = PngDecoderConfig::new()
                         .job()

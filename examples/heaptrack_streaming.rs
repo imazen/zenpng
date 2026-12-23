@@ -25,7 +25,6 @@
 /// Input: an RGB8 or RGBA8 PNG, or for encode modes a synthetic
 /// `SYNTH_SIZE`² RGBA8 image (default 2048; no decode, so heaptrack's peak is
 /// the encoder's).
-use enough::Unstoppable;
 use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, SinkError, StreamingDecode};
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView, PixelViewMut};
@@ -198,7 +197,7 @@ fn main() {
             "dec_whole" | "dec_whole_mt" => {
                 let threads = usize::from(mode == "dec_whole");
                 let cfg = zenpng::PngDecodeConfig::default().with_max_threads(threads);
-                let d = zenpng::decode(file, &cfg, &Unstoppable).unwrap();
+                let d = zenpng::decode(file, &cfg, None).unwrap();
                 d.pixels.format().layout().bytes_per_pixel()
                     * d.info.width as usize
                     * d.info.height as usize

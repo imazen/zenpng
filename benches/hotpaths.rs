@@ -70,8 +70,7 @@ fn main() {
         .unwrap(),
         None,
         &cfg_st(7),
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
     let png_rgb256 = zenpng::encode_rgb8(
@@ -82,8 +81,7 @@ fn main() {
         .unwrap(),
         None,
         &cfg_st(7),
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
     let png_rgba1024 = zenpng::encode_rgba8(
@@ -97,8 +95,7 @@ fn main() {
             .with_compression(Compression::Effort(1))
             .with_downcast(zenpng::DowncastFlags::none())
             .with_parallel(false),
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
 
@@ -118,8 +115,7 @@ fn main() {
         &[apng_frame.clone(), apng_frame.clone(), apng_frame],
         &ApngEncodeConfig::default(),
         None,
-        &enough::Unstoppable,
-        &enough::Unstoppable,
+        None,
     )
     .unwrap();
 
@@ -131,12 +127,7 @@ fn main() {
                 let p = p64.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(
-                        zenpng::decode(&p, &c, &enough::Unstoppable)
-                            .unwrap()
-                            .info
-                            .width,
-                    )
+                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
                 })
             });
 
@@ -146,12 +137,7 @@ fn main() {
                 let p = p256.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(
-                        zenpng::decode(&p, &c, &enough::Unstoppable)
-                            .unwrap()
-                            .info
-                            .width,
-                    )
+                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
                 })
             });
 
@@ -161,12 +147,7 @@ fn main() {
                 let p = p1024.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(
-                        zenpng::decode(&p, &c, &enough::Unstoppable)
-                            .unwrap()
-                            .info
-                            .width,
-                    )
+                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
                 })
             });
 
@@ -176,12 +157,7 @@ fn main() {
                 let p = ap.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(
-                        zenpng::decode_apng(&p, &c, &enough::Unstoppable)
-                            .unwrap()
-                            .frames
-                            .len(),
-                    )
+                    zenbench::black_box(zenpng::decode_apng(&p, &c, None).unwrap().frames.len())
                 })
             });
         });
@@ -201,8 +177,7 @@ fn main() {
                             .unwrap(),
                             None,
                             &cfg,
-                            &enough::Unstoppable,
-                            &enough::Unstoppable,
+                            None,
                         )
                         .unwrap()
                         .len(),
@@ -230,8 +205,7 @@ fn main() {
                                 .unwrap(),
                                 None,
                                 &cfg,
-                                &enough::Unstoppable,
-                                &enough::Unstoppable,
+                                None,
                             )
                             .unwrap()
                             .len(),
@@ -259,8 +233,7 @@ fn main() {
                                 .unwrap(),
                                 None,
                                 &cfg,
-                                &enough::Unstoppable,
-                                &enough::Unstoppable,
+                                None,
                             )
                             .unwrap()
                             .len(),
@@ -283,8 +256,7 @@ fn main() {
                             .unwrap(),
                             None,
                             &cfg,
-                            &enough::Unstoppable,
-                            &enough::Unstoppable,
+                            None,
                         )
                         .unwrap()
                         .len(),

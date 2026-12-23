@@ -152,7 +152,6 @@ struct ImageData {
 }
 
 fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
-    use enough::Unstoppable;
     use zenpng::{Compression, EncodeConfig};
 
     let config = EncodeConfig::default().with_compression(Compression::Effort(effort));
@@ -165,8 +164,7 @@ fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
                 zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .expect("encode failed")
         }
@@ -178,8 +176,7 @@ fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
                     .unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .expect("encode failed")
         }
@@ -192,8 +189,7 @@ fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
                 zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .expect("encode failed")
         }
@@ -205,8 +201,7 @@ fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
                 zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
                 None,
                 &config,
-                &Unstoppable,
-                &Unstoppable,
+                None,
             )
             .expect("encode failed")
         }
