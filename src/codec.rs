@@ -8,6 +8,7 @@ extern crate std;
 
 #[cfg(feature = "controlled-decode")]
 mod controlled;
+mod declaration;
 mod operating;
 pub use operating::PngCustomParams;
 
@@ -18,8 +19,8 @@ use whereat::{At, at};
 use zencodec::decode::{AnimationFrame, DecodeCapabilities, DecodeOutput, OutputInfo};
 use zencodec::encode::{
     DecodeComplexity, DecodeComplexityError, DecodeComplexityOption, Effort, EffortError,
-    EffortSupport, EncodeCapabilities, EncodeOutput, EncodeParams, EncodeParamsError, Fidelity,
-    FidelityTargetError, OperatingPoint,
+    EffortSupport, EncodeCapabilities, EncodeDeclaration, EncodeOutput, EncodeParams,
+    EncodeParamsError, Fidelity, FidelityTargetError, OperatingPoint,
 };
 use zencodec::estimate::ImageCharacteristics;
 use zencodec::{CodecError, ImageFormat, ImageInfo, Metadata, ResourceLimits};
@@ -1051,12 +1052,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
             .map_err(|e| Box::new(CodecError::of(e)) as zencodec::encode::BoxedError)?;
         self.clone()
             .into_png_encoder()
-            .prepare_rows(
-                declaration.width,
-                declaration.height,
-                declaration.pixel_format.clone(),
-                declaration.access,
-            )
+            .prepare_rows(declaration)
             .map(png_encode_plan)
             .map_err(|e| Box::new(CodecError::of(e)) as zencodec::encode::BoxedError)
     }
@@ -1072,14 +1068,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
     ) -> Result<PngRowEncoder, At<CodecError>> {
         self.check_retained().map_err(CodecError::of)?;
         let mut inner = self.into_png_encoder();
-        let timing = inner
-            .begin_inner(
-                declaration.width,
-                declaration.height,
-                declaration.pixel_format.clone(),
-                declaration.access,
-            )
-            .map_err(CodecError::of)?;
+        let timing = inner.begin_inner(declaration).map_err(CodecError::of)?;
         let plan = png_encode_plan(timing);
         Ok(PngRowEncoder { inner, plan })
     }
@@ -1192,8 +1181,8 @@ pub struct PngEncoder {
     /// `begin` declared the image and chose a mode whose bytes are final as
     /// they are written: `pending_output` hands them out.
     stream_out: bool,
-    /// The descriptor `begin` declared; rows must arrive in it.
-    declared: Option<zenpixels::PixelFormat>,
+    /// Image-wide facts established before writing the header.
+    declared: Option<EncodeDeclaration>,
     /// Bytes of the current output buffer already handed out.
     sent: usize,
     /// Bytes handed out and dropped from the buffer (for the output limit).
@@ -1410,7 +1399,7 @@ impl PngEncoder {
                     "missing palette input format".into()
                 ))
             })?;
-            let rgba = palette_view(rgba_bytes, w, h, source)?;
+            let rgba = palette_view(rgba_bytes, w, h, &source.pixel_format)?;
             let work_units = u64::from(h).max(1);
             let result = crate::error::run_single_stage(
                 pulse,
@@ -1589,6 +1578,11 @@ fn png_encode_plan(timing: zencodec::encode::OutputTiming) -> zencodec::encode::
 
 /// Incremental row-by-row PNG encoder returned by
 /// [`PngEncodeJob::row_encoder`](zencodec::encode::EncodeJob::row_encoder).
+///
+/// Supply origin and HDR in [`EncodeDeclaration::with_pixel_metadata`] before
+/// startup. The header may be ready before the first push. Strips may omit
+/// those facts or repeat them unchanged. Only a fully buffered job without
+/// declared metadata can adopt them from its first nonempty strip.
 pub struct PngRowEncoder {
     inner: PngEncoder,
     plan: zencodec::encode::EncodePlan,
@@ -1853,28 +1847,38 @@ impl PngEncoder {
         Self::bind_png_color(spec, &mut self.config.config, &mut self.metadata)
     }
 
-    fn bind_hdr(pixels: &PixelView<'_>, config: &mut EncodeConfig) {
-        let hdr = pixels.hdr();
-        config.content_light_level = config.content_light_level.or(hdr.content_light_level);
-        config.mastering_display = config.mastering_display.or(hdr.mastering);
-    }
-
-    // Use original wire codes only if the current samples still have
-    // that interpretation. A conversion may retain stale provenance.
     pub(crate) fn bind_origin(
         pixels: &PixelView<'_>,
         config: &mut EncodeConfig,
         metadata: &mut Option<Metadata>,
     ) -> crate::error::Result<()> {
-        Self::bind_hdr(pixels, config);
-        if let Some(origin) = pixels.origin()
+        Self::bind_pixel_metadata(
+            pixels.format(),
+            &zencodec::decode::RowMetadata::from_view(pixels),
+            config,
+            metadata,
+        )
+    }
+
+    fn bind_pixel_metadata(
+        spec: &PixelFormat,
+        source: &zencodec::decode::RowMetadata,
+        config: &mut EncodeConfig,
+        metadata: &mut Option<Metadata>,
+    ) -> crate::error::Result<()> {
+        config.content_light_level = config
+            .content_light_level
+            .or(source.hdr.content_light_level);
+        config.mastering_display = config.mastering_display.or(source.hdr.mastering);
+        // A conversion can leave the original wire codes stale.
+        if let Some(origin) = source.origin.as_ref()
             && let Some(cicp) = origin.cicp()
             && cicp.matrix_coefficients == 0
-            && let StoredColor::Cicp(current) = Self::stored_color(pixels.format())?
+            && let StoredColor::Cicp(current) = Self::stored_color(spec)?
             && same_meaning(
                 (None, Some(current)),
                 (None, Some(cicp)),
-                pixels.format().layout().order().is_gray_family(),
+                spec.layout().order().is_gray_family(),
             )
         {
             if config.cicp.is_none() && metadata.as_ref().is_none_or(|m| m.cicp.is_none()) {
@@ -1886,7 +1890,7 @@ impl PngEncoder {
                 && same_meaning(
                     (Some(icc), None),
                     (None, Some(current)),
-                    pixels.format().layout().order().is_gray_family(),
+                    spec.layout().order().is_gray_family(),
                 )
                 && metadata.as_ref().is_none_or(|m| m.icc_profile.is_none())
             {
@@ -2003,16 +2007,10 @@ impl PngEncoder {
             ))));
         }
 
-        self.resolve_still(pixels.width(), pixels.height(), pixels.format(), true)?;
-        // Buffered rows already retain the input declaration through finish.
-        // The one-shot checked palette path needs the same information.
-        if self.config.has_checked_palette() {
-            self.declared = Some(pixels.format().clone());
-        }
-        self.describe_stored_f32(pixels.format());
-        Self::bind_origin(&pixels, &mut self.config.config, &mut self.metadata)?;
-        self.bind_color(pixels.format())?;
-        self.check_retained_color(Some(pixels.format().layout().channels() as u8))?;
+        let declaration = declaration::from_view(&pixels);
+        self.bind_declaration(&declaration)?;
+        self.verify_depth(&declaration, &pixels)?;
+        self.declared = Some(declaration);
 
         let w = pixels.width();
         let h = pixels.height();
@@ -2384,18 +2382,16 @@ impl PngEncoder {
         Ok(EncodeOutput::new(data, ImageFormat::Png))
     }
 
-    /// Everything `begin_declared` decides before native startup: the
-    /// declaration's validity, the colour binding, limits, metadata policy and
-    /// the row mode's output timing. Leaves the encoder as it was on failure.
+    /// Planning and startup each own a fresh encoder. Both resolve the full
+    /// declaration before startup can expose bytes. PNG is append-only for
+    /// either destination access mode.
     fn prepare_rows(
         &mut self,
-        width: u32,
-        height: u32,
-        descriptor: zenpixels::PixelFormat,
-        access: zencodec::output_patch::OutputAccess,
+        declaration: &EncodeDeclaration,
     ) -> Result<zencodec::encode::OutputTiming, At<PngError>> {
-        // PNG output is append-only: seek-back access permits nothing more.
-        let _ = access;
+        use crate::encoder::compress::StripFraming;
+        use zencodec::encode::OutputTiming;
+        let (width, height) = (declaration.width, declaration.height);
         if self.declared.is_some() {
             return Err(at!(PngError::InvalidState("begin called twice".into())));
         }
@@ -2416,44 +2412,10 @@ impl PngEncoder {
                 self.canvas_height
             ))));
         }
-        let saved = (
-            self.canvas_width,
-            self.canvas_height,
-            self.config.config.cicp,
-            self.config.config.source_gamma,
-            self.config.config.chromaticities,
-            self.config.config.compression,
-            self.metadata.clone(),
-        );
-        let planned = self.plan_declared(width, height, descriptor);
-        if planned.is_err() {
-            (
-                self.canvas_width,
-                self.canvas_height,
-                self.config.config.cicp,
-                self.config.config.source_gamma,
-                self.config.config.chromaticities,
-                self.config.config.compression,
-                self.metadata,
-            ) = saved;
-        }
-        planned
-    }
-
-    fn plan_declared(
-        &mut self,
-        width: u32,
-        height: u32,
-        descriptor: zenpixels::PixelFormat,
-    ) -> Result<zencodec::encode::OutputTiming, At<PngError>> {
-        use crate::encoder::compress::StripFraming;
-        use zencodec::encode::OutputTiming;
         self.canvas_width = width;
         self.canvas_height = height;
-        self.resolve_still(width, height, &descriptor, true)?;
-        self.describe_stored_f32(&descriptor);
-        self.bind_color(&descriptor)?;
-        self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
+        self.bind_declaration(declaration)?;
+        let descriptor = &declaration.pixel_format;
         let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout())
             .ok_or_else(|| at!(PngError::from(zencodec::UnsupportedOperation::PixelFormat)))?;
         let bpp = usize::from(color_type.channels())
@@ -2491,21 +2453,18 @@ impl PngEncoder {
 
     fn begin_inner(
         &mut self,
-        width: u32,
-        height: u32,
-        descriptor: zenpixels::PixelFormat,
-        access: zencodec::output_patch::OutputAccess,
+        declaration: &EncodeDeclaration,
     ) -> Result<zencodec::encode::OutputTiming, At<PngError>> {
         use crate::encoder::compress::StripFraming;
         use zencodec::encode::OutputTiming;
-        let planned = self.prepare_rows(width, height, descriptor.clone(), access)?;
+        let planned = self.prepare_rows(declaration)?;
         self.start_rows(
-            descriptor.clone(),
-            width,
-            height,
+            &declaration.pixel_format,
+            declaration.width,
+            declaration.height,
             StripFraming::ChunkPerStrip,
         )?;
-        self.declared = Some(descriptor);
+        self.declared = Some(declaration.clone());
         let timing = match self.streaming.as_ref() {
             Some(StreamingMode::TrueStreaming(_)) => OutputTiming::streaming(0),
             Some(StreamingMode::Strips(st)) if st.framing == StripFraming::ChunkPerStrip => {
@@ -2569,15 +2528,11 @@ impl PngEncoder {
     /// push's row count.
     fn start_rows(
         &mut self,
-        descriptor: zenpixels::PixelFormat,
+        descriptor: &PixelFormat,
         w: u32,
         h: u32,
         framing: crate::encoder::compress::StripFraming,
     ) -> Result<(), At<PngError>> {
-        self.resolve_still(w, self.canvas_height, &descriptor, self.canvas_height > 0)?;
-        self.describe_stored_f32(&descriptor);
-        self.bind_color(&descriptor)?;
-        self.check_retained_color(Some(descriptor.layout().channels() as u8))?;
         let (color_type, bit_depth) = pixel_format_to_png(descriptor.layout())
             .ok_or_else(|| at!(PngError::from(zencodec::UnsupportedOperation::PixelFormat)))?;
 
@@ -2665,15 +2620,22 @@ impl PngEncoder {
 
         // Initialize streaming state on first call.
         if self.streaming.is_none() {
+            let mut declaration = declaration::from_view(&rows);
+            declaration.height = self.canvas_height;
+            self.bind_declaration(&declaration)?;
             self.start_rows(
-                rows.format().clone(),
+                rows.format(),
                 w,
                 h,
                 crate::encoder::compress::StripFraming::Continuous,
             )?;
-            self.declared = Some(rows.format().clone());
+            self.declared = Some(declaration);
         }
-        if self.declared.as_ref().is_some_and(|d| d != rows.format()) {
+        if self
+            .declared
+            .as_ref()
+            .is_some_and(|d| &d.pixel_format != rows.format())
+        {
             return Err(at!(PngError::InvalidState(
                 "push_rows: pixel format differs from the one declared at begin".into()
             )));
@@ -2688,6 +2650,7 @@ impl PngEncoder {
             ))));
         }
 
+        self.validate_strip(&rows)?;
         let format = rows.format().layout();
         let mode = self.streaming.as_mut().unwrap();
 
@@ -2701,20 +2664,6 @@ impl PngEncoder {
                         state.rows_pushed,
                         h
                     ))));
-                }
-
-                // Checked palettes buffer the full image. The declaration has
-                // only the format, so take image metadata from the first rows.
-                if state.rows_pushed == 0
-                    && self.config.has_checked_palette()
-                    && rows.hdr_ref().is_some()
-                {
-                    let mut config = self.config.config.clone();
-                    Self::bind_hdr(&rows, &mut config);
-                    if let Some(required) = &self.metadata_requirement {
-                        check_required_metadata(required, self.metadata.as_ref(), &config)?;
-                    }
-                    self.config.config = config;
                 }
 
                 // Reserve all needed capacity in one shot — no per-row reallocs.
@@ -2964,7 +2913,12 @@ impl PngEncoder {
                 }
 
                 if self.config.operating.is_adaptive() {
-                    let descriptor = self.declared.clone().expect("started with a descriptor");
+                    let descriptor = self
+                        .declared
+                        .as_ref()
+                        .expect("started with a descriptor")
+                        .pixel_format
+                        .clone();
                     self.resolve_still(w, h, &descriptor, true)?;
                 }
                 self.do_encode_with_depth(
