@@ -1379,9 +1379,12 @@ pub(crate) fn canvas<'a>(
             || p.height() != first.height()
             || p.format() != first.format()
             || p.hdr() != first.hdr()
+            || p.orientation() != first.orientation()
+            || p.origin() != first.origin()
         {
             return Err(at!(PngError::InvalidBuffer(
-                "APNG frames must share canvas dimensions, format and HDR metadata".into()
+                "APNG frames must share dimensions, orientation, format, origin and HDR metadata"
+                    .into()
             )));
         }
     }

@@ -792,3 +792,31 @@ fn stored_deflate_cannot_be_recompressed_by_a_native_idot_hint() {
     reader.next_frame(&mut decoded).unwrap();
     assert_eq!(decoded, data);
 }
+
+#[cfg(feature = "quantize")]
+#[test]
+fn checked_palette_preserves_linear_input_in_still_and_rows() {
+    let config = PngEncoderConfig::new()
+        .try_with_params(&EncodeParams::new().with_fidelity(Fidelity::codec_quality(0.0)))
+        .unwrap();
+    let format = PixelFormat::RGBA8_SRGB
+        .with_transfer(zenpixels::Transfer::Linear)
+        .unwrap();
+    let bytes: Vec<_> = (0..WIDTH * HEIGHT)
+        .flat_map(|i| [i as u8, (i / 256) as u8, (i as u8).wrapping_mul(3), 255])
+        .collect();
+    let input = PixelView::from_bytes(&bytes, WIDTH, HEIGHT, &format).unwrap();
+    let still = encode(config.clone(), input.reborrow());
+    let decl = EncodeDeclaration::new(WIDTH, HEIGHT, format.clone());
+    let mut writer = config.job().row_encoder(&decl).unwrap();
+    let mut streamed = writer.pending_output().to_vec();
+    writer.consume_output(streamed.len());
+    writer.push_rows(input).unwrap();
+    streamed.extend(writer.finish().unwrap().into_vec());
+    assert_eq!(still, streamed);
+    let (stored, decoded) = decode_rgba(&still);
+    assert_ne!(stored, png::ColorType::Indexed);
+    assert_eq!(decoded, bytes);
+    let native = zenpng::decode(&still, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+    assert_eq!(native.info.cicp.unwrap().transfer_characteristics, 8);
+}
