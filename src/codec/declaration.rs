@@ -96,11 +96,7 @@ impl PngEncoder {
             // nonempty strip. Never promote local sample claims to image facts.
             strip.claims = Default::default();
             let updated = decl.clone().with_pixel_metadata(strip);
-            let saved = (self.config.config.clone(), self.metadata.clone());
-            if let Err(err) = self.bind_declaration(&updated) {
-                (self.config.config, self.metadata) = saved;
-                return Err(err);
-            }
+            self.bind_declaration(&updated)?;
             self.declared = Some(updated);
             return Ok(());
         }

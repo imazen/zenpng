@@ -116,8 +116,8 @@ fn strips_cannot_change_or_add_image_metadata() {
                 let before = enc.pending_output().to_vec();
                 assert!(enc.push_rows(bad).is_err());
                 assert_eq!(before, enc.pending_output());
-                enc.push_rows(plain.reborrow()).unwrap();
-                enc.finish().unwrap();
+                assert!(enc.push_rows(plain.reborrow()).is_err());
+                assert!(enc.finish().is_err());
             }
         }
     }
@@ -149,6 +149,9 @@ fn declared_grid_checked_before_start_and_before_accepting_rows() {
         let before = enc.pending_output().to_vec();
         assert!(enc.push_rows(bad.reborrow()).is_err());
         assert_eq!(before, enc.pending_output());
+        assert!(enc.push_rows(good.reborrow()).is_err());
+        assert!(enc.finish().is_err());
+        let mut enc = config.clone().job().row_encoder(&decl).unwrap();
         enc.push_rows(good.reborrow()).unwrap();
         enc.finish().unwrap();
         let claims = SampleClaims::default().with_depth(exact);
@@ -176,6 +179,8 @@ fn exact_grid_checks_wide_rows_and_ignores_padding() {
     let mut bad = data.clone();
     bad[stride * 2 - 8] = 1;
     assert!(rows.push_rows(view(&bad)).is_err());
+    assert!(rows.finish().is_err());
+    let mut rows = stored().job().row_encoder(&decl).unwrap();
     rows.push_rows(view(&data)).unwrap();
     rows.finish().unwrap();
 }

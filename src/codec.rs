@@ -1070,7 +1070,11 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
         let mut inner = self.into_png_encoder();
         let timing = inner.begin_inner(declaration).map_err(CodecError::of)?;
         let plan = png_encode_plan(timing);
-        Ok(PngRowEncoder { inner, plan })
+        Ok(PngRowEncoder {
+            inner,
+            plan,
+            failed: false,
+        })
     }
 
     fn animation_frame_encoder(self) -> Result<PngAnimationFrameEncoder, At<CodecError>> {
@@ -1584,6 +1588,7 @@ fn png_encode_plan(timing: zencodec::encode::OutputTiming) -> zencodec::encode::
 /// those facts or repeat them unchanged. Only a fully buffered job without
 /// declared metadata can adopt them from its first nonempty strip.
 pub struct PngRowEncoder {
+    failed: bool,
     inner: PngEncoder,
     plan: zencodec::encode::EncodePlan,
 }
@@ -1606,6 +1611,17 @@ impl zencodec::encode::Encoder for PngEncoder {
     }
 }
 
+impl PngRowEncoder {
+    fn check_active(&self) -> Result<(), At<CodecError>> {
+        if self.failed {
+            return Err(CodecError::of(at!(PngError::InvalidState(
+                "row encoder failed earlier".into()
+            ))));
+        }
+        Ok(())
+    }
+}
+
 impl zencodec::encode::RowEncoder for PngRowEncoder {
     type Error = At<CodecError>;
 
@@ -1622,7 +1638,11 @@ impl zencodec::encode::RowEncoder for PngRowEncoder {
     }
 
     fn push_rows(&mut self, rows: PixelView<'_>) -> Result<(), At<CodecError>> {
-        self.inner.push_rows_inner(rows).map_err(CodecError::of)
+        self.check_active()?;
+        self.inner
+            .push_rows_inner(rows)
+            .inspect_err(|_| self.failed = true)
+            .map_err(CodecError::of)
     }
 
     fn pending_output(&self) -> &[u8] {
@@ -1683,6 +1703,7 @@ impl zencodec::encode::RowEncoder for PngRowEncoder {
     fn finish_output(
         self,
     ) -> Result<zencodec::output_patch::OutputFinish<EncodeOutput>, At<CodecError>> {
+        self.check_active()?;
         self.inner
             .finish_inner()
             .map(zencodec::output_patch::OutputFinish::forward)
