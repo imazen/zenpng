@@ -245,6 +245,10 @@ fn ref_gray_f32(pixels: PixelBuf) -> Vec<Gray<f32>> {
 }
 
 fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
+    assert_decode_into_targets(label, png_bytes, true);
+}
+
+fn assert_decode_into_targets(label: &str, png_bytes: &[u8], srgb: bool) {
     let base_dec = PngDecoderConfig::new();
     let ref_out = PngDecoderConfig::decode(&base_dec, png_bytes).unwrap();
     let ref_info = ref_out.info().clone();
@@ -261,21 +265,33 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
             .unwrap()
             .into_buffer(),
     );
-    let expected_rgb_f32 = ref_rgb_f32(
-        PngDecoderConfig::decode(&base_dec, png_bytes)
-            .unwrap()
-            .into_buffer(),
-    );
-    let expected_rgba_f32 = ref_rgba_f32(
-        PngDecoderConfig::decode(&base_dec, png_bytes)
-            .unwrap()
-            .into_buffer(),
-    );
-    let expected_gray_f32 = ref_gray_f32(
-        PngDecoderConfig::decode(&base_dec, png_bytes)
-            .unwrap()
-            .into_buffer(),
-    );
+    let expected_rgb_f32 = if srgb {
+        ref_rgb_f32(
+            PngDecoderConfig::decode(&base_dec, png_bytes)
+                .unwrap()
+                .into_buffer(),
+        )
+    } else {
+        vec![Rgb::new(-1.0f32, -2.0, -3.0); w * h]
+    };
+    let expected_rgba_f32 = if srgb {
+        ref_rgba_f32(
+            PngDecoderConfig::decode(&base_dec, png_bytes)
+                .unwrap()
+                .into_buffer(),
+        )
+    } else {
+        vec![Rgba::new(-1.0f32, -2.0, -3.0, -4.0); w * h]
+    };
+    let expected_gray_f32 = if srgb {
+        ref_gray_f32(
+            PngDecoderConfig::decode(&base_dec, png_bytes)
+                .unwrap()
+                .into_buffer(),
+        )
+    } else {
+        vec![Gray::new(-9.0f32); w * h]
+    };
 
     for (tname, policy) in [
         ("1t", ThreadingPolicy::Sequential),
@@ -327,16 +343,31 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
             "{label}/{tname} rgb16 packed"
         );
 
+        let check_float = |result: Result<zencodec::ImageInfo, whereat::At<zenpng::PngError>>,
+                           target: &str| {
+            if srgb {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(
+                        result.unwrap_err().error(),
+                        zenpng::PngError::InvalidInput(_)
+                    ),
+                    "{label}/{tname} {target}_f32 refusal"
+                );
+            }
+        };
+
         let mut dst_rf = ImgVec::new(vec![Rgb::new(-1.0f32, -2.0, -3.0); w * h], w, h);
-        dec.decode_into_rgb_f32(
+        let result = dec.decode_into_rgb_f32(
             png_bytes,
             zenpixels::PixelViewMut::from_imgref_mut(
                 dst_rf.as_mut(),
                 zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
             )
             .unwrap(),
-        )
-        .unwrap();
+        );
+        check_float(result, "rgb");
         assert_eq!(
             dst_rf.buf(),
             expected_rgb_f32.as_slice(),
@@ -344,15 +375,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst_af = ImgVec::new(vec![Rgba::new(-1.0f32, -2.0, -3.0, -4.0); w * h], w, h);
-        dec.decode_into_rgba_f32(
+        let result = dec.decode_into_rgba_f32(
             png_bytes,
             zenpixels::PixelViewMut::from_imgref_mut(
                 dst_af.as_mut(),
                 zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
             )
             .unwrap(),
-        )
-        .unwrap();
+        );
+        check_float(result, "rgba");
         assert_eq!(
             dst_af.buf(),
             expected_rgba_f32.as_slice(),
@@ -360,15 +391,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst_gf = ImgVec::new(vec![Gray::new(-9.0f32); w * h], w, h);
-        dec.decode_into_gray_f32(
+        let result = dec.decode_into_gray_f32(
             png_bytes,
             zenpixels::PixelViewMut::from_imgref_mut(
                 dst_gf.as_mut(),
                 zenpixels::ColorSpace::untagged(1, zenpixels::AlphaMode::None),
             )
             .unwrap(),
-        )
-        .unwrap();
+        );
+        check_float(result, "gray");
         assert_eq!(
             dst_gf.buf(),
             expected_gray_f32.as_slice(),
@@ -671,7 +702,7 @@ fn decode_into_parity_all_color_types_and_bit_depths() {
         ("rgb8-cicp-linear", [1, 8, 0, 1]),
         ("rgb8-cicp-bt2020-sdr", [9, 13, 0, 1]),
     ] {
-        assert_all_decode_into_targets_match(
+        assert_decode_into_targets(
             name,
             &build_png(
                 w as u32,
@@ -684,6 +715,7 @@ fn decode_into_parity_all_color_types_and_bit_depths() {
                 &rgb8_f,
                 false,
             ),
+            false,
         );
     }
 
@@ -769,6 +801,10 @@ fn decode_into_parity_all_color_types_and_bit_depths() {
         let ihdr_crc = zenflate::crc32(0, &adam7[12..29]);
         adam7[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
         assert_all_decode_into_targets_match("adam7-rgba8", &adam7);
+        let mut linear = adam7[..33].to_vec();
+        write_chunk(&mut linear, b"cICP", &[1, 8, 0, 1]);
+        linear.extend_from_slice(&adam7[33..]);
+        assert_decode_into_targets("adam7-linear", &linear, false);
 
         let fixture = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1006,4 +1042,31 @@ fn decode_into_simd_token_permutations_and_forced_2t() {
     );
     zenpng::__set_pipeline_min_bytes(0);
     assert!(report.permutations_run >= 1);
+}
+
+#[test]
+fn gray_float_uses_source_transfer_independently_of_rgb_primaries() {
+    let png = build_png(
+        1,
+        1,
+        8,
+        0,
+        None,
+        None,
+        Some([9, 13, 0, 1]),
+        &[0, 128],
+        false,
+    );
+    let mut out = [-1.0f32];
+    let dst = PixelViewMut::from_bytes(
+        bytemuck::cast_slice_mut(&mut out),
+        1,
+        1,
+        PixelFormat::GRAYF32_LINEAR,
+    )
+    .unwrap();
+    PngDecoderConfig::new()
+        .decode_into_gray_f32(&png, dst)
+        .unwrap();
+    assert_eq!(out, [srgb_u8_to_linear(128)]);
 }

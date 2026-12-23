@@ -724,3 +724,30 @@ fn padded_palette_scans_and_quality_gates_ignore_row_tails() {
         assert_eq!(check(strided), check(packed));
     }
 }
+#[test]
+fn untagged_float_still_checks_the_source_transfer() {
+    use zenpixels::{AlphaMode, ColorSpace, PixelViewMut, SampleLayout};
+    let rgb = PixelFormat::new(SampleLayout::RGB8, ColorSpace::LINEAR_SRGB).unwrap();
+    let view = PixelView::from_bytes(&[128, 128, 128], 1, 1, rgb).unwrap();
+    let png = encode(view, None, &lossless(), None).unwrap();
+    let decoder = PngDecoderConfig::new();
+    for (layout, channels, alpha) in [
+        (SampleLayout::RGBF32, 3, AlphaMode::None),
+        (SampleLayout::RGBAF32, 4, AlphaMode::Straight),
+        (SampleLayout::GRAYF32, 1, AlphaMode::None),
+    ] {
+        let fmt = PixelFormat::new(layout, ColorSpace::untagged(channels, alpha)).unwrap();
+        let mut data = [-1.0f32; 4];
+        let dst = PixelViewMut::from_bytes(bytemuck::cast_slice_mut(&mut data), 1, 1, fmt).unwrap();
+        let result = match layout {
+            SampleLayout::RGBF32 => decoder.decode_into_rgb_f32(&png, dst),
+            SampleLayout::RGBAF32 => decoder.decode_into_rgba_f32(&png, dst),
+            _ => decoder.decode_into_gray_f32(&png, dst),
+        };
+        assert!(matches!(
+            result.unwrap_err().error(),
+            PngError::InvalidInput(_)
+        ));
+        assert_eq!(data, [-1.0; 4]);
+    }
+}

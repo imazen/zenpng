@@ -44,7 +44,9 @@ let encoded = zenpng::encode(output.pixels.as_view(), None, &config, None)?;
 `decode` returns native samples in a `zenpixels::PixelBuf`. The convenience method
 `PngDecodeConfig::decode_rgba8` converts to straight-alpha sRGB RGBA8.
 The `decode_into_*` methods take a `PixelViewMut` and check its color before
-writing. Use an explicitly untagged destination only for numeric samples.
+writing. An untagged integer destination requests numeric samples. Float
+decoding converts sRGB to linear values and rejects unsupported source colors
+before writing, even for an untagged destination.
 
 `encode` accepts a `PixelView` of 8-bit or native-endian 16-bit gray, gray-alpha,
 RGB or RGBA pixels. The named helpers such as `encode_rgba8` also check the
