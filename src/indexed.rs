@@ -206,6 +206,26 @@ fn unscored_truecolor(data: Vec<u8>) -> AutoEncodeResult {
     }
 }
 
+// The bound PNG configuration includes HDR from the original input view.
+// A buffered encoder can rebuild the view, and the job can also supply HDR.
+// Keep exact wire codes in the writer and pass their meaning to quantizers.
+fn palette_hdr(config: &EncodeConfig, metadata: Option<&Metadata>) -> zenpixels::HdrMetadata {
+    use zenpixels::hdr::{ClliCodes, St2086Codes};
+
+    zenpixels::HdrMetadata::new(
+        config
+            .content_light_level_raw
+            .map(|[cll, fall]| ClliCodes::from_ten_thousandths(cll, fall).semantic())
+            .or(config.content_light_level)
+            .or_else(|| metadata.and_then(|m| m.content_light_level)),
+        config
+            .mastering_display_raw
+            .map(|raw| St2086Codes::from_rgb_order_be_bytes(raw).semantic())
+            .or(config.mastering_display)
+            .or_else(|| metadata.and_then(|m| m.mastering_display)),
+    )
+}
+
 /// Encode RGBA8 pixels to indexed PNG using any [`Quantizer`] backend.
 ///
 /// Quantizes the image to at most 256 colors, then writes an indexed PNG
@@ -225,7 +245,11 @@ pub fn encode_indexed(
     let (encode_config, metadata) = (&bound, meta.as_ref());
     let (width, height) = (img.width(), img.height());
     let result = quantizer
-        .quantize_rgba(img.reborrow(), pulse)
+        .quantize_rgba(
+            img.reborrow()
+                .with_hdr(palette_hdr(encode_config, metadata)),
+            pulse,
+        )
         .map_err(|e| e.at().at_crate(crate::at_crate_info()))?;
     cancel.check().map_err(|e| at!(PngError::from(e)))?;
     result.validate(img.format(), img.tight_byte_len() / 4, cancel)?;
@@ -287,7 +311,7 @@ pub fn encode_auto(
         );
     }
 
-    if !crate::quantize::can_score(&img) {
+    if !crate::quantize::can_score(&img) || !palette_hdr(encode_config, metadata).is_empty() {
         return encode::encode_rgba8(img, metadata, encode_config, pulse).map(unscored_truecolor);
     }
 
@@ -464,7 +488,11 @@ pub fn encode_apng_indexed(params: &ApngEncodeParams<'_>) -> crate::error::Resul
     let metadata = meta.as_ref();
     let pixels_per_frame = first.tight_byte_len() / 4;
     // Fast path: ≤256 unique colors across all frames
-    let frame_rgba: Vec<_> = frames.iter().map(|f| f.pixels.reborrow()).collect();
+    let hdr = palette_hdr(&config.encode, metadata);
+    let frame_rgba: Vec<_> = frames
+        .iter()
+        .map(|f| f.pixels.reborrow().with_hdr_ref(&hdr))
+        .collect();
     if let Some(exact) = try_build_exact_palette(&frame_rgba, cancel)? {
         return encode_apng_from_palette(
             frames,
@@ -562,7 +590,7 @@ pub fn encode_apng_auto(
         });
     }
 
-    if !crate::quantize::can_score(first) {
+    if !crate::quantize::can_score(first) || !palette_hdr(&config.encode, metadata).is_empty() {
         return encode::encode_apng(frames, config, metadata, pulse).map(unscored_truecolor);
     }
 

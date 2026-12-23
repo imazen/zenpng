@@ -751,3 +751,44 @@ fn untagged_float_still_checks_the_source_transfer() {
         assert_eq!(data, [-1.0; 4]);
     }
 }
+
+#[cfg(feature = "quantize")]
+#[test]
+fn raw_hdr_on_the_job_prevents_lossy_still_and_animation_palettes() {
+    let pixels: Vec<u8> = (0..1024u32)
+        .flat_map(|i| [(i % 32) as u8, (i / 32) as u8, 0, 255])
+        .collect();
+    let view = PixelView::from_bytes(&pixels, 32, 32, PixelFormat::RGBA8_SRGB).unwrap();
+    let q = ZenquantQuantizer::new().with_max_colors(4);
+    let raw = [10_000_001, 2_500_002];
+    let cfg = lossless().with_content_light_level_raw(Some(raw));
+    let gate = QualityGate::MaxDeltaE(1.0);
+    let still = encode_auto(view.reborrow(), &cfg, &q, gate, None, None).unwrap();
+    assert!(matches!(
+        encode_indexed(view.reborrow(), &cfg, &q, None, None)
+            .unwrap_err()
+            .error(),
+        PngError::InvalidInput(_)
+    ));
+    let frames = [ApngFrameInput::new(view, 1, 10)];
+    let params = ApngEncodeParams {
+        frames: &frames,
+        config: &ApngEncodeConfig::default().with_encode(cfg),
+        quantizer: &q,
+        metadata: None,
+        pulse: None,
+    };
+    assert!(matches!(
+        encode_apng_indexed(&params).unwrap_err().error(),
+        PngError::InvalidInput(_)
+    ));
+    let animation = encode_apng_auto(&params, gate).unwrap();
+    for result in [still, animation] {
+        assert!(!result.indexed);
+        let decoded = decode(&result.data, &PngDecodeConfig::strict(), None).unwrap();
+        assert_eq!(decoded.info.content_light_level_raw, Some(raw));
+        for (y, row) in decoded.pixels.as_view().rows().enumerate() {
+            assert_eq!(row, frames[0].pixels.row(y as u32));
+        }
+    }
+}
