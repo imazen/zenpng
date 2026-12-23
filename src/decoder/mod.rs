@@ -145,6 +145,36 @@ pub(crate) fn build_png_info(ihdr: &Ihdr, ancillary: &mut PngAncillary) -> PngIn
 
 // ── Probe helper ────────────────────────────────────────────────────
 
+/// Options controlling bounded metadata probing (Model A: discovery-first).
+///
+/// Enforces cancellation, metadata policy gates (avoiding decompression of
+/// disallowed `iCCP`/`iTXt` chunks), actual probe-time ancillary memory caps,
+/// and optional animation frame caps (`probe_full`), without rejecting valid
+/// oversized image dimensions.
+pub(crate) struct ProbeOptions<'a> {
+    pub skip_critical_crc: bool,
+    pub stop: Option<&'a dyn Stop>,
+    pub allow_icc: bool,
+    pub allow_exif: bool,
+    pub allow_xmp: bool,
+    pub max_memory_bytes: Option<u64>,
+    pub max_frames: Option<u32>,
+}
+
+impl Default for ProbeOptions<'_> {
+    fn default() -> Self {
+        Self {
+            skip_critical_crc: false,
+            stop: None,
+            allow_icc: true,
+            allow_exif: true,
+            allow_xmp: true,
+            max_memory_bytes: None,
+            max_frames: None,
+        }
+    }
+}
+
 /// Probe PNG metadata without decoding pixels.
 pub(crate) fn probe_png(data: &[u8]) -> crate::error::Result<PngInfo> {
     probe_png_with(data, false)
@@ -159,11 +189,29 @@ pub(crate) fn probe_png_with(
     data: &[u8],
     skip_critical_crc: bool,
 ) -> crate::error::Result<PngInfo> {
+    probe_png_with_options(
+        data,
+        &ProbeOptions {
+            skip_critical_crc,
+            ..ProbeOptions::default()
+        },
+    )
+}
+
+/// Probe PNG metadata with cancellation, metadata policy gates, probe-time
+/// ancillary memory limits, and optional frame-count bounds (`probe_full`).
+pub(crate) fn probe_png_with_options(
+    data: &[u8],
+    opts: &ProbeOptions<'_>,
+) -> crate::error::Result<PngInfo> {
+    if let Some(stop) = opts.stop {
+        stop.check().map_err(|e| at!(PngError::from(e)))?;
+    }
     if data.len() < 8 || data[..8] != PNG_SIGNATURE {
         return Err(at!(PngError::NotPng("missing PNG signature".into())));
     }
 
-    let mut chunks = ChunkIter::new_with_config(data, skip_critical_crc);
+    let mut chunks = ChunkIter::new_with_config(data, opts.skip_critical_crc);
 
     let ihdr_chunk = chunks
         .next()
@@ -177,9 +225,19 @@ pub(crate) fn probe_png_with(
     // the decoder's limit check rather than fail here with `OutOfMemory`.
     let ihdr = Ihdr::parse_fields(ihdr_chunk.data)?;
 
-    let mut ancillary = PngAncillary::default();
+    let mut ancillary = PngAncillary {
+        skip_icc: !opts.allow_icc,
+        skip_exif: !opts.allow_exif,
+        skip_xmp: !opts.allow_xmp,
+        max_memory_bytes: opts.max_memory_bytes,
+        max_frames: opts.max_frames,
+        ..PngAncillary::default()
+    };
     let mut idat_bytes: u64 = 0;
     for chunk_result in &mut chunks {
+        if let Some(stop) = opts.stop {
+            stop.check().map_err(|e| at!(PngError::from(e)))?;
+        }
         let chunk = chunk_result?;
         match &chunk.chunk_type {
             b"IDAT" => {
@@ -196,6 +254,9 @@ pub(crate) fn probe_png_with(
     // Also scan post-IDAT chunks for late metadata (and sum remaining IDAT
     // and APNG fdAT lengths so `compressed_data_size` matches `detect::probe`).
     for chunk_result in chunks {
+        if let Some(stop) = opts.stop {
+            stop.check().map_err(|e| at!(PngError::from(e)))?;
+        }
         let chunk = chunk_result?;
         match &chunk.chunk_type {
             b"IEND" => break,
@@ -204,10 +265,10 @@ pub(crate) fn probe_png_with(
             }
             b"fdAT" => {
                 idat_bytes = idat_bytes.saturating_add(chunk.data.len() as u64);
-                ancillary.collect_late(&chunk);
+                ancillary.collect_late_checked(&chunk)?;
             }
             _ => {
-                ancillary.collect_late(&chunk);
+                ancillary.collect_late_checked(&chunk)?;
             }
         }
     }

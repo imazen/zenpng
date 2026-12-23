@@ -795,6 +795,7 @@ impl zencodec::encode::EncoderConfig for PngEncoderConfig {
             stop: None,
             metadata: None,
             metadata_requirement: None,
+            discard_icc: false,
             limits: None,
             policy: None,
             canvas_width: 0,
@@ -851,10 +852,22 @@ fn native_metadata_conflicts(required: &Metadata, config: &EncodeConfig) -> bool
     })
 }
 
+/// Convert an APNG `(delay_num, delay_den)` rational delay into whole
+/// milliseconds (`delay_den == 0` means centiseconds per the APNG spec).
+fn apng_delay_ms(delay_num: u16, delay_den: u16) -> u64 {
+    let den = if delay_den == 0 {
+        100u64
+    } else {
+        u64::from(delay_den)
+    };
+    u64::from(delay_num).saturating_mul(1000) / den
+}
+
 fn check_required_metadata(
     required: &Metadata,
     actual: Option<&Metadata>,
     config: &EncodeConfig,
+    discard_icc: bool,
 ) -> Result<(), At<PngError>> {
     let Some(actual) = actual else {
         return Err(at!(PngError::PolicyRejected(
@@ -862,6 +875,11 @@ fn check_required_metadata(
             "checked metadata was replaced".into()
         )));
     };
+    if discard_icc && actual.icc_profile.is_some() {
+        return Err(at!(PngError::from(
+            zencodec::UnsupportedOperation::MetadataRetention
+        )));
+    }
     let mismatch = (required.icc_profile.is_some() && required.icc_profile != actual.icc_profile)
         || (required.exif.is_some() && required.exif != actual.exif)
         || (required.xmp.is_some() && required.xmp != actual.xmp)
@@ -890,6 +908,7 @@ pub struct PngEncodeJob {
     stop: Option<zencodec::SharedPulse>,
     metadata: Option<Metadata>,
     metadata_requirement: Option<Metadata>,
+    discard_icc: bool,
     limits: Option<ResourceLimits>,
     policy: Option<zencodec::encode::EncodePolicy>,
     canvas_width: u32,
@@ -974,6 +993,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
         }
         self.metadata = Some(retained.clone());
         self.metadata_requirement = Some(retained);
+        self.discard_icc = matches!(fields.icc, zencodec::IccRetention::Drop);
         Ok(())
     }
 
@@ -1115,6 +1135,7 @@ impl zencodec::encode::EncodeJob for PngEncodeJob {
         enc.stop = self.stop;
         enc.policy = policy;
         enc.metadata_requirement = self.metadata_requirement;
+        enc.discard_icc = self.discard_icc;
         Ok(enc)
     }
 }
@@ -1131,7 +1152,12 @@ impl PngEncodeJob {
                     "a later metadata setter conflicts with checked retention".into()
                 )));
             }
-            check_required_metadata(required, self.metadata.as_ref(), &self.config.config)?;
+            check_required_metadata(
+                required,
+                self.metadata.as_ref(),
+                &self.config.config,
+                self.discard_icc,
+            )?;
             let policy = retained_policy(self.policy, Some(required));
             let effective = apply_encode_policy(
                 self.metadata.as_ref(),
@@ -1139,7 +1165,12 @@ impl PngEncodeJob {
                 None,
                 self.config.config.cicp,
             )?;
-            check_required_metadata(required, effective.as_ref(), &self.config.config)?;
+            check_required_metadata(
+                required,
+                effective.as_ref(),
+                &self.config.config,
+                self.discard_icc,
+            )?;
         }
         Ok(())
     }
@@ -1154,6 +1185,7 @@ impl PngEncodeJob {
             stop: self.stop,
             metadata: self.metadata,
             metadata_requirement: self.metadata_requirement,
+            discard_icc: self.discard_icc,
             limits: self.limits,
             policy,
             canvas_width: self.canvas_width,
@@ -1175,6 +1207,7 @@ pub struct PngEncoder {
     stop: Option<zencodec::SharedPulse>,
     metadata: Option<Metadata>,
     metadata_requirement: Option<Metadata>,
+    discard_icc: bool,
     limits: Option<ResourceLimits>,
     policy: Option<zencodec::encode::EncodePolicy>,
     /// Canvas dimensions for push_rows mode (set via `with_canvas_size`).
@@ -1325,14 +1358,24 @@ struct PreFilteredState {
 impl PngEncoder {
     fn check_retained_color(&self, channels: Option<u8>) -> Result<(), At<PngError>> {
         if let Some(required) = &self.metadata_requirement {
-            check_required_metadata(required, self.metadata.as_ref(), &self.config.config)?;
+            check_required_metadata(
+                required,
+                self.metadata.as_ref(),
+                &self.config.config,
+                self.discard_icc,
+            )?;
             let effective = apply_encode_policy(
                 self.metadata.as_ref(),
                 self.policy.as_ref(),
                 channels,
                 self.config.config.cicp,
             )?;
-            check_required_metadata(required, effective.as_ref(), &self.config.config)?;
+            check_required_metadata(
+                required,
+                effective.as_ref(),
+                &self.config.config,
+                self.discard_icc,
+            )?;
         }
         Ok(())
     }
@@ -3014,6 +3057,7 @@ struct AccumulatedFrame {
 /// Accumulates canvas-sized RGBA8/16 frames, then encodes them all on [`finish()`](zencodec::encode::AnimationFrameEncoder::finish).
 pub struct PngAnimationFrameEncoder {
     metadata_requirement: Option<Metadata>,
+    discard_icc: bool,
     frames: Vec<AccumulatedFrame>,
     canvas_width: u32,
     canvas_height: u32,
@@ -3027,6 +3071,10 @@ pub struct PngAnimationFrameEncoder {
     limits: Option<ResourceLimits>,
     /// Cumulative pixel data size across all accumulated frames.
     cumulative_pixel_bytes: u64,
+    /// Cumulative pixel count across all pushed frames.
+    cumulative_pixels: u64,
+    /// Cumulative animation duration in milliseconds across all pushed frames.
+    cumulative_duration_ms: u64,
     stop: Option<zencodec::SharedPulse>,
     frame_descriptor: Option<PixelFormat>,
     policy: Option<zencodec::encode::EncodePolicy>,
@@ -3146,6 +3194,7 @@ impl PngAnimationFrameEncoder {
     ) -> Self {
         Self {
             metadata_requirement: None,
+            discard_icc: false,
             frames: Vec::new(),
             canvas_width,
             canvas_height,
@@ -3156,6 +3205,8 @@ impl PngAnimationFrameEncoder {
             building_frame: None,
             limits: None,
             cumulative_pixel_bytes: 0,
+            cumulative_pixels: 0,
+            cumulative_duration_ms: 0,
             stop: None,
             frame_descriptor: None,
             transparent_input: false,
@@ -3214,6 +3265,22 @@ impl PngAnimationFrameEncoder {
                 st.frame_count
             ))));
         }
+        let frame_pixels = u64::from(st.width).saturating_mul(u64::from(st.height));
+        let new_total_pixels = self.cumulative_pixels.saturating_add(frame_pixels);
+        let new_duration_ms = self
+            .cumulative_duration_ms
+            .saturating_add(apng_delay_ms(delay_num, delay_den));
+        if let Some(ref limits) = self.limits {
+            limits
+                .check_frames(st.pushed.saturating_add(1))
+                .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+            limits
+                .check_total_pixels(new_total_pixels)
+                .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+            limits
+                .check_animation_ms(new_duration_ms)
+                .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+        }
         let want = if st.bit_depth == 16 {
             FrameLayout::Rgba16
         } else if st.opaque {
@@ -3225,7 +3292,12 @@ impl PngAnimationFrameEncoder {
         if st.writer.is_none() {
             self.capture_first_frame(pixels)?;
             if let Some(required) = &self.metadata_requirement {
-                check_required_metadata(required, self.metadata.as_ref(), &self.config)?;
+                check_required_metadata(
+                    required,
+                    self.metadata.as_ref(),
+                    &self.config,
+                    self.discard_icc,
+                )?;
             }
             let metadata = apply_encode_policy(
                 self.metadata.as_ref(),
@@ -3234,7 +3306,12 @@ impl PngAnimationFrameEncoder {
                 self.config.cicp,
             )?;
             if let Some(required) = &self.metadata_requirement {
-                check_required_metadata(required, metadata.as_ref(), &self.config)?;
+                check_required_metadata(
+                    required,
+                    metadata.as_ref(),
+                    &self.config,
+                    self.discard_icc,
+                )?;
             }
             let (config, loop_count) = (&self.config, self.loop_count);
             let st = self.streaming.as_mut().expect("streaming");
@@ -3264,9 +3341,12 @@ impl PngAnimationFrameEncoder {
             self.config.compression_deadline(),
         )?;
         st.pushed += 1;
+        let emitted_total = st.out.total();
+        self.cumulative_pixels = new_total_pixels;
+        self.cumulative_duration_ms = new_duration_ms;
         if let Some(limits) = &self.limits {
             limits
-                .check_output_size(st.out.total())
+                .check_output_size(emitted_total)
                 .map_err(|e| at!(PngError::LimitExceeded(e)))?;
         }
         Ok(())
@@ -3637,6 +3717,11 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
                     "APNG frame accumulation overflow".into()
                 )))
             })?;
+        let frame_pixels = u64::from(width).saturating_mul(u64::from(height));
+        let new_total_pixels = self.cumulative_pixels.saturating_add(frame_pixels);
+        let new_duration_ms = self
+            .cumulative_duration_ms
+            .saturating_add(apng_delay_ms(delay_num, delay_den));
         // Admission checks precede frame allocation and state mutation.
         if let Some(ref limits) = self.limits {
             limits
@@ -3645,6 +3730,14 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
             // Check max_frames (new frame count = current + 1)
             limits
                 .check_frames(new_count)
+                .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
+            // Check cumulative max_total_pixels across frames
+            limits
+                .check_total_pixels(new_total_pixels)
+                .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
+            // Check cumulative max_animation_ms across frames
+            limits
+                .check_animation_ms(new_duration_ms)
                 .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
             // Check max_memory (cumulative pixel data size)
             limits
@@ -3667,6 +3760,8 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
             .try_reserve(1)
             .map_err(|e| CodecError::of(at!(PngError::OutOfMemory(e.to_string()))))?;
         self.cumulative_pixel_bytes = new_cumulative;
+        self.cumulative_pixels = new_total_pixels;
+        self.cumulative_duration_ms = new_duration_ms;
         self.transparent_input |= transparent;
         if self.frame_descriptor.is_none() {
             self.capture_first_frame(&pixels).map_err(CodecError::of)?;
@@ -3731,6 +3826,12 @@ impl zencodec::encode::AnimationFrameEncoder for PngAnimationFrameEncoder {
             if let Some(n) = frame_count {
                 limits
                     .check_frames(n)
+                    .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
+                let total = u64::from(width)
+                    .saturating_mul(u64::from(height))
+                    .saturating_mul(u64::from(n));
+                limits
+                    .check_total_pixels(total)
                     .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
             }
         }
@@ -3826,6 +3927,7 @@ impl PngAnimationFrameEncoder {
         let Self {
             mut frames,
             metadata_requirement,
+            discard_icc,
             canvas_width,
             canvas_height,
             config,
@@ -3872,7 +3974,12 @@ impl PngAnimationFrameEncoder {
             apng_config.encode.cicp,
         )?;
         if let Some(required) = &metadata_requirement {
-            check_required_metadata(required, metadata.as_ref(), &apng_config.encode)?;
+            check_required_metadata(
+                required,
+                metadata.as_ref(),
+                &apng_config.encode,
+                discard_icc,
+            )?;
         }
         let bit_depth = if frame_descriptor
             .is_some_and(|d| d.layout().sample() == zenpixels::SampleType::U16)
@@ -4387,7 +4494,11 @@ impl<'a> zencodec::decode::DecodeJob<'a> for PngDecodeJob {
     }
 
     fn probe(&self, data: &[u8]) -> Result<ImageInfo, At<CodecError>> {
-        self.probe_inner(data).map_err(CodecError::of)
+        self.probe_inner_with(data, false).map_err(CodecError::of)
+    }
+
+    fn probe_full(&self, data: &[u8]) -> Result<ImageInfo, At<CodecError>> {
+        self.probe_inner_with(data, true).map_err(CodecError::of)
     }
 
     #[cfg(feature = "inventory")]
@@ -4571,7 +4682,42 @@ impl PngDecodeJob {
     /// `DecodeJob::probe` trait method (wrapped into the envelope) and the
     /// inherent `PngDecoderConfig::probe` convenience method.
     fn probe_inner(&self, data: &[u8]) -> Result<ImageInfo, At<PngError>> {
-        let info = crate::decode::probe(data)?;
+        self.probe_inner_with(data, false)
+    }
+
+    /// Discovery-first probe: honors caller cancellation (`Stop`),
+    /// `max_input_bytes`, actual probe-time ancillary memory bounds,
+    /// `DecodePolicy` metadata suppression (skipping decompression of
+    /// disallowed `iCCP`/`iTXt` chunks) and strict framing, and (for
+    /// `probe_full`) `max_frames` scan bounds — without rejecting valid
+    /// oversized image dimensions or future full-raster decode budgets.
+    fn probe_inner_with(
+        &self,
+        data: &[u8],
+        enforce_max_frames: bool,
+    ) -> Result<ImageInfo, At<PngError>> {
+        if let Some(ref stop) = self.stop {
+            enough::Stop::check(stop).map_err(|e| at!(PngError::from(e)))?;
+        }
+        let limits = self.limits.as_ref().unwrap_or(&self.config.limits);
+        limits
+            .check_input_size(data.len() as u64)
+            .map_err(|e| at!(PngError::LimitExceeded(e)))?;
+        check_truncation_policy(data, self.policy.as_ref())?;
+        let opts = crate::decoder::ProbeOptions {
+            skip_critical_crc: false,
+            stop: self.stop.as_ref().map(|s| s as &dyn enough::Stop),
+            allow_icc: self.policy.as_ref().is_none_or(|p| p.resolve_icc(true)),
+            allow_exif: self.policy.as_ref().is_none_or(|p| p.resolve_exif(true)),
+            allow_xmp: self.policy.as_ref().is_none_or(|p| p.resolve_xmp(true)),
+            max_memory_bytes: limits.max_memory_bytes,
+            max_frames: if enforce_max_frames {
+                limits.max_frames
+            } else {
+                None
+            },
+        };
+        let info = crate::decoder::probe_png_with_options(data, &opts)?;
         let mut image_info = convert_info(&info)
             .with_source_encoding_details(crate::detect::PngProbe::from_info(&info));
         apply_policy_to_info(&mut image_info, self.policy.as_ref());
@@ -5552,6 +5698,12 @@ pub struct PngAnimationFrameDecoder {
     start_frame_index: u32,
     /// Number of frames decoded so far (used to track position vs `start_frame_index`).
     frames_decoded: u32,
+    /// Resource limits enforced across animation frames (`max_total_pixels`, `max_animation_ms`).
+    limits: ResourceLimits,
+    /// Cumulative decoded canvas pixels across all decoded frames.
+    cumulative_pixels: u64,
+    /// Cumulative decoded animation duration in milliseconds across all decoded frames.
+    cumulative_duration_ms: u64,
     compositor: crate::decoder::apng::ApngCompositor,
     failed: bool,
     native_info: crate::decode::PngInfo,
@@ -5621,6 +5773,9 @@ impl PngAnimationFrameDecoder {
             stop,
             start_frame_index,
             frames_decoded: 0,
+            limits: *limits,
+            cumulative_pixels: 0,
+            cumulative_duration_ms: 0,
             compositor,
             failed: false,
             native_info: probe_info,
@@ -5672,6 +5827,18 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
             .check()
             .map_err(|e| CodecError::of(at!(PngError::from(e))))?;
         loop {
+            let frame_pixels = u64::from(self.native_info.width)
+                .saturating_mul(u64::from(self.native_info.height));
+            let next_total_pixels = self.cumulative_pixels.saturating_add(frame_pixels);
+            if self.decoder_state.current_frame < self.decoder_state.num_frames {
+                self.limits
+                    .check_total_pixels(next_total_pixels)
+                    .map_err(|e| {
+                        self.failed = true;
+                        CodecError::of(at!(PngError::LimitExceeded(e)))
+                    })?;
+            }
+
             // Restore decoder from saved state (O(1), no re-scanning)
             let mut decoder = crate::decoder::apng::ApngDecoder::from_state(
                 &self.file_data,
@@ -5690,6 +5857,12 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
                 }
             };
 
+            let frame_ms = apng_delay_ms(raw.fctl.delay_num, raw.fctl.delay_den);
+            let next_duration_ms = self.cumulative_duration_ms.saturating_add(frame_ms);
+            self.limits
+                .check_animation_ms(next_duration_ms)
+                .map_err(|e| CodecError::of(at!(PngError::LimitExceeded(e))))?;
+
             // Disposal and blending apply even to frames skipped by the caller.
             self.compositor
                 .render(&raw, active)
@@ -5699,6 +5872,8 @@ impl zencodec::decode::AnimationFrameDecoder for PngAnimationFrameDecoder {
             let idx = self.decoder_state.current_frame;
             self.decoder_state = decoder.save_state();
             self.frames_decoded += 1;
+            self.cumulative_pixels = next_total_pixels;
+            self.cumulative_duration_ms = next_duration_ms;
 
             // Skip frames before start_frame_index. We must still decode them
             // (not skip) because APNG compositing depends on prior frame disposal
@@ -6258,9 +6433,9 @@ fn check_truncation_policy(
     data: &[u8],
     policy: Option<&zencodec::decode::DecodePolicy>,
 ) -> Result<(), At<PngError>> {
-    if policy.is_none_or(|p| p.allow_truncated != Some(false))
-        || !data.starts_with(&crate::chunk::PNG_SIGNATURE)
-    {
+    let forbid_truncated = policy.is_some_and(|p| p.allow_truncated == Some(false));
+    let strict = policy.is_some_and(|p| p.strict == Some(true));
+    if (!forbid_truncated && !strict) || !data.starts_with(&crate::chunk::PNG_SIGNATURE) {
         // Without the policy, or for input that is not PNG (the decoder
         // reports that itself), there is nothing to check here.
         return Ok(());
@@ -6275,14 +6450,24 @@ fn check_truncation_policy(
             break;
         }
         if header[4..8] == *b"IEND" {
+            if strict && (length != 0 || end != data.len()) {
+                return Err(at!(PngError::Decode(alloc::format!(
+                    "strict decode policy rejects {} trailing byte(s) after IEND (IEND length={})",
+                    data.len() - end,
+                    length
+                ))));
+            }
             return Ok(());
         }
         pos = end;
     }
-    Err(at!(PngError::Truncated(alloc::format!(
-        "input ends at byte {} before IEND; the decode policy refuses truncated input",
-        data.len()
-    ))))
+    if forbid_truncated {
+        return Err(at!(PngError::Truncated(alloc::format!(
+            "input ends at byte {} before IEND; the decode policy refuses truncated input",
+            data.len()
+        ))));
+    }
+    Ok(())
 }
 
 // Expansion and channel reordering leave color unchanged. Float inputs
@@ -10720,6 +10905,306 @@ mod tests {
         assert!(
             msg.contains("limit exceeded") || msg.contains("frame count"),
             "expected frame limit error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn issue_80_apng_cumulative_limits_model_a_probes_and_policies() {
+        use zencodec::decode::{AnimationFrameDecoder as _, Decode as _, DecodeJob as _};
+        use zencodec::encode::{AnimationFrameEncoder as _, EncodeJob as _, Encoder as _};
+        use zencodec::errors::{LimitKind, ResourceError};
+        use zencodec::{CodecErrorExt as _, ErrorCategory};
+
+        let make_frame = |v: u8| {
+            let pixels: Vec<Rgba<u8>> = vec![
+                Rgba {
+                    r: v,
+                    g: v.wrapping_add(10),
+                    b: v.wrapping_add(20),
+                    a: 255,
+                };
+                32 * 24
+            ];
+            imgref::ImgVec::new(pixels, 32, 24)
+        };
+        let dur_100ms = zencodec::animation::FrameDuration::from_millis(100);
+
+        // Build a 3-frame 32x24 APNG (2,304 total pixels, 300 ms total).
+        let encode_3frame = |limits: ResourceLimits, streaming: bool| {
+            let cfg = if streaming {
+                PngEncoderConfig::new().with_generic_effort(1)
+            } else {
+                PngEncoderConfig::new()
+            };
+            let mut enc = cfg
+                .job()
+                .with_canvas_size(32, 24)
+                .with_loop_count(Some(0))
+                .with_limits(limits)
+                .animation_frame_encoder()?;
+            if streaming {
+                enc.begin(32, 24, PixelFormat::RGBA8_SRGB, Some(3))?;
+            }
+            for i in 0..3u8 {
+                let frame = make_frame(i * 40);
+                enc.push_frame(
+                    crate::pixel::view_from_imgref(frame.as_ref()).unwrap(),
+                    dur_100ms,
+                    None,
+                )?;
+            }
+            enc.finish(None)
+        };
+
+        let apng = encode_3frame(ResourceLimits::none(), false)
+            .expect("3-frame APNG encode baseline")
+            .into_vec();
+
+        // 1. APNG encode enforces max_total_pixels and max_animation_ms (buffered + streamed).
+        for streaming in [false, true] {
+            let err_px = encode_3frame(
+                ResourceLimits::none().with_max_total_pixels(1536),
+                streaming,
+            )
+            .expect_err("APNG encode must reject max_total_pixels=1536");
+            assert_eq!(
+                err_px.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(LimitKind::TotalPixels)),
+            );
+            assert_eq!(
+                err_px.limit_exceeded().map(|l| l.kind()),
+                Some(LimitKind::TotalPixels),
+            );
+
+            let err_dur =
+                encode_3frame(ResourceLimits::none().with_max_animation_ms(250), streaming)
+                    .expect_err("APNG encode must reject max_animation_ms=250");
+            assert_eq!(
+                err_dur.error().category(),
+                ErrorCategory::Resource(ResourceError::Limits(LimitKind::Duration)),
+            );
+            assert_eq!(
+                err_dur.limit_exceeded().map(|l| l.kind()),
+                Some(LimitKind::Duration),
+            );
+
+            // Exact boundaries succeed.
+            encode_3frame(
+                ResourceLimits::none()
+                    .with_max_total_pixels(2304)
+                    .with_max_animation_ms(300)
+                    .with_max_frames(3),
+                streaming,
+            )
+            .expect("APNG encode exact boundary must succeed");
+        }
+
+        // 2. APNG decode enforces max_total_pixels and max_animation_ms with typed LimitExceeded.
+        let decode_all = |limits: ResourceLimits| {
+            let mut dec = PngDecoderConfig::new()
+                .job()
+                .with_limits(limits)
+                .animation_frame_decoder(Cow::Borrowed(&apng), &[])?;
+            let mut count = 0u32;
+            while dec.render_next_frame(None)?.is_some() {
+                count += 1;
+            }
+            Ok::<u32, At<CodecError>>(count)
+        };
+        let err_dec_px = decode_all(ResourceLimits::none().with_max_total_pixels(1536))
+            .expect_err("APNG decode must reject max_total_pixels=1536");
+        assert_eq!(
+            err_dec_px.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::TotalPixels)),
+        );
+        assert_eq!(
+            err_dec_px.limit_exceeded().map(|l| l.kind()),
+            Some(LimitKind::TotalPixels),
+        );
+
+        let err_dec_dur = decode_all(ResourceLimits::none().with_max_animation_ms(250))
+            .expect_err("APNG decode must reject max_animation_ms=250");
+        assert_eq!(
+            err_dec_dur.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Duration)),
+        );
+        assert_eq!(
+            err_dec_dur.limit_exceeded().map(|l| l.kind()),
+            Some(LimitKind::Duration),
+        );
+        assert_eq!(
+            decode_all(
+                ResourceLimits::none()
+                    .with_max_total_pixels(2304)
+                    .with_max_animation_ms(300)
+                    .with_max_frames(3),
+            )
+            .expect("APNG decode exact boundary"),
+            3
+        );
+
+        // 3. Model A probes: fail on Stop, max_input_bytes, actual probe RAM,
+        //    and probe_full max_frames; succeed on declared decode geometry.
+        struct PreCancelled;
+        impl enough::Stop for PreCancelled {
+            fn check(&self) -> Result<(), enough::StopReason> {
+                Err(enough::StopReason::Cancelled)
+            }
+        }
+        let cancelled = zencodec::SharedPulse::new(how_far::StopOnly::new(PreCancelled));
+        let stop_err = PngDecoderConfig::new()
+            .job()
+            .with_pulse(cancelled.clone())
+            .probe(&apng)
+            .expect_err("pre-cancelled probe must fail");
+        assert_eq!(
+            stop_err.error().category(),
+            ErrorCategory::Stopped(enough::StopReason::Cancelled),
+        );
+        let stop_full_err = PngDecoderConfig::new()
+            .job()
+            .with_pulse(cancelled)
+            .probe_full(&apng)
+            .expect_err("pre-cancelled probe_full must fail");
+        assert_eq!(
+            stop_full_err.error().category(),
+            ErrorCategory::Stopped(enough::StopReason::Cancelled),
+        );
+
+        let input_err = PngDecoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_input_bytes(apng.len() as u64 - 1))
+            .probe(&apng)
+            .expect_err("probe must enforce max_input_bytes");
+        assert_eq!(
+            input_err.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::InputSize)),
+        );
+        assert_eq!(
+            input_err.limit_exceeded().map(|l| l.kind()),
+            Some(LimitKind::InputSize),
+        );
+
+        // Discovery-first: declared dimensions/pixels/total/duration and
+        // decode-buffer max_memory on metadata-free APNG still probe cleanly.
+        let tight_decode_limits = ResourceLimits::none()
+            .with_max_width(8)
+            .with_max_height(8)
+            .with_max_pixels(16)
+            .with_max_total_pixels(16)
+            .with_max_animation_ms(50)
+            .with_max_memory(1)
+            .with_max_frames(2);
+        let discovered = PngDecoderConfig::new()
+            .job()
+            .with_limits(tight_decode_limits)
+            .probe(&apng)
+            .expect("Model A probe must succeed over decode geometry/raster limits");
+        assert_eq!((discovered.width, discovered.height), (32, 24));
+
+        // probe_full enforces max_frames as a scan-work bound.
+        let full_frames_err = PngDecoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_frames(2))
+            .probe_full(&apng)
+            .expect_err("probe_full must enforce max_frames");
+        assert_eq!(
+            full_frames_err.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Frames)),
+        );
+        assert_eq!(
+            full_frames_err.limit_exceeded().map(|l| l.kind()),
+            Some(LimitKind::Frames),
+        );
+
+        // Actual probe-time ancillary memory cap rejects iCCP allocation,
+        // and allow_icc=false skips iCCP decompression so the same probe succeeds.
+        let p3_icc = zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
+        let p3_spec = PixelFormat::new(
+            zenpixels::SampleLayout::RGBA8,
+            zenpixels::ColorSpace::icc(
+                alloc::sync::Arc::from(p3_icc),
+                3,
+                AlphaMode::Straight,
+                zenpixels::RenderingIntent::default(),
+            ),
+        )
+        .unwrap();
+        let p3_bytes = [10u8, 20, 30, 255];
+        let p3_view = PixelView::from_bytes(&p3_bytes, 1, 1, &p3_spec).unwrap();
+        let p3_png = PngEncoderConfig::new()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(p3_view.clone())
+            .unwrap()
+            .into_vec();
+
+        let icc_mem_err = PngDecoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_memory(64))
+            .probe(&p3_png)
+            .expect_err("probe must reject iCCP exceeding probe memory cap");
+        assert_eq!(
+            icc_mem_err.error().category(),
+            ErrorCategory::Resource(ResourceError::Limits(LimitKind::Memory)),
+        );
+        let icc_skipped = PngDecoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_memory(64))
+            .try_with_policy(zencodec::decode::DecodePolicy::none().with_allow_icc(false))
+            .unwrap()
+            .probe(&p3_png)
+            .expect("allow_icc=false must skip iCCP allocation during probe");
+        assert!(icc_skipped.source_color.icc_profile.is_none());
+
+        // 4. Direct attached Display P3 ICC under checked DISCARD_ALL fails closed.
+        let discard =
+            zencodec::MetadataPolicy::Custom(zencodec::advanced::MetadataFields::DISCARD_ALL);
+        let discard_job = PngEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(Metadata::none(), discard)
+            .unwrap();
+        let discard_err = discard_job
+            .encoder()
+            .unwrap()
+            .encode(p3_view)
+            .expect_err("attached P3 ICC under checked DISCARD_ALL must fail closed");
+        assert_eq!(
+            discard_err.unsupported_operation(),
+            Some(&zencodec::UnsupportedOperation::MetadataRetention),
+        );
+
+        // 5. strict=true rejects trailing garbage after IEND (decode + probe).
+        let mut with_trailing = p3_png.clone();
+        with_trailing.extend_from_slice(b"trailing garbage after IEND");
+        let strict_policy = zencodec::decode::DecodePolicy::none().with_strict(true);
+        assert!(
+            PngDecoderConfig::new()
+                .job()
+                .try_with_policy(strict_policy)
+                .unwrap()
+                .probe(&with_trailing)
+                .is_err(),
+            "strict probe must reject trailing bytes after IEND"
+        );
+        assert!(
+            PngDecoderConfig::new()
+                .job()
+                .try_with_policy(strict_policy)
+                .unwrap()
+                .decoder(Cow::Borrowed(&with_trailing), &[])
+                .and_then(|d| d.decode())
+                .is_err(),
+            "strict decode must reject trailing bytes after IEND"
+        );
+        assert!(
+            PngDecoderConfig::new()
+                .job()
+                .decoder(Cow::Borrowed(&with_trailing), &[])
+                .and_then(|d| d.decode())
+                .is_ok(),
+            "default policy continues to tolerate trailing bytes after IEND"
         );
     }
 
