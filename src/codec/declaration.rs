@@ -76,6 +76,20 @@ impl PngEncoder {
         let decl = self.declared.as_ref().expect("started with a declaration");
         self.verify_depth(decl, rows)?;
         let mut strip = RowMetadata::from_view(rows);
+        // GamaChrm carries no values of its own. For a legacy format the
+        // declaration already supplied both codes through the pixel format.
+        if strip.origin == Some(zenpixels::ColorOrigin::gama_chrm())
+            && decl
+                .pixel_metadata
+                .as_ref()
+                .is_none_or(|m| m.origin.is_none())
+            && matches!(
+                Self::stored_color(&decl.pixel_format)?,
+                super::StoredColor::Legacy { .. }
+            )
+        {
+            strip.origin = None;
+        }
         if strip.origin.is_none() && strip.hdr.is_empty() {
             return Ok(());
         }
