@@ -184,3 +184,24 @@ fn exact_grid_checks_wide_rows_and_ignores_padding() {
     rows.push_rows(view(&data)).unwrap();
     rows.finish().unwrap();
 }
+
+#[test]
+fn every_mode_requires_the_full_declared_height() {
+    for (cfg, w, h) in [
+        (PngEncoderConfig::new(), 16, 12),
+        (stored(), 16, 12),
+        (stored().with_compression(Compression::Effort(1)), 16, 12),
+        (stored().with_compression(Compression::Effort(3)), 1024, 600),
+    ] {
+        let decl = EncodeDeclaration::new(w, h, PixelFormat::RGBA8_SRGB);
+        let bytes = vec![255; w as usize * 4 * (h - 1) as usize];
+        let mut enc = cfg.job().row_encoder(&decl).unwrap();
+        enc.push_rows(PixelView::from_bytes(&bytes, w, h - 1, PixelFormat::RGBA8_SRGB).unwrap())
+            .unwrap();
+        assert!(
+            enc.finish().is_err(),
+            "accepted {} rows for height {h}",
+            h - 1
+        );
+    }
+}

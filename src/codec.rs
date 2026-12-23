@@ -1207,6 +1207,17 @@ enum StreamingMode {
     Strips(Box<StripStreamingState>),
 }
 
+impl StreamingMode {
+    fn rows_pushed(&self) -> u32 {
+        match self {
+            Self::Buffered(s) => s.rows_pushed,
+            Self::Strips(s) => s.rows_pushed,
+            Self::TrueStreaming(s) => s.rows_pushed,
+            Self::PreFiltered(s) => s.rows_pushed,
+        }
+    }
+}
+
 /// Strip streaming state (`push_rows` with a canvas height, an effort the
 /// multi-threaded strip encoder runs, all downcasts and near-lossless off,
 /// no `iDOT` segments, and an image of at least two strips). The output is
@@ -2671,22 +2682,22 @@ impl PngEncoder {
             ))));
         }
 
+        let pushed = self.streaming.as_ref().unwrap().rows_pushed();
+        if pushed
+            .checked_add(h)
+            .is_none_or(|next| self.canvas_height != 0 && next > self.canvas_height)
+        {
+            return Err(at!(PngError::InvalidState(alloc::format!(
+                "push_rows: would exceed canvas height {} (already pushed {pushed}, pushing {h})",
+                self.canvas_height
+            ))));
+        }
         self.validate_strip(&rows)?;
         let format = rows.format().layout();
         let mode = self.streaming.as_mut().unwrap();
 
         match mode {
             StreamingMode::Buffered(state) => {
-                // Check for overflow
-                if self.canvas_height > 0 && state.rows_pushed + h > self.canvas_height {
-                    return Err(at!(PngError::InvalidState(alloc::format!(
-                        "push_rows: would exceed canvas height {} (already pushed {}, pushing {})",
-                        self.canvas_height,
-                        state.rows_pushed,
-                        h
-                    ))));
-                }
-
                 // Reserve all needed capacity in one shot — no per-row reallocs.
                 state.pixel_data.reserve(state.row_bytes * h as usize);
                 append_png_rows(
@@ -2698,14 +2709,6 @@ impl PngEncoder {
                 state.rows_pushed += h;
             }
             StreamingMode::Strips(state) => {
-                if state.rows_pushed + h > self.canvas_height {
-                    return Err(at!(PngError::InvalidState(alloc::format!(
-                        "push_rows: would exceed canvas height {} (already pushed {}, pushing {})",
-                        self.canvas_height,
-                        state.rows_pushed,
-                        h
-                    ))));
-                }
                 let cancel: &dyn enough::Stop = match self.stop {
                     Some(ref s) => s as &dyn enough::Stop,
                     None => &how_far::NoPulse,
@@ -2723,16 +2726,6 @@ impl PngEncoder {
                 state.rows_pushed += h;
             }
             StreamingMode::TrueStreaming(state) => {
-                // Check for overflow
-                if state.rows_pushed + h > self.canvas_height {
-                    return Err(at!(PngError::InvalidState(alloc::format!(
-                        "push_rows: would exceed canvas height {} (already pushed {}, pushing {})",
-                        self.canvas_height,
-                        state.rows_pushed,
-                        h
-                    ))));
-                }
-
                 for y in 0..h {
                     let src = rows.row(y);
                     // Convert source pixels into PNG byte order, then write
@@ -2804,16 +2797,6 @@ impl PngEncoder {
                 }
             }
             StreamingMode::PreFiltered(state) => {
-                // Check for overflow
-                if state.rows_pushed + h > self.canvas_height {
-                    return Err(at!(PngError::InvalidState(alloc::format!(
-                        "push_rows: would exceed canvas height {} (already pushed {}, pushing {})",
-                        self.canvas_height,
-                        state.rows_pushed,
-                        h
-                    ))));
-                }
-
                 for y in 0..h {
                     let src = rows.row(y);
                     match format {
@@ -2906,6 +2889,13 @@ impl PngEncoder {
             ))
         })?;
 
+        let pushed = mode.rows_pushed();
+        if self.canvas_height != 0 && pushed != self.canvas_height {
+            return Err(at!(PngError::InvalidState(alloc::format!(
+                "finish: received {pushed} rows, declared {}",
+                self.canvas_height
+            ))));
+        }
         match mode {
             StreamingMode::Buffered(state) => {
                 let h = state.rows_pushed;
@@ -2972,16 +2962,10 @@ impl PngEncoder {
                 self.finish_output(state.output)
             }
             StreamingMode::TrueStreaming(state) => {
-                if state.rows_pushed == 0 {
-                    return Err(at!(PngError::InvalidState("no pixel data pushed".into())));
-                }
                 let data = state.finish();
                 self.finish_output(data)
             }
             StreamingMode::PreFiltered(state) => {
-                if state.rows_pushed == 0 {
-                    return Err(at!(PngError::InvalidState("no pixel data pushed".into())));
-                }
                 let pulse: &dyn how_far::Pulse = match self.stop {
                     Some(ref s) => s,
                     None => &how_far::NoPulse,
