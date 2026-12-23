@@ -68,13 +68,29 @@ fn same_bytes_for_every_thread_setting() {
         let px = bytes(1024 * h * 3, h as u32);
         let img = ImgVec::new(bytemuck::cast_slice::<u8, Rgb<u8>>(&px).to_vec(), 1024, h);
         check(&format!("rgb8 1024x{h}"), EFFORTS, |c| {
-            zenpng::encode_rgb8(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+            zenpng::encode_rgb8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+                None,
+                c,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap()
         });
     }
     let px = bytes(512 * 600 * 4, 7);
     let img = ImgVec::new(bytemuck::cast_slice::<u8, Rgba<u8>>(&px).to_vec(), 512, 600);
     check("rgba8 512x600", EFFORTS, |c| {
-        zenpng::encode_rgba8(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_rgba8(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
     let px = bytes(2048 * 600, 9);
     let img = ImgVec::new(
@@ -83,12 +99,27 @@ fn same_bytes_for_every_thread_setting() {
         600,
     );
     check("gray8 2048x600", EFFORTS, |c| {
-        zenpng::encode_gray8(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_gray8(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
     let px = bytes(512 * 400 * 6, 11);
     let img = ImgVec::new(bytemuck::cast_slice::<u8, Rgb<u16>>(&px).to_vec(), 512, 400);
     check("rgb16 512x400", EFFORTS, |c| {
-        zenpng::encode_rgb16(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_rgb16(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
     let px = bytes(256 * 600 * 8, 13);
     let img = ImgVec::new(
@@ -97,7 +128,15 @@ fn same_bytes_for_every_thread_setting() {
         600,
     );
     check("rgba16 256x600", EFFORTS, |c| {
-        zenpng::encode_rgba16(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_rgba16(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
     let px = bytes(1024 * 600 * 2, 15);
     let img = ImgVec::new(
@@ -106,7 +145,15 @@ fn same_bytes_for_every_thread_setting() {
         600,
     );
     check("gray16 1024x600", EFFORTS, |c| {
-        zenpng::encode_gray16(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_gray16(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                .unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
 }
 
@@ -117,6 +164,13 @@ fn same_bytes_at_whole_image_efforts() {
     let px = bytes(1024 * 360 * 3, 17);
     let img = ImgVec::new(bytemuck::cast_slice::<u8, Rgb<u8>>(&px).to_vec(), 1024, 360);
     check("rgb8 1024x360", &[16, 19, 21], |c| {
-        zenpng::encode_rgb8(img.as_ref(), None, c, &Unstoppable, &Unstoppable).unwrap()
+        zenpng::encode_rgb8(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+            None,
+            c,
+            &Unstoppable,
+            &Unstoppable,
+        )
+        .unwrap()
     });
 }

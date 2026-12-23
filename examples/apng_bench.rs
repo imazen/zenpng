@@ -69,26 +69,15 @@ fn main() {
         let (w, h) = (decoded.info.width, decoded.info.height);
         let frame_count = decoded.frames.len();
 
-        // Build frame inputs (RGBA8)
-        let frame_data: Vec<Vec<u8>> = decoded
+        let inputs: Vec<_> = decoded
             .frames
             .iter()
             .map(|f| {
-                let rgba = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
-                    &f.pixels,
-                    zenpixels::PixelFormat::RGBA8_SRGB,
-                );
-                let imgref = rgba.as_ref();
-                bytemuck::cast_slice::<rgb::Rgba<u8>, u8>(imgref.buf()).to_vec()
-            })
-            .collect();
-
-        let inputs: Vec<zenpng::ApngFrameInput<'_>> = decoded
-            .frames
-            .iter()
-            .zip(frame_data.iter())
-            .map(|(f, data)| {
-                zenpng::ApngFrameInput::new(data, f.frame_info.delay_num, f.frame_info.delay_den)
+                zenpng::ApngFrameInput::new(
+                    f.pixels.as_view(),
+                    f.frame_info.delay_num,
+                    f.frame_info.delay_den,
+                )
             })
             .collect();
 
@@ -96,12 +85,15 @@ fn main() {
 
         for (level_name, comp) in levels.iter() {
             let config = zenpng::ApngEncodeConfig::default()
-                .with_encode(zenpng::EncodeConfig::default().with_compression(*comp))
+                .with_encode(
+                    zenpng::EncodeConfig::default()
+                        .with_source_color(&decoded.info)
+                        .with_compression(*comp),
+                )
                 .with_num_plays(decoded.num_plays);
 
             let start = Instant::now();
-            let encoded =
-                zenpng::encode_apng(&inputs, w, h, &config, None, &Unstoppable, &Unstoppable);
+            let encoded = zenpng::encode_apng(&inputs, &config, None, &Unstoppable, &Unstoppable);
             let elapsed = start.elapsed().as_secs_f64();
 
             match encoded {
@@ -243,6 +235,3 @@ fn collect_pngs(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
-
-#[path = "support/pixels.rs"]
-mod pixel_conversion;

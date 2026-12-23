@@ -132,21 +132,51 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGB8_SRGB,
                     );
-                    zenpng::encode_rgb8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                    zenpng::encode_rgb8(
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                        )
+                        .unwrap(),
+                        None,
+                        &config,
+                        &Unstoppable,
+                        &Unstoppable,
+                    )
                 }
                 (ChannelOrder::Rgba, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGBA8_SRGB,
                     );
-                    zenpng::encode_rgba8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                    zenpng::encode_rgba8(
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
+                        None,
+                        &config,
+                        &Unstoppable,
+                        &Unstoppable,
+                    )
                 }
                 (ChannelOrder::Gray, SampleType::U8) => {
                     let buf = pixel_conversion::to_pixels::<rgb::Gray<u8>>(
                         &decoded.pixels,
                         zenpixels::PixelFormat::GRAY8_SRGB,
                     );
-                    zenpng::encode_gray8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                    zenpng::encode_gray8(
+                        zenpixels::PixelView::from_imgref(
+                            buf.as_ref(),
+                            zenpixels::ColorSpace::untagged(1, zenpixels::AlphaMode::None),
+                        )
+                        .unwrap(),
+                        None,
+                        &config,
+                        &Unstoppable,
+                        &Unstoppable,
+                    )
                 }
                 _ => {
                     write!(csv, ",0,0").unwrap();

@@ -70,7 +70,11 @@ fn hidden_rgb_survives_buffered_strip_and_segmented_output() {
         .map(|p| rgb::Rgba::new(p[0], p[1], p[2], p[3]))
         .collect();
     let bytes = zenpng::encode_rgba8(
-        imgref::ImgRef::new(&typed, w as usize, h as usize),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(&typed, w as usize, h as usize),
+            zenpixels::ColorSpace::SRGB_ALPHA,
+        )
+        .unwrap(),
         None,
         &zenpng::EncodeConfig::default()
             .with_compression(Compression::Fastest)

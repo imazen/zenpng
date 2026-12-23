@@ -7,7 +7,7 @@ use enough::Stop;
 
 use crate::chunk::PNG_SIGNATURE;
 use crate::chunk::write::write_chunk;
-use crate::encode::ApngFrameInput;
+use crate::encode::PackedFrame as ApngFrameInput;
 use crate::encoder::metadata::{
     PngWriteMetadata, metadata_size_estimate, write_all_metadata, write_tail_ancillary,
 };
@@ -1655,7 +1655,8 @@ pub(crate) fn encode_apng_truecolor_depth(
     cancel: &dyn Stop,
     deadline: &dyn Stop,
 ) -> crate::error::Result<Vec<u8>> {
-    let expected_rgba = canvas_width as usize * canvas_height as usize * usize::from(bit_depth) / 2;
+    let expected_rgba =
+        canvas_width as usize * canvas_height as usize * (usize::from(bit_depth) / 2);
 
     // Detect all-opaque → use RGB (color_type=2, bpp=3, 25% raw savings)
     let is_opaque = bit_depth == 8 && allow_rgb && all_frames_opaque(frames, expected_rgba);
@@ -2155,7 +2156,7 @@ fn extract_subframe_indexed(indices: &[u8], canvas_w: u32, region: &DeltaRegion)
 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_apng_indexed_from_indices(
-    frames: &[ApngFrameInput<'_>],
+    frames: &[crate::ApngFrameInput<'_>],
     palette_rgba: &[[u8; 4]],
     frame_indices: &[Vec<u8>],
     canvas_width: u32,
@@ -2875,13 +2876,25 @@ mod tests {
         }
 
         let frames = [
-            ApngFrameInput {
-                pixels: &f0,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &f0,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 1,
                 delay_den: 10,
             },
-            ApngFrameInput {
-                pixels: &f1,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &f1,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 1,
                 delay_den: 10,
             },
@@ -2891,8 +2904,6 @@ mod tests {
         let apng_config = crate::encode::ApngEncodeConfig::default();
         let apng_params = crate::indexed::ApngEncodeParams {
             frames: &frames,
-            canvas_width: w,
-            canvas_height: h,
             config: &apng_config,
             quantizer: &*quantizer,
             metadata: None,
@@ -3351,13 +3362,25 @@ mod tests {
         f1[(npx - 1) * 4..npx * 4].copy_from_slice(&[0, 0, 0, 255]);
 
         let frames = [
-            ApngFrameInput {
-                pixels: &f0,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &f0,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 40,
                 delay_den: 1000,
             },
-            ApngFrameInput {
-                pixels: &f1,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &f1,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 40,
                 delay_den: 1000,
             },
@@ -3366,8 +3389,6 @@ mod tests {
         let quantizer = crate::quantize::ZenquantQuantizer::new().with_max_colors(64);
         let params = crate::indexed::ApngEncodeParams {
             frames: &frames,
-            canvas_width: w,
-            canvas_height: h,
             config: &apng_config,
             quantizer: &quantizer,
             metadata: None,
@@ -3437,18 +3458,36 @@ mod tests {
         // Also verify full encode -> decode round-trip is pixel-exact.
         let dummy = vec![0u8; npx * 4];
         let inputs = [
-            ApngFrameInput {
-                pixels: &dummy,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &dummy,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 40,
                 delay_den: 1000,
             },
-            ApngFrameInput {
-                pixels: &dummy,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &dummy,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 40,
                 delay_den: 1000,
             },
-            ApngFrameInput {
-                pixels: &dummy,
+            crate::ApngFrameInput {
+                pixels: zenpixels::PixelView::from_bytes(
+                    &dummy,
+                    w,
+                    h,
+                    zenpixels::PixelFormat::RGBA8_SRGB,
+                )
+                .unwrap(),
                 delay_num: 40,
                 delay_den: 1000,
             },

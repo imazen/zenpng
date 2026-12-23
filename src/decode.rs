@@ -305,14 +305,14 @@ impl PngDecodeConfig {
         &self,
         data: &[u8],
         cancel: &dyn enough::Stop,
-    ) -> crate::error::Result<imgref::ImgVec<rgb::Rgba<u8>>> {
+    ) -> crate::error::Result<PixelBuf> {
         let decoded = decode(data, self, cancel)?;
         let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
             .map_err(crate::error::invalid_buffer)?;
         cancel
             .check()
             .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
-        rgba.into_imgvec().map_err(crate::error::invalid_buffer)
+        Ok(rgba)
     }
 
     /// Default maximum pixel count: 120 million.
@@ -1040,7 +1040,8 @@ mod tests {
                 second: 0,
             });
         let encoded = crate::encode_rgb8(
-            pixels.as_ref(),
+            zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
+                .unwrap(),
             None,
             &config,
             &enough::Unstoppable,
@@ -1074,7 +1075,8 @@ mod tests {
         let pixels = ImgVec::new(vec![Rgb { r: 0u8, g: 0, b: 0 }; 4], 2, 2);
         let config = crate::EncodeConfig::default().with_phys(1, 2, PhysUnit::Unknown);
         let encoded = crate::encode_rgb8(
-            pixels.as_ref(),
+            zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
+                .unwrap(),
             None,
             &config,
             &enough::Unstoppable,

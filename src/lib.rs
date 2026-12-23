@@ -1,7 +1,7 @@
 //! PNG encoding and decoding with zencodec trait integration.
 //!
 //! Uses `zenflate` for both compression and decompression, typed pixel buffers
-//! (`imgref` + `rgb`), metadata roundtrip (ICC/EXIF/XMP), and optional palette
+//! (`zenpixels`), metadata roundtrip (ICC/EXIF/XMP), and optional palette
 //! quantization via `zenquant`.
 //!
 //! # Quick start
@@ -9,8 +9,7 @@
 //! ```no_run
 //! use zenpng::{decode, probe, encode_rgb8, EncodeConfig, PngDecodeConfig};
 //! use enough::Unstoppable;
-//! use imgref::ImgVec;
-//! use rgb::Rgb;
+//! use zenpixels::{PixelView, PixelFormat};
 //!
 //! // Decode
 //! let data: &[u8] = &[]; // your PNG bytes
@@ -18,8 +17,8 @@
 //! println!("{}x{}", output.info.width, output.info.height);
 //!
 //! // Encode
-//! let pixels = ImgVec::new(vec![Rgb { r: 0u8, g: 0, b: 0 }; 64], 8, 8);
-//! let encoded = encode_rgb8(pixels.as_ref(), None, &EncodeConfig::default(), &Unstoppable, &Unstoppable)?;
+//! let pixels = PixelView::from_bytes(&[0; 192], 8, 8, PixelFormat::RGB8_SRGB).unwrap();
+//! let encoded = encode_rgb8(pixels, None, &EncodeConfig::default(), &Unstoppable, &Unstoppable)?;
 //! # Ok::<(), whereat::At<zenpng::PngError>>(())
 //! ```
 //!
@@ -92,8 +91,8 @@ pub use decode::{
     decode, decode_apng, probe,
 };
 pub use encode::{
-    ApngEncodeConfig, ApngFrameInput, DowncastFlags, EncodeConfig, encode_apng, encode_gray8,
-    encode_gray16, encode_rgb8, encode_rgb16, encode_rgba8, encode_rgba16,
+    ApngEncodeConfig, ApngFrameInput, DowncastFlags, EncodeConfig, encode, encode_apng,
+    encode_gray8, encode_gray16, encode_rgb8, encode_rgb16, encode_rgba8, encode_rgba16,
 };
 pub use error::PngError;
 #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]

@@ -21,7 +21,14 @@ fn latin1_text_is_text_and_wider_text_is_itxt() {
     let config = EncodeConfig::default()
         .with_text("Title", "Bj\u{f8}rn")
         .with_text("Author", "Sog\u{14d} Gor\u{14d}");
-    let png = encode_rgb8(img.as_ref(), None, &config, &Unstoppable, &Unstoppable).unwrap();
+    let png = encode_rgb8(
+        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+        None,
+        &config,
+        &Unstoppable,
+        &Unstoppable,
+    )
+    .unwrap();
     let all = chunks(&png);
     let text: Vec<_> = all.iter().filter(|(t, _)| t == b"tEXt").collect();
     let itxt: Vec<_> = all.iter().filter(|(t, _)| t == b"iTXt").collect();

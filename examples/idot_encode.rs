@@ -65,7 +65,15 @@ fn main() {
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(n);
             let t = Instant::now();
-            let png = encode_rgba8(img.as_ref(), None, &cfg, &Unstoppable, &Unstoppable).unwrap();
+            let png = encode_rgba8(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+                None,
+                &cfg,
+                &Unstoppable,
+                &Unstoppable,
+            )
+            .unwrap();
             let ms = t.elapsed().as_secs_f64() * 1e3;
             if n == 1 {
                 base = png.len();

@@ -66,14 +66,34 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGB8_SRGB,
                 );
-                zenpng::encode_rgb8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                zenpng::encode_rgb8(
+                    zenpixels::PixelView::from_imgref(
+                        buf.as_ref(),
+                        zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                    )
+                    .unwrap(),
+                    None,
+                    &config,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
                 let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGBA8_SRGB,
                 );
-                zenpng::encode_rgba8(buf.as_ref(), None, &config, &Unstoppable, &Unstoppable)
+                zenpng::encode_rgba8(
+                    zenpixels::PixelView::from_imgref(
+                        buf.as_ref(),
+                        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                    )
+                    .unwrap(),
+                    None,
+                    &config,
+                    &Unstoppable,
+                    &Unstoppable,
+                )
             }
             _ => panic!("unsupported pixel format: {:?}", desc),
         };
@@ -117,7 +137,11 @@ fn main() {
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
             zenpng::encode_rgb8(
-                buf.as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    buf.as_ref(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
                 None,
                 &maniac_config,
                 &Unstoppable,
@@ -130,7 +154,11 @@ fn main() {
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
             zenpng::encode_rgba8(
-                buf.as_ref(),
+                zenpixels::PixelView::from_imgref(
+                    buf.as_ref(),
+                    zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                )
+                .unwrap(),
                 None,
                 &maniac_config,
                 &Unstoppable,

@@ -102,12 +102,21 @@ fn native_zero_denominator_means_centiseconds_without_rounding() {
     let pixels = pixels();
     let bytes = pixels.as_view().to_contiguous_bytes().unwrap().into_owned();
     let frames = [
-        zenpng::ApngFrameInput::new(&bytes, 7, 0),
-        zenpng::ApngFrameInput::new(&bytes, 1, 30000),
+        zenpng::ApngFrameInput::new(
+            zenpixels::PixelView::from_bytes(&bytes, 4, 3, zenpixels::PixelFormat::RGBA8_SRGB)
+                .unwrap(),
+            7,
+            0,
+        ),
+        zenpng::ApngFrameInput::new(
+            zenpixels::PixelView::from_bytes(&bytes, 4, 3, zenpixels::PixelFormat::RGBA8_SRGB)
+                .unwrap(),
+            1,
+            30000,
+        ),
     ];
     let config = zenpng::ApngEncodeConfig::default();
-    let encoded =
-        zenpng::encode_apng(&frames, 4, 3, &config, None, &Unstoppable, &Unstoppable).unwrap();
+    let encoded = zenpng::encode_apng(&frames, &config, None, &Unstoppable, &Unstoppable).unwrap();
     let mut decoder = PngDecoderConfig::new()
         .job()
         .animation_frame_decoder(Cow::Borrowed(&encoded), &[])

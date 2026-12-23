@@ -107,6 +107,8 @@ fn rgba8_convenience_and_source_color_details() {
     assert_eq!(probe.chromaticities.unwrap().red_x, 68_000);
     let rgba = PngDecodeConfig::default()
         .decode_rgba8(&png, &Unstoppable)
+        .unwrap()
+        .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     assert_eq!((rgba.width(), rgba.height()), (1, 1));
     assert_eq!(rgba.buf()[0].a, 255);
@@ -117,6 +119,8 @@ fn rgba8_convenience_and_source_color_details() {
     srgb.extend(chunk(b"IEND", &[]));
     let srgb_rgba = PngDecodeConfig::default()
         .decode_rgba8(&srgb, &Unstoppable)
+        .unwrap()
+        .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     assert_eq!(srgb_rgba.buf()[0], rgb::Rgba::new(0x23, 0x52, 0x79, 255));
     assert_ne!(rgba.buf(), srgb_rgba.buf(), "P3 source should be converted");

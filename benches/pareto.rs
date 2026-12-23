@@ -149,7 +149,11 @@ fn zenpng_encode(img: Img, cfg: &zenpng::EncodeConfig) -> Vec<u8> {
     if img.alpha {
         let p: &[rgb::Rgba<u8>] = bytemuck::cast_slice(img.px);
         zenpng::encode_rgba8(
-            imgref::ImgRef::new(p, img.w, img.h),
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(p, img.w, img.h),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
             None,
             cfg,
             &Unstoppable,
@@ -158,7 +162,11 @@ fn zenpng_encode(img: Img, cfg: &zenpng::EncodeConfig) -> Vec<u8> {
     } else {
         let p: &[rgb::Rgb<u8>] = bytemuck::cast_slice(img.px);
         zenpng::encode_rgb8(
-            imgref::ImgRef::new(p, img.w, img.h),
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(p, img.w, img.h),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
             None,
             cfg,
             &Unstoppable,
@@ -501,14 +509,38 @@ fn idot_reencode(data: &[u8]) -> Option<Vec<u8>> {
     let cfg = effort_cfg(7, false).with_decode_segments(8);
     let px = &d.pixels;
     let out = if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u8>>() {
-        zenpng::encode_rgb8(i, None, &cfg, &Unstoppable, &Unstoppable)
+        zenpng::encode_rgb8(
+            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
+            None,
+            &cfg,
+            &Unstoppable,
+            &Unstoppable,
+        )
     } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
-        zenpng::encode_rgba8(i, None, &cfg, &Unstoppable, &Unstoppable)
+        zenpng::encode_rgba8(
+            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
+            None,
+            &cfg,
+            &Unstoppable,
+            &Unstoppable,
+        )
     } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
-        zenpng::encode_gray8(i, None, &cfg, &Unstoppable, &Unstoppable)
+        zenpng::encode_gray8(
+            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
+            None,
+            &cfg,
+            &Unstoppable,
+            &Unstoppable,
+        )
     } else {
         let i = px.as_view().as_imgref::<rgb::Rgb<u16>>().ok()?;
-        zenpng::encode_rgb16(i, None, &cfg, &Unstoppable, &Unstoppable)
+        zenpng::encode_rgb16(
+            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
+            None,
+            &cfg,
+            &Unstoppable,
+            &Unstoppable,
+        )
     }
     .unwrap();
     out.windows(4).any(|w| w == b"iDOT").then_some(out)

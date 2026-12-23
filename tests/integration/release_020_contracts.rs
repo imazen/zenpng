@@ -468,7 +468,11 @@ fn stop_reason_of(err: &zencodec::CodecError) -> Option<StopReason> {
 fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
     let rgb = sample_rgb8_image(97, 65);
     let rgb_png = zenpng::encode_rgb8(
-        Img::new(&rgb, 97, 65),
+        zenpixels::PixelView::from_imgref(
+            Img::new(rgb.as_slice(), 97, 65),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
         &Unstoppable,
@@ -477,7 +481,11 @@ fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
     .unwrap();
     let rgba = sample_rgba8_image(97, 65, false);
     let rgba_png = zenpng::encode_rgba8(
-        Img::new(&rgba, 97, 65),
+        zenpixels::PixelView::from_imgref(
+            Img::new(rgba.as_slice(), 97, 65),
+            zenpixels::ColorSpace::SRGB_ALPHA,
+        )
+        .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
         &Unstoppable,
@@ -564,7 +572,11 @@ fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
 fn pulse_push_decode_and_streaming_decode_report_progress() {
     let rgb = sample_rgb8_image(97, 65);
     let rgb_png = zenpng::encode_rgb8(
-        Img::new(&rgb, 97, 65),
+        zenpixels::PixelView::from_imgref(
+            Img::new(rgb.as_slice(), 97, 65),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Fastest),
         &Unstoppable,
@@ -998,12 +1010,18 @@ fn gama_chrm_display_p3_zencodec_decode_matches_icc_conversion() {
 
     let srgb_from_gc = PngDecodeConfig::default()
         .decode_rgba8(&gama_chrm_png, &Unstoppable)
+        .unwrap()
+        .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     let srgb_from_icc = PngDecodeConfig::default()
         .decode_rgba8(&icc_png, &Unstoppable)
+        .unwrap()
+        .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
     let srgb_untagged = PngDecodeConfig::default()
         .decode_rgba8(&srgb_png, &Unstoppable)
+        .unwrap()
+        .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
 
     // gAMA+cHRM P3 must convert away from untagged sRGB and track the P3 ICC conversion.
@@ -1045,7 +1063,11 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
 
     let img_32 = sample_rgb8_image(32, 32);
     let baseline = zenpng::encode_rgb8(
-        Img::new(&img_32, 32, 32),
+        zenpixels::PixelView::from_imgref(
+            Img::new(img_32.as_slice(), 32, 32),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &EncodeConfig::default().with_compression(Compression::Effort(1)),
         &Unstoppable,
@@ -1053,7 +1075,11 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
     )
     .unwrap();
     let boosted = zenpng::encode_rgb8(
-        Img::new(&img_32, 32, 32),
+        zenpixels::PixelView::from_imgref(
+            Img::new(img_32.as_slice(), 32, 32),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg_budget,
         &Unstoppable,

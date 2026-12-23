@@ -285,7 +285,16 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
 
         // 1. Exact packed buffers
         let mut dst8 = ImgVec::new(vec![Rgb::new(0xA5, 0x5A, 0xCC); w * h], w, h);
-        let info8 = dec.decode_into_rgb8(png_bytes, dst8.as_mut()).unwrap();
+        let info8 = dec
+            .decode_into_rgb8(
+                png_bytes,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    dst8.as_mut(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
+            )
+            .unwrap();
         assert_eq!(
             (info8.width, info8.height, info8.has_alpha),
             (ref_info.width, ref_info.height, ref_info.has_alpha),
@@ -298,7 +307,16 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst16 = ImgVec::new(vec![Rgb::new(0xBEEF, 0xCAFE, 0x1234); w * h], w, h);
-        let info16 = dec.decode_into_rgb16(png_bytes, dst16.as_mut()).unwrap();
+        let info16 = dec
+            .decode_into_rgb16(
+                png_bytes,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    dst16.as_mut(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
+            )
+            .unwrap();
         assert_eq!(
             (info16.width, info16.height),
             (ref_info.width, ref_info.height)
@@ -310,7 +328,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst_rf = ImgVec::new(vec![Rgb::new(-1.0f32, -2.0, -3.0); w * h], w, h);
-        dec.decode_into_rgb_f32(png_bytes, dst_rf.as_mut()).unwrap();
+        dec.decode_into_rgb_f32(
+            png_bytes,
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst_rf.as_mut(),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             dst_rf.buf(),
             expected_rgb_f32.as_slice(),
@@ -318,8 +344,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst_af = ImgVec::new(vec![Rgba::new(-1.0f32, -2.0, -3.0, -4.0); w * h], w, h);
-        dec.decode_into_rgba_f32(png_bytes, dst_af.as_mut())
-            .unwrap();
+        dec.decode_into_rgba_f32(
+            png_bytes,
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst_af.as_mut(),
+                zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             dst_af.buf(),
             expected_rgba_f32.as_slice(),
@@ -327,8 +360,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         );
 
         let mut dst_gf = ImgVec::new(vec![Gray::new(-9.0f32); w * h], w, h);
-        dec.decode_into_gray_f32(png_bytes, dst_gf.as_mut())
-            .unwrap();
+        dec.decode_into_gray_f32(
+            png_bytes,
+            zenpixels::PixelViewMut::from_imgref_mut(
+                dst_gf.as_mut(),
+                zenpixels::ColorSpace::untagged(1, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             dst_gf.buf(),
             expected_gray_f32.as_slice(),
@@ -342,7 +382,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
         let mut full = vec![sentinel8; (h + pad_y) * (w + pad_x)];
         {
             let mut img = ImgRefMut::new_stride(&mut full, w, h, w + pad_x);
-            dec.decode_into_rgb8(png_bytes, img.as_mut()).unwrap();
+            dec.decode_into_rgb8(
+                png_bytes,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    img.as_mut(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
+            )
+            .unwrap();
         }
         for y in 0..h {
             for x in 0..w {
@@ -375,7 +423,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
             let cw = w / 2;
             let ch = h / 2;
             let mut small8 = ImgVec::new(vec![sentinel8; cw * ch], cw, ch);
-            dec.decode_into_rgb8(png_bytes, small8.as_mut()).unwrap();
+            dec.decode_into_rgb8(
+                png_bytes,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    small8.as_mut(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             for y in 0..ch {
                 for x in 0..cw {
                     assert_eq!(
@@ -387,7 +443,15 @@ fn assert_all_decode_into_targets_match(label: &str, png_bytes: &[u8]) {
             }
 
             let mut small16 = ImgVec::new(vec![Rgb::new(0u16, 0, 0); cw * ch], cw, ch);
-            dec.decode_into_rgb16(png_bytes, small16.as_mut()).unwrap();
+            dec.decode_into_rgb16(
+                png_bytes,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    small16.as_mut(),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             for y in 0..ch {
                 for x in 0..cw {
                     assert_eq!(
@@ -653,7 +717,15 @@ fn decode_into_parity_all_color_types_and_bit_depths() {
         for policy in [ThreadingPolicy::Sequential, ThreadingPolicy::Parallel] {
             let dec = PngDecoderConfig::new().with_threading(policy);
             let mut dst = ImgVec::new(vec![Rgb::new(0u16, 0, 0); w * h], w, h);
-            dec.decode_into_rgb16(&pq16_png, dst.as_mut()).unwrap();
+            dec.decode_into_rgb16(
+                &pq16_png,
+                zenpixels::PixelViewMut::from_imgref_mut(
+                    dst.as_mut(),
+                    zenpixels::PixelFormat::RGB16_BT2100_PQ.color().clone(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
             assert_eq!(dst.buf(), expected.as_slice(), "pq16-rgb16 ({policy:?})");
         }
     }
@@ -740,8 +812,12 @@ fn decode_into_truncated_still_errors_even_when_dst_is_smaller() {
     let dec = PngDecoderConfig::new().with_threading(ThreadingPolicy::Sequential);
     let mut small = ImgVec::new(vec![Rgb::new(0u8, 0, 0); 8 * 8], 8, 8);
     assert!(
-        dec.decode_into_rgb8(&truncated_png, small.as_mut())
-            .is_err(),
+        dec.decode_into_rgb8(
+            &truncated_png,
+            zenpixels::PixelViewMut::from_imgref_mut(small.as_mut(), zenpixels::ColorSpace::SRGB)
+                .unwrap()
+        )
+        .is_err(),
         "truncated PNG must still error even when dst_h < img_h"
     );
 }
@@ -754,7 +830,11 @@ fn push_decoder_and_streaming_strided_parity() {
         .collect();
     let cfg = EncodeConfig::default().with_compression(Compression::Fast);
     let png = zenpng::encode_rgb8(
-        Img::new(pixels.as_slice(), w, h),
+        zenpixels::PixelView::from_imgref(
+            Img::new(pixels.as_slice(), w, h),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,
@@ -908,7 +988,15 @@ fn decode_into_simd_token_permutations_and_forced_2t() {
             for policy in [ThreadingPolicy::Sequential, ThreadingPolicy::Parallel] {
                 let dec = PngDecoderConfig::new().with_threading(policy);
                 let mut dst = ImgVec::new(vec![Rgb::new(0u8, 0, 0); w * h], w, h);
-                dec.decode_into_rgb8(&png, dst.as_mut()).unwrap();
+                dec.decode_into_rgb8(
+                    &png,
+                    zenpixels::PixelViewMut::from_imgref_mut(
+                        dst.as_mut(),
+                        zenpixels::ColorSpace::SRGB,
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
                 assert_eq!(
                     dst.buf(),
                     expected.as_slice(),

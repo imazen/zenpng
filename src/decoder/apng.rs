@@ -1114,7 +1114,7 @@ mod tests {
         // Create a simple non-animated PNG
         let img = imgref::ImgVec::new(
             vec![
-                rgb::Rgba {
+                rgb::Rgba::<u8> {
                     r: 255,
                     g: 0,
                     b: 0,
@@ -1126,7 +1126,8 @@ mod tests {
             2,
         );
         let encoded = crate::encode::encode_rgba8(
-            img.as_ref(),
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
             None,
             &crate::encode::EncodeConfig::default(),
             &Unstoppable,

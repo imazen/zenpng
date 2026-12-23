@@ -179,14 +179,24 @@ fn bench_corpus(
             .frame_data
             .iter()
             .zip(item.delays.iter())
-            .map(|(data, (num, den))| ApngFrameInput::new(data, *num, *den))
+            .map(|(data, (num, den))| {
+                ApngFrameInput::new(
+                    zenpixels::PixelView::from_bytes(
+                        data,
+                        item.w,
+                        item.h,
+                        zenpixels::PixelFormat::RGBA8_SRGB,
+                    )
+                    .unwrap(),
+                    *num,
+                    *den,
+                )
+            })
             .collect();
 
         let start = Instant::now();
         let apng_params = ApngEncodeParams {
             frames: &frames,
-            canvas_width: item.w,
-            canvas_height: item.h,
             config: &config,
             quantizer,
             metadata: None,

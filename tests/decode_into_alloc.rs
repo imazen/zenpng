@@ -123,7 +123,11 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .collect();
     let cfg = EncodeConfig::default().with_compression(Compression::Fast);
     let rgb_png = zenpng::encode_rgb8(
-        Img::new(src_rgb.as_slice(), w, h),
+        zenpixels::PixelView::from_imgref(
+            Img::new(src_rgb.as_slice(), w, h),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,
@@ -155,7 +159,11 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .map(|(i, p)| Rgba::new(p.r, p.g, p.b, ((i % 255) + 1) as u8))
         .collect();
     let rgba_png = zenpng::encode_rgba8(
-        Img::new(src_rgba.as_slice(), w, h),
+        zenpixels::PixelView::from_imgref(
+            Img::new(src_rgba.as_slice(), w, h),
+            zenpixels::ColorSpace::SRGB_ALPHA,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,
@@ -166,7 +174,11 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
     // 1024x1024 Gray8 -> 3 MiB RGB8 target.
     let src_gray: Vec<Gray<u8>> = (0..w * h).map(|i| Gray::new((i * 13) as u8)).collect();
     let gray_png = zenpng::encode_gray8(
-        Img::new(src_gray.as_slice(), w, h),
+        zenpixels::PixelView::from_imgref(
+            Img::new(src_gray.as_slice(), w, h),
+            zenpixels::ColorSpace::GRAY_SRGB,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,
@@ -178,8 +190,15 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
 
     // 1. RGB8 1t reuse: must NOT allocate a 3 MiB frame buffer (only ~320 KiB streaming buf).
     let dec_1t = PngDecoderConfig::new().with_threading(ThreadingPolicy::Sequential);
-    let (info, total, max_single) =
-        measure_allocs(|| dec_1t.decode_into_rgb8(&rgb_png, dst.as_mut()).unwrap());
+    let (info, total, max_single) = measure_allocs(|| {
+        dec_1t
+            .decode_into_rgb8(
+                &rgb_png,
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+    });
     assert_eq!((info.width, info.height), (w as u32, h as u32));
     assert!(dst.buf() == src_rgb.as_slice(), "pixel mismatch vs src_rgb");
     assert!(
@@ -194,8 +213,15 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
     // 2. RGB8 2t reuse: must NOT allocate a 3 MiB frame buffer (streaming + 4x128 KiB pipeline chunks).
     let dec_2t = PngDecoderConfig::new().with_threading(ThreadingPolicy::Parallel);
     dst.buf_mut().fill(Rgb::new(0, 0, 0));
-    let (_, total_2t, max_single_2t) =
-        measure_allocs(|| dec_2t.decode_into_rgb8(&rgb_png, dst.as_mut()).unwrap());
+    let (_, total_2t, max_single_2t) = measure_allocs(|| {
+        dec_2t
+            .decode_into_rgb8(
+                &rgb_png,
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+    });
     assert!(dst.buf() == src_rgb.as_slice(), "pixel mismatch vs src_rgb");
     assert!(
         max_single_2t < 1024 * 1024,
@@ -207,16 +233,30 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
     );
 
     // 3. Palette8 1t reuse (tail-of-dst one-shot!): zero StreamDecompressor, < 64 KiB total!
-    let (_, pal_total, pal_max) =
-        measure_allocs(|| dec_1t.decode_into_rgb8(&pal_png, dst.as_mut()).unwrap());
+    let (_, pal_total, pal_max) = measure_allocs(|| {
+        dec_1t
+            .decode_into_rgb8(
+                &pal_png,
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+    });
     assert!(
         pal_max < 64 * 1024 && pal_total < 64 * 1024,
         "Palette8 1t reuse allocated total={pal_total} B, max={pal_max} B (expected < 64 KiB)"
     );
 
     // 4. RGBA8 -> RGB8 1t reuse: zero full-frame allocation!
-    let (_, rgba_total, rgba_max) =
-        measure_allocs(|| dec_1t.decode_into_rgb8(&rgba_png, dst.as_mut()).unwrap());
+    let (_, rgba_total, rgba_max) = measure_allocs(|| {
+        dec_1t
+            .decode_into_rgb8(
+                &rgba_png,
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+    });
     assert!(dst.buf() == src_rgb.as_slice(), "pixel mismatch vs src_rgb");
     assert!(
         rgba_max < 1024 * 1024 && rgba_total < 1024 * 1024,
@@ -224,8 +264,15 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
     );
 
     // 5. Gray8 -> RGB8 1t reuse: zero full-frame allocation!
-    let (_, gray_total, gray_max) =
-        measure_allocs(|| dec_1t.decode_into_rgb8(&gray_png, dst.as_mut()).unwrap());
+    let (_, gray_total, gray_max) = measure_allocs(|| {
+        dec_1t
+            .decode_into_rgb8(
+                &gray_png,
+                zenpixels::PixelViewMut::from_imgref_mut(dst.as_mut(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+    });
     let g0 = src_gray[0].value();
     assert_eq!(dst.buf()[0], Rgb::new(g0, g0, g0));
     assert!(

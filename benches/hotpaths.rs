@@ -63,7 +63,11 @@ fn main() {
     let dec_st = PngDecodeConfig::default().with_max_threads(1);
 
     let png_rgb64 = zenpng::encode_rgb8(
-        imgref::ImgRef::new(rgb64.as_rgb(), 64, 64),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(rgb64.as_rgb(), 64, 64),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg_st(7),
         &enough::Unstoppable,
@@ -71,7 +75,11 @@ fn main() {
     )
     .unwrap();
     let png_rgb256 = zenpng::encode_rgb8(
-        imgref::ImgRef::new(rgb256.as_rgb(), 256, 256),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(rgb256.as_rgb(), 256, 256),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg_st(7),
         &enough::Unstoppable,
@@ -79,7 +87,11 @@ fn main() {
     )
     .unwrap();
     let png_rgba1024 = zenpng::encode_rgba8(
-        imgref::ImgRef::new(rgba1024.as_rgba(), 1024, 1024),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(rgba1024.as_rgba(), 1024, 1024),
+            zenpixels::ColorSpace::SRGB_ALPHA,
+        )
+        .unwrap(),
         None,
         &EncodeConfig::default()
             .with_compression(Compression::Effort(1))
@@ -91,11 +103,19 @@ fn main() {
     .unwrap();
 
     let apng_frame_px = photo_like_rgba_opaque(128, 128, 0x55aa_1337);
-    let apng_frame = ApngFrameInput::new(&apng_frame_px, 1, 30);
+    let apng_frame = ApngFrameInput::new(
+        zenpixels::PixelView::from_bytes(
+            &apng_frame_px,
+            128,
+            128,
+            zenpixels::PixelFormat::RGBA8_SRGB,
+        )
+        .unwrap(),
+        1,
+        30,
+    );
     let apng_128x3 = zenpng::encode_apng(
-        &[apng_frame, apng_frame, apng_frame],
-        128,
-        128,
+        &[apng_frame.clone(), apng_frame.clone(), apng_frame],
         &ApngEncodeConfig::default(),
         None,
         &enough::Unstoppable,
@@ -174,7 +194,11 @@ fn main() {
                 b.iter(move || {
                     zenbench::black_box(
                         zenpng::encode_rgb8(
-                            imgref::ImgRef::new(px.as_rgb(), 64, 64),
+                            zenpixels::PixelView::from_imgref(
+                                imgref::ImgRef::new(px.as_rgb(), 64, 64),
+                                zenpixels::ColorSpace::SRGB,
+                            )
+                            .unwrap(),
                             None,
                             &cfg,
                             &enough::Unstoppable,
@@ -199,7 +223,11 @@ fn main() {
                     b.iter(move || {
                         zenbench::black_box(
                             zenpng::encode_rgb8(
-                                imgref::ImgRef::new(px.as_rgb(), 256, 256),
+                                zenpixels::PixelView::from_imgref(
+                                    imgref::ImgRef::new(px.as_rgb(), 256, 256),
+                                    zenpixels::ColorSpace::SRGB,
+                                )
+                                .unwrap(),
                                 None,
                                 &cfg,
                                 &enough::Unstoppable,
@@ -224,7 +252,11 @@ fn main() {
                     b.iter(move || {
                         zenbench::black_box(
                             zenpng::encode_rgba8(
-                                imgref::ImgRef::new(px.as_rgba(), 512, 512),
+                                zenpixels::PixelView::from_imgref(
+                                    imgref::ImgRef::new(px.as_rgba(), 512, 512),
+                                    zenpixels::ColorSpace::SRGB_ALPHA,
+                                )
+                                .unwrap(),
                                 None,
                                 &cfg,
                                 &enough::Unstoppable,
@@ -244,7 +276,11 @@ fn main() {
                 b.iter(move || {
                     zenbench::black_box(
                         zenpng::encode_rgb8(
-                            imgref::ImgRef::new(px.as_rgb(), 512, 512),
+                            zenpixels::PixelView::from_imgref(
+                                imgref::ImgRef::new(px.as_rgb(), 512, 512),
+                                zenpixels::ColorSpace::SRGB,
+                            )
+                            .unwrap(),
                             None,
                             &cfg,
                             &enough::Unstoppable,

@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use enough::Unstoppable;
 use zencodec::Metadata;
 use zenpixels::PixelBuf;
-use zenpixels::{ChannelOrder, SampleType};
 
 use zenpng::{EncodeConfig, PngInfo};
 
@@ -80,10 +79,7 @@ fn main() {
         }
 
         // Re-encode with same color metadata
-        let config = EncodeConfig::default()
-            .with_source_gamma(info.source_gamma)
-            .with_srgb_intent(info.srgb_intent)
-            .with_chromaticities(info.chromaticities);
+        let config = EncodeConfig::default().with_source_color(info);
 
         let meta = build_metadata(info);
         let encoded = match reencode(&orig.pixels, meta.as_ref(), &config) {
@@ -163,48 +159,7 @@ fn reencode(
     meta: Option<&Metadata>,
     config: &EncodeConfig,
 ) -> Result<Vec<u8>, whereat::At<zenpng::PngError>> {
-    let u = &enough::Unstoppable;
-    let desc = pixels.format();
-    match (desc.layout().order(), desc.layout().sample()) {
-        (ChannelOrder::Rgb, SampleType::U8) => {
-            let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
-                pixels,
-                zenpixels::PixelFormat::RGB8_SRGB,
-            );
-            zenpng::encode_rgb8(buf.as_ref(), meta, config, u, u)
-        }
-        (ChannelOrder::Rgba, SampleType::U8) => {
-            let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
-                pixels,
-                zenpixels::PixelFormat::RGBA8_SRGB,
-            );
-            zenpng::encode_rgba8(buf.as_ref(), meta, config, u, u)
-        }
-        (ChannelOrder::Gray, SampleType::U8) => {
-            let buf = pixel_conversion::to_pixels::<rgb::Gray<u8>>(
-                pixels,
-                zenpixels::PixelFormat::GRAY8_SRGB,
-            );
-            zenpng::encode_gray8(buf.as_ref(), meta, config, u, u)
-        }
-        (ChannelOrder::Rgb, SampleType::U16) => {
-            let imgref = pixels.as_view().as_imgref::<rgb::Rgb<u16>>().unwrap();
-            zenpng::encode_rgb16(imgref, meta, config, u, u)
-        }
-        (ChannelOrder::Rgba, SampleType::U16) => {
-            let imgref = pixels.as_view().as_imgref::<rgb::Rgba<u16>>().unwrap();
-            zenpng::encode_rgba16(imgref, meta, config, u, u)
-        }
-        (ChannelOrder::Gray, SampleType::U16) => {
-            let imgref = pixels.as_view().as_imgref::<rgb::Gray<u16>>().unwrap();
-            zenpng::encode_gray16(imgref, meta, config, u, u)
-        }
-        // A well-formed request for a pixel format this example's re-encode
-        // dispatch doesn't negotiate (including GrayAlpha) — the caller-request
-        // `UnsupportedOperation` axis, matching how the library itself routes
-        // pixel-format mismatches.
-        _ => Err(zenpng::PngError::from(zencodec::UnsupportedOperation::PixelFormat).into()),
-    }
+    zenpng::encode(pixels.as_view(), meta, config, &Unstoppable, &Unstoppable)
 }
 
 fn verify_metadata(orig: &PngInfo, rt: &PngInfo) -> Result<(), String> {
@@ -290,6 +245,3 @@ fn collect_pngs(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
-
-#[path = "support/pixels.rs"]
-mod pixel_conversion;

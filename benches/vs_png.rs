@@ -87,7 +87,11 @@ fn bench_decode(suite: &mut Suite) {
 fn zenpng_encode(rgb: &[rgb::Rgb<u8>], w: usize, h: usize, effort: u32) -> Vec<u8> {
     let cfg = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::Effort(effort));
     zenpng::encode_rgb8(
-        imgref::ImgRef::new(rgb, w, h),
+        zenpixels::PixelView::from_imgref(
+            imgref::ImgRef::new(rgb, w, h),
+            zenpixels::ColorSpace::SRGB,
+        )
+        .unwrap(),
         None,
         &cfg,
         &Unstoppable,

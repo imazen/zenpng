@@ -58,6 +58,8 @@ pub struct PngProbe {
     pub creating_tool: Option<String>,
     /// Original gAMA value, in PNG's units of 1/100,000.
     pub source_gamma: Option<u32>,
+    /// Original sRGB rendering intent, if present.
+    pub srgb_intent: Option<u8>,
     /// Original cHRM chromaticities. Higher-priority chunks may govern rendering.
     pub chromaticities: Option<crate::decode::PngChromaticities>,
     /// Total IDAT compressed data size in bytes.
@@ -174,25 +176,29 @@ const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 /// Parses the chunk structure to extract image properties, identify the
 /// creating tool, measure compression ratio, and recommend re-encoding
 /// strategies. No pixel decoding is performed.
-pub fn probe(data: &[u8]) -> Result<PngProbe, ProbeError> {
+pub fn probe(data: &[u8]) -> Result<PngProbe, whereat::At<ProbeError>> {
     if data.len() < 8 {
-        return Err(ProbeError::TooShort);
+        return Err(whereat::at!(ProbeError::TooShort));
     }
     if data[..8] != PNG_SIG {
-        return Err(ProbeError::NotPng);
+        return Err(whereat::at!(ProbeError::NotPng));
     }
 
     // Parse IHDR
     if data.len() < 8 + 8 + 13 {
-        return Err(ProbeError::Truncated);
+        return Err(whereat::at!(ProbeError::Truncated));
     }
     let ihdr_len = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
     if &data[12..16] != b"IHDR" || ihdr_len != 13 || data.len() < 33 {
-        return Err(ProbeError::Truncated);
+        return Err(whereat::at!(ProbeError::Truncated));
     }
     crate::decoder::probe_png_with(data, true)
         .map(|info| PngProbe::from_info(&info))
-        .map_err(|_| ProbeError::Truncated)
+        .map_err(|e| {
+            e.map_error(|_| ProbeError::Truncated)
+                .at()
+                .at_crate(crate::at_crate_info())
+        })
 }
 
 /// Fields pulled together from a chunk scan or from decoder state, used to
@@ -209,6 +215,7 @@ struct ProbeInputs {
     palette_size: u16,
     creating_tool: Option<String>,
     source_gamma: Option<u32>,
+    srgb_intent: Option<u8>,
     chromaticities: Option<crate::decode::PngChromaticities>,
     idat_total: u64,
 }
@@ -283,6 +290,7 @@ fn assemble_probe(inp: ProbeInputs) -> PngProbe {
         palette_size: inp.palette_size,
         creating_tool: inp.creating_tool,
         source_gamma: inp.source_gamma,
+        srgb_intent: inp.srgb_intent,
         chromaticities: inp.chromaticities,
         compressed_data_size: inp.idat_total,
         raw_data_size,
@@ -323,6 +331,7 @@ impl PngProbe {
             palette_size: info.palette_size.unwrap_or(0),
             creating_tool: info.creating_tool.clone(),
             source_gamma: info.source_gamma,
+            srgb_intent: info.srgb_intent,
             chromaticities: info.chromaticities,
             idat_total: info.compressed_data_size,
         })
@@ -376,13 +385,13 @@ mod tests {
 
     #[test]
     fn test_probe_too_short() {
-        assert_eq!(probe(&[]).unwrap_err(), ProbeError::TooShort);
-        assert_eq!(probe(&[0; 7]).unwrap_err(), ProbeError::TooShort);
+        assert_eq!(probe(&[]).unwrap_err().error(), &ProbeError::TooShort);
+        assert_eq!(probe(&[0; 7]).unwrap_err().error(), &ProbeError::TooShort);
     }
 
     #[test]
     fn test_probe_not_png() {
-        assert_eq!(probe(&[0; 32]).unwrap_err(), ProbeError::NotPng);
+        assert_eq!(probe(&[0; 32]).unwrap_err().error(), &ProbeError::NotPng);
     }
 
     #[test]

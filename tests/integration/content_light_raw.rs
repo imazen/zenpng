@@ -18,7 +18,11 @@ fn exact_content_light_static_and_animation() {
             .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(42, 7)))
             .with_content_light_level_raw(Some(raw));
         let still = zenpng::encode_rgb8(
-            ImgRef::new(&pixels, 2, 2),
+            zenpixels::PixelView::from_imgref(
+                ImgRef::new(&pixels, 2, 2),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             None,
             &config,
             &Unstoppable,
@@ -27,11 +31,37 @@ fn exact_content_light_static_and_animation() {
         .unwrap();
         let anim = zenpng::encode_apng(
             &[
-                ApngFrameInput::new(&rgba, 1, 10),
-                ApngFrameInput::new(&rgba, 2, 10),
+                ApngFrameInput::new(
+                    zenpixels::PixelView::from_bytes(
+                        &rgba,
+                        2,
+                        2,
+                        zenpixels::PixelFormat::new(
+                            zenpixels::SampleLayout::RGBA8,
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                    1,
+                    10,
+                ),
+                ApngFrameInput::new(
+                    zenpixels::PixelView::from_bytes(
+                        &rgba,
+                        2,
+                        2,
+                        zenpixels::PixelFormat::new(
+                            zenpixels::SampleLayout::RGBA8,
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap(),
+                    2,
+                    10,
+                ),
             ],
-            2,
-            2,
             &ApngEncodeConfig::default().with_encode(config.clone()),
             None,
             &Unstoppable,
@@ -72,7 +102,11 @@ fn exact_content_light_static_and_animation() {
         let reset = config
             .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(1000, 250)));
         let bytes = zenpng::encode_rgb8(
-            ImgRef::new(&pixels, 2, 2),
+            zenpixels::PixelView::from_imgref(
+                ImgRef::new(&pixels, 2, 2),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
             None,
             &reset,
             &Unstoppable,

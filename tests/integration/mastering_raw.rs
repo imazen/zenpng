@@ -101,7 +101,11 @@ fn raw_mastering_still_animation_and_row_routes() {
         .with_mastering_display(Some(zenpixels::hdr::MasteringDisplay::HDR10_REFERENCE))
         .with_mastering_display_raw(Some(raw));
     let still = zenpng::encode_rgb8(
-        ImgRef::new(&pixels, 2, 2),
+        zenpixels::PixelView::from_imgref(
+            ImgRef::new(&pixels, 2, 2),
+            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        )
+        .unwrap(),
         None,
         &config,
         &Unstoppable,
@@ -111,11 +115,37 @@ fn raw_mastering_still_animation_and_row_routes() {
     verify(&still, raw, png::ColorType::Rgb, 1);
     let animation = zenpng::encode_apng(
         &[
-            ApngFrameInput::new(&rgba, 1, 60),
-            ApngFrameInput::new(&rgba, 1, 60),
+            ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(
+                    &rgba,
+                    2,
+                    2,
+                    zenpixels::PixelFormat::new(
+                        zenpixels::SampleLayout::RGBA8,
+                        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                1,
+                60,
+            ),
+            ApngFrameInput::new(
+                zenpixels::PixelView::from_bytes(
+                    &rgba,
+                    2,
+                    2,
+                    zenpixels::PixelFormat::new(
+                        zenpixels::SampleLayout::RGBA8,
+                        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                1,
+                60,
+            ),
         ],
-        2,
-        2,
         &ApngEncodeConfig::default().with_encode(config.clone()),
         None,
         &Unstoppable,
@@ -163,7 +193,11 @@ fn raw_mastering_still_animation_and_row_routes() {
     );
     let reset = config.clone().with_mastering_display_raw(None);
     let typed = zenpng::encode_rgb8(
-        ImgRef::new(&pixels, 2, 2),
+        zenpixels::PixelView::from_imgref(
+            ImgRef::new(&pixels, 2, 2),
+            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        )
+        .unwrap(),
         None,
         &reset,
         &Unstoppable,
@@ -175,7 +209,11 @@ fn raw_mastering_still_animation_and_row_routes() {
         Some(raw)
     );
     let no_cicp = zenpng::encode_rgb8(
-        ImgRef::new(&pixels, 2, 2),
+        zenpixels::PixelView::from_imgref(
+            ImgRef::new(&pixels, 2, 2),
+            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        )
+        .unwrap(),
         None,
         &config.with_cicp(None),
         &Unstoppable,
