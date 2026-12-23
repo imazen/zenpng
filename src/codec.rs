@@ -1853,6 +1853,12 @@ impl PngEncoder {
         Self::bind_png_color(spec, &mut self.config.config, &mut self.metadata)
     }
 
+    fn bind_hdr(pixels: &PixelView<'_>, config: &mut EncodeConfig) {
+        let hdr = pixels.hdr();
+        config.content_light_level = config.content_light_level.or(hdr.content_light_level);
+        config.mastering_display = config.mastering_display.or(hdr.mastering);
+    }
+
     // Use original wire codes only if the current samples still have
     // that interpretation. A conversion may retain stale provenance.
     pub(crate) fn bind_origin(
@@ -1860,9 +1866,7 @@ impl PngEncoder {
         config: &mut EncodeConfig,
         metadata: &mut Option<Metadata>,
     ) -> crate::error::Result<()> {
-        let hdr = pixels.hdr();
-        config.content_light_level = config.content_light_level.or(hdr.content_light_level);
-        config.mastering_display = config.mastering_display.or(hdr.mastering);
+        Self::bind_hdr(pixels, config);
         if let Some(origin) = pixels.origin()
             && let Some(cicp) = origin.cicp()
             && cicp.matrix_coefficients == 0
@@ -2697,6 +2701,20 @@ impl PngEncoder {
                         state.rows_pushed,
                         h
                     ))));
+                }
+
+                // Checked palettes buffer the full image. The declaration has
+                // only the format, so take image metadata from the first rows.
+                if state.rows_pushed == 0
+                    && self.config.has_checked_palette()
+                    && rows.hdr_ref().is_some()
+                {
+                    let mut config = self.config.config.clone();
+                    Self::bind_hdr(&rows, &mut config);
+                    if let Some(required) = &self.metadata_requirement {
+                        check_required_metadata(required, self.metadata.as_ref(), &config)?;
+                    }
+                    self.config.config = config;
                 }
 
                 // Reserve all needed capacity in one shot — no per-row reallocs.

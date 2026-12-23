@@ -820,3 +820,26 @@ fn checked_palette_preserves_linear_input_in_still_and_rows() {
     let native = zenpng::decode(&still, &zenpng::PngDecodeConfig::strict(), None).unwrap();
     assert_eq!(native.info.cicp.unwrap().transfer_characteristics, 8);
 }
+
+#[cfg(feature = "quantize")]
+#[test]
+fn checked_palette_keeps_hdr_samples_and_metadata_in_still_and_rows() {
+    let config = PngEncoderConfig::new()
+        .try_with_params(&EncodeParams::new().with_fidelity(Fidelity::codec_quality(0.0)))
+        .unwrap();
+    let bytes: Vec<_> = (0..WIDTH * HEIGHT)
+        .flat_map(|i| [i as u8, (i / 256) as u8, (i as u8).wrapping_mul(3), 255])
+        .collect();
+    let light = zenpixels::hdr::ContentLightLevel::new(1000, 250);
+    let input = view(&bytes).with_hdr(zenpixels::HdrMetadata::new(Some(light), None));
+    let still = encode(config.clone(), input.reborrow());
+    let streamed = rows(config, input);
+    for png in [&still, &streamed] {
+        let (stored, decoded) = decode_rgba(png);
+        assert_ne!(stored, png::ColorType::Indexed);
+        assert_eq!(decoded, bytes);
+        let native = zenpng::decode(png, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+        assert_eq!(native.info.content_light_level, Some(light));
+    }
+    assert_eq!(still, streamed);
+}
