@@ -514,3 +514,6 @@ fn cancelled_planning_refuses_with_its_reason() {
         zencodec::ErrorCategory::Stopped(zencodec::enough::StopReason::TimedOut)
     );
 }
+
+#[path = "row_planning/declaration.rs"]
+mod declaration_tests;
