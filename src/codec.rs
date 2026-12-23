@@ -4708,7 +4708,10 @@ impl PngDecodeJob {
             skip_critical_crc: false,
             stop: self.stop.as_ref().map(|s| s as &dyn enough::Stop),
             allow_icc: self.policy.as_ref().is_none_or(|p| p.resolve_icc(true)),
-            allow_exif: self.policy.as_ref().is_none_or(|p| p.resolve_exif(true)),
+            // Read raw eXIf (still bounded by max_memory_bytes) so `convert_info`
+            // extracts orientation; `apply_policy_to_info` then strips the raw
+            // EXIF blob when `allow_exif = false`.
+            allow_exif: true,
             allow_xmp: self.policy.as_ref().is_none_or(|p| p.resolve_xmp(true)),
             max_memory_bytes: limits.max_memory_bytes,
             max_frames: if enforce_max_frames {
