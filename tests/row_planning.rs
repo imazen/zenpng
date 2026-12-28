@@ -123,7 +123,10 @@ fn effective_plan_matches_native_startup() {
                                 config = config.with_downcast(zenpng::DowncastFlags::none());
                             }
                             if what == "contradiction" {
-                                config = config.with_cicp(Some(zenpixels::Cicp::DISPLAY_P3));
+                                config = config.with_png_metadata(
+                                    zenpng::PngMetadata::new()
+                                        .with_cicp(Some(zenpixels::Cicp::DISPLAY_P3)),
+                                );
                             }
                             let job = config.job().with_limits(limits(parallel));
                             let planned = plan_rows(
@@ -378,7 +381,11 @@ fn zencodec_io_planned_row_adapter_writes_the_direct_row_file() {
 
         let mut refused = Vec::new();
         let failure = row_encode::encode_job(
-            config.with_cicp(Some(zenpixels::Cicp::DISPLAY_P3)).job(),
+            config
+                .with_png_metadata(
+                    zenpng::PngMetadata::new().with_cicp(Some(zenpixels::Cicp::DISPLAY_P3)),
+                )
+                .job(),
             Raster::new(pixels(&contradiction)),
             &mut refused,
             BoundPolicy::new(PolicySet::new(), FirstRoute),
@@ -412,7 +419,9 @@ fn erased_hooks_forward_the_plan_and_the_native_error() {
         ] {
             let declaration = declaration(640, 900, descriptor, color, OutputAccess::Forward);
             let config = if color.is_some() {
-                config.clone().with_cicp(Some(zenpixels::Cicp::DISPLAY_P3))
+                config.clone().with_png_metadata(
+                    zenpng::PngMetadata::new().with_cicp(Some(zenpixels::Cicp::DISPLAY_P3)),
+                )
             } else {
                 config.clone()
             };

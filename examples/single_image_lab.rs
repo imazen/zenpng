@@ -20,7 +20,10 @@ fn main() {
     );
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .unwrap();
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
 
     let bpp = decoded.pixels.format().layout().bytes_per_pixel();
@@ -92,11 +95,7 @@ fn main() {
     // === Part 2b: Zopfli iteration count sweep with timing ===
     println!();
     println!("=== Zopfli iteration sweep (BruteForce ctx=10, eval=L1) ===");
-    #[cfg(feature = "zopfli")]
     let filtered_best = filter_brute_force(&pixel_bytes, row_bytes, h, bpp, 10, 1);
-    #[cfg(not(feature = "zopfli"))]
-    let _filtered_best = filter_brute_force(&pixel_bytes, row_bytes, h, bpp, 10, 1);
-    #[cfg(feature = "zopfli")]
     for iters in [5, 10, 15, 20, 25, 30, 50] {
         let start = std::time::Instant::now();
         let size = compress_zopfli(&filtered_best, iters);
@@ -138,10 +137,7 @@ fn print_sizes(name: &str, filtered: &[u8]) {
         .min(compress_zenflate(filtered, 11))
         .min(zf12);
 
-    #[cfg(feature = "zopfli")]
     let zop = compress_zopfli(filtered, 15);
-    #[cfg(not(feature = "zopfli"))]
-    let zop = 0usize;
 
     let gap = if zop > 0 {
         (zf_best as f64 - zop as f64) / zop as f64 * 100.0
@@ -404,7 +400,6 @@ fn compress_zenflate(data: &[u8], level: u32) -> usize {
         .unwrap()
 }
 
-#[cfg(feature = "zopfli")]
 fn compress_zopfli(data: &[u8], iterations: i32) -> usize {
     let options = zopfli::Options {
         iteration_count: std::num::NonZeroU64::new(iterations as u64).unwrap(),

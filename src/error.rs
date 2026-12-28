@@ -179,16 +179,13 @@ pub enum PngError {
     #[error("{0}: {1}")]
     Internal(zencodec::errors::InternalKind, alloc::string::String),
 
-    /// Quantization error (zenquant backend). Most of zenquant's own variants
-    /// are themselves caller-request faults (bad dimensions, out-of-range
-    /// config) or a cancellation; the rest are an unclassified
-    /// zenquant-internal failure. See the [`zencodec::errors::CategorizedError`] impl below for
-    /// the full split — it is not a blanket [`ErrorCategory::Internal`].
+    /// Quantization error from a palette quantizer backend.
+    /// Maps to [`ErrorCategory::Internal`]`(`[`InternalKind::Dependency`]`)`.
     ///
     /// [`ErrorCategory::Internal`]: zencodec::ErrorCategory::Internal
-    #[cfg(feature = "quantize")]
+    /// [`InternalKind::Dependency`]: zencodec::errors::InternalKind::Dependency
     #[error("quantize error: {0}")]
-    Quantize(#[from] zenquant::QuantizeError),
+    Quantize(alloc::string::String),
 }
 
 impl From<enough::StopReason> for PngError {
@@ -201,8 +198,6 @@ impl enough::AsStopReason for PngError {
     fn as_stop_reason(&self) -> Option<enough::StopReason> {
         match self {
             PngError::Stopped(reason) => Some(*reason),
-            #[cfg(feature = "quantize")]
-            PngError::Quantize(zenquant::QuantizeError::Cancelled(reason)) => Some(*reason),
             _ => None,
         }
     }
@@ -294,30 +289,11 @@ impl zencodec::errors::CategorizedError for PngError {
             PngError::LimitExceeded(limit) => limit.category(),
             PngError::Stopped(reason) => reason.category(),
 
-            // Quantizer backend failure (zenquant 0.1.3). zenquant's own error
-            // enum already carries enough detail to route most of it as a
-            // caller-request fault instead of dumping everything into
-            // `Internal` (the 13-codec audit flagged the old blanket mapping
-            // as "acknowledged out-of-scope" — this closes that gap).
-            #[cfg(feature = "quantize")]
-            PngError::Quantize(e) => match e {
-                // Bad caller-supplied config/dimensions.
-                zenquant::QuantizeError::ZeroDimension
-                | zenquant::QuantizeError::InvalidMaxColors(_) => InvalidKind::Parameters.into(),
-                // Pixel buffer length doesn't match the declared dimensions.
-                zenquant::QuantizeError::DimensionMismatch { .. } => InvalidKind::Buffer.into(),
-                zenquant::QuantizeError::Cancelled(reason) => reason.category(),
-                zenquant::QuantizeError::TooManyPixels { .. } => {
-                    C::Resource(ResourceError::Limits(zencodec::errors::LimitKind::Pixels))
-                }
-                // `QualityNotMet` (couldn't hit the quality gate) — and any
-                // future `#[non_exhaustive]` variant — is zenquant's own
-                // algorithm failing to satisfy its contract, not something the
-                // top-level PNG API caller did wrong: an unclassified
-                // sub-component failure, not a permanent home (see
-                // `InternalKind::Dependency`'s docs).
-                _ => C::Internal(zencodec::errors::InternalKind::Dependency),
-            },
+            // Quantizer backend failure (caller-request and limit errors from
+            // backends are mapped to InvalidInput / InvalidBuffer / LimitExceeded /
+            // Stopped at the backend boundary; remaining failures are unclassified
+            // dependency errors).
+            PngError::Quantize(_) => C::Internal(zencodec::errors::InternalKind::Dependency),
         }
     }
 }
@@ -337,8 +313,12 @@ impl zencodec::errors::CategorizedError for crate::detect::ProbeError {
         match self {
             // Not enough bytes yet / structure cut short → need more input.
             ProbeError::TooShort | ProbeError::Truncated => ImageError::UnexpectedEof.into(),
+            // Corrupt structure.
+            ProbeError::Malformed => ImageError::Malformed.into(),
             // Signature absent → this isn't a PNG at all.
             ProbeError::NotPng => UnsupportedImageKind::Type.into(),
+            // Cooperative cancellation.
+            ProbeError::Cancelled(reason) => reason.category(),
         }
     }
 }
@@ -532,44 +512,39 @@ mod tests {
         assert_eq!(err.codec_name(), Some("zenpng"));
     }
 
-    // zenquant's own error variants (0.1.3: ZeroDimension, DimensionMismatch,
-    // InvalidMaxColors, QualityNotMet) split across Request/Internal instead
-    // of collapsing to a blanket `Internal`.
+    // zenquant's own error variants map across Request / Resource / Stopped / Internal
+    // via `crate::quantize::map_zenquant_error`.
     #[test]
     #[cfg(feature = "quantize")]
     fn error_quantize_category_split() {
-        let e: PngError = zenquant::QuantizeError::ZeroDimension.into();
-        assert!(matches!(e, PngError::Quantize(_)));
+        let e = crate::quantize::map_zenquant_error(zenquant::QuantizeError::ZeroDimension);
         assert_eq!(
             e.category(),
             C::Request(RequestError::Invalid(InvalidKind::Parameters))
         );
 
-        let e: PngError = zenquant::QuantizeError::InvalidMaxColors(9999).into();
+        let e =
+            crate::quantize::map_zenquant_error(zenquant::QuantizeError::InvalidMaxColors(9999));
         assert_eq!(
             e.category(),
             C::Request(RequestError::Invalid(InvalidKind::Parameters))
         );
 
-        let e: PngError = zenquant::QuantizeError::DimensionMismatch {
+        let e = crate::quantize::map_zenquant_error(zenquant::QuantizeError::DimensionMismatch {
             len: 1,
             width: 2,
             height: 2,
-        }
-        .into();
+        });
         assert_eq!(
             e.category(),
             C::Request(RequestError::Invalid(InvalidKind::Buffer))
         );
 
-        // `QualityNotMet` — and any future `#[non_exhaustive]` variant — is
-        // zenquant's own algorithm failing to satisfy its contract, not a
-        // caller-request fault: an unclassified sub-component failure.
-        let e: PngError = zenquant::QuantizeError::QualityNotMet {
+        let e = crate::quantize::map_zenquant_error(zenquant::QuantizeError::QualityNotMet {
             min_ssim2: 90.0,
             achieved_ssim2: 80.0,
-        }
-        .into();
+        });
+        assert!(matches!(e, PngError::Quantize(_)));
         assert_eq!(e.category(), C::Internal(InternalKind::Dependency));
     }
 
@@ -587,8 +562,16 @@ mod tests {
             C::Image(ImageError::UnexpectedEof)
         );
         assert_eq!(
+            ProbeError::Malformed.category(),
+            C::Image(ImageError::Malformed)
+        );
+        assert_eq!(
             ProbeError::NotPng.category(),
             C::Image(ImageError::Unsupported(UnsupportedImageKind::Type))
+        );
+        assert_eq!(
+            ProbeError::Cancelled(enough::StopReason::Cancelled).category(),
+            C::Stopped(enough::StopReason::Cancelled)
         );
     }
 }

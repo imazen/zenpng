@@ -82,7 +82,7 @@ pub(crate) fn decode_native_into_strided<'a>(
     dst_bytes: &mut [u8],
     dst_stride: usize,
     exact_packed: bool,
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngAncillary> {
     let ihdr = parsed.ihdr;
@@ -90,7 +90,7 @@ pub(crate) fn decode_native_into_strided<'a>(
     let first_idat_pos = parsed.first_idat_pos;
     let stride = parsed.stride;
     let bpp = parsed.bpp;
-    let alloc_pref = config.alloc_pref;
+    let alloc_pref = config.alloc_pref();
 
     let expander = RowExpander::new(&ihdr, &parsed.ancillary)?;
     let out_row_bytes = expander.out_row_bytes();
@@ -183,7 +183,7 @@ pub(crate) fn decode_native_into_strided<'a>(
         return Ok(parsed.ancillary);
     }
 
-    let pipelined = pipeline::worth_it(&ihdr, config.max_threads);
+    let pipelined = pipeline::worth_it(&ihdr, config.effective_max_threads());
 
     // Path 3: Single-IDAT one-shot tail-of-buffer inflate for expanding formats
     // (e.g. Palette8 → RGB8) when the destination has no padding bytes to keep.
@@ -334,7 +334,7 @@ pub(crate) fn decode_into_target_strided(
     dst_stride: usize,
     target: DirectTarget,
     limits: &zencodec::ResourceLimits,
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<Option<PngInfo>> {
     pulse.check().map_err(|e| at!(PngError::from(e)))?;
@@ -446,7 +446,7 @@ fn decode_fast_u8_to_rgb8_strided(
     parsed: ParsedHeader,
     dst_bytes: &mut [u8],
     dst_stride: usize,
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngAncillary> {
     let ihdr = parsed.ihdr;
@@ -455,7 +455,7 @@ fn decode_fast_u8_to_rgb8_strided(
     let ct = ihdr.color_type;
     let raw_row_bytes = ihdr.raw_row_bytes()?;
     let out_row_bytes = w * 3;
-    let alloc_pref = config.alloc_pref;
+    let alloc_pref = config.alloc_pref();
 
     let convert_row = |raw: &[u8], dst: &mut [u8]| -> crate::error::Result<()> {
         match ct {
@@ -482,7 +482,7 @@ fn decode_fast_u8_to_rgb8_strided(
         }
     };
 
-    let pipelined = pipeline::worth_it(&ihdr, config.max_threads);
+    let pipelined = pipeline::worth_it(&ihdr, config.effective_max_threads());
     let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, config, true)?;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -541,7 +541,7 @@ fn decode_via_row_converter_strided(
     dst_height: usize,
     dst_stride: usize,
     target: DirectTarget,
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<Option<PngInfo>> {
     let ihdr = parsed.ihdr;
@@ -550,7 +550,7 @@ fn decode_via_row_converter_strided(
     let copy_w = w.min(dst_width);
     let copy_h = h.min(dst_height);
     let raw_row_bytes = ihdr.raw_row_bytes()?;
-    let alloc_pref = config.alloc_pref;
+    let alloc_pref = config.alloc_pref();
 
     let expander = RowExpander::new(&ihdr, &parsed.ancillary)?;
     let native_row_bytes = expander.out_row_bytes();
@@ -632,7 +632,7 @@ fn decode_via_row_converter_strided(
         write_u8_to_target(target, u8_row, dst_bytes, row_start, copy_w);
     };
 
-    let pipelined = pipeline::worth_it(&ihdr, config.max_threads);
+    let pipelined = pipeline::worth_it(&ihdr, config.effective_max_threads());
     let mut reader = RowDecoder::from_parsed(Cow::Borrowed(data), parsed, config, true)?;
 
     #[cfg(not(target_arch = "wasm32"))]

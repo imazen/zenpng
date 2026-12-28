@@ -74,8 +74,8 @@ pub struct PngProbe {
     pub recommendations: Vec<Recommendation>,
 }
 
-/// PNG color type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// PNG color type (closed PNG specification enum).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorType {
     /// Grayscale (type 0).
     Grayscale,
@@ -90,19 +90,33 @@ pub enum ColorType {
 }
 
 impl ColorType {
-    fn from_png(ct: u8) -> Self {
+    /// Parse a PNG IHDR color type byte (`0`, `2`, `3`, `4`, or `6`).
+    #[must_use]
+    pub const fn from_png_byte(ct: u8) -> Option<Self> {
         match ct {
-            0 => Self::Grayscale,
-            2 => Self::Rgb,
-            3 => Self::Indexed,
-            4 => Self::GrayscaleAlpha,
-            6 => Self::Rgba,
-            _ => Self::Rgb, // fallback
+            0 => Some(Self::Grayscale),
+            2 => Some(Self::Rgb),
+            3 => Some(Self::Indexed),
+            4 => Some(Self::GrayscaleAlpha),
+            6 => Some(Self::Rgba),
+            _ => None,
+        }
+    }
+
+    /// PNG IHDR color type byte (`0`, `2`, `3`, `4`, or `6`).
+    #[must_use]
+    pub const fn to_png_byte(self) -> u8 {
+        match self {
+            Self::Grayscale => 0,
+            Self::Rgb => 2,
+            Self::Indexed => 3,
+            Self::GrayscaleAlpha => 4,
+            Self::Rgba => 6,
         }
     }
 
     /// Channels for this color type.
-    fn channels(self) -> u8 {
+    const fn channels(self) -> u8 {
         match self {
             Self::Grayscale => 1,
             Self::Rgb => 3,
@@ -152,8 +166,12 @@ pub enum ProbeError {
     TooShort,
     /// Missing PNG signature.
     NotPng,
-    /// PNG structure is truncated or malformed.
+    /// PNG structure is truncated before completing the header or chunks.
     Truncated,
+    /// PNG structure is malformed (invalid IHDR, bad chunk length, etc.).
+    Malformed,
+    /// Probing was cancelled via cooperative [`how_far::Pulse`].
+    Cancelled(enough::StopReason),
 }
 
 impl core::fmt::Display for ProbeError {
@@ -162,6 +180,8 @@ impl core::fmt::Display for ProbeError {
             Self::TooShort => write!(f, "data too short to be a PNG file"),
             Self::NotPng => write!(f, "not a PNG file (missing signature)"),
             Self::Truncated => write!(f, "truncated PNG file"),
+            Self::Malformed => write!(f, "malformed PNG file"),
+            Self::Cancelled(reason) => write!(f, "probe cancelled: {reason}"),
         }
     }
 }
@@ -177,6 +197,18 @@ const PNG_SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
 /// creating tool, measure compression ratio, and recommend re-encoding
 /// strategies. No pixel decoding is performed.
 pub fn probe(data: &[u8]) -> Result<PngProbe, whereat::At<ProbeError>> {
+    probe_with(data, None)
+}
+
+/// Probe a PNG file from its raw bytes with an optional cooperative [`how_far::Pulse`].
+pub fn probe_with(
+    data: &[u8],
+    pulse: Option<&dyn how_far::Pulse>,
+) -> Result<PngProbe, whereat::At<ProbeError>> {
+    if let Some(p) = pulse {
+        p.check()
+            .map_err(|reason| whereat::at!(ProbeError::Cancelled(reason)))?;
+    }
     if data.len() < 8 {
         return Err(whereat::at!(ProbeError::TooShort));
     }
@@ -189,15 +221,23 @@ pub fn probe(data: &[u8]) -> Result<PngProbe, whereat::At<ProbeError>> {
         return Err(whereat::at!(ProbeError::Truncated));
     }
     let ihdr_len = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
-    if &data[12..16] != b"IHDR" || ihdr_len != 13 || data.len() < 33 {
+    if &data[12..16] != b"IHDR" || ihdr_len != 13 {
+        return Err(whereat::at!(ProbeError::Malformed));
+    }
+    if data.len() < 33 {
         return Err(whereat::at!(ProbeError::Truncated));
     }
     crate::decoder::probe_png_with(data, true)
         .map(|info| PngProbe::from_info(&info))
         .map_err(|e| {
-            e.map_error(|_| ProbeError::Truncated)
-                .at()
-                .at_crate(crate::at_crate_info())
+            e.map_error(|err| match err {
+                crate::PngError::Truncated(_) => ProbeError::Truncated,
+                crate::PngError::NotPng(_) => ProbeError::NotPng,
+                crate::PngError::Stopped(reason) => ProbeError::Cancelled(reason),
+                _ => ProbeError::Malformed,
+            })
+            .at()
+            .at_crate(crate::at_crate_info())
         })
 }
 
@@ -311,13 +351,10 @@ impl PngProbe {
     /// [`probe`] performs on its own. External callers that only have
     /// raw PNG bytes should keep using [`probe`].
     pub fn from_info(info: &crate::decode::PngInfo) -> Self {
-        let color_type = ColorType::from_png(info.color_type);
+        let color_type = info.color_type;
         // tRNS presence can be inferred: `has_alpha` is set when the color
-        // type has intrinsic alpha (4/6) or when a tRNS chunk was observed.
-        // For color types without intrinsic alpha, `has_alpha` therefore
-        // equals `has_trns`. For color types 4/6, tRNS is irrelevant to the
-        // downstream heuristics (raw_data_size channels, DropUnusedAlpha).
-        let intrinsic_alpha = info.color_type == 4 || info.color_type == 6;
+        // type has intrinsic alpha (GrayscaleAlpha/Rgba) or when a tRNS chunk was observed.
+        let intrinsic_alpha = matches!(color_type, ColorType::GrayscaleAlpha | ColorType::Rgba);
         let has_trns = info.has_alpha && !intrinsic_alpha;
         assemble_probe(ProbeInputs {
             width: info.width,

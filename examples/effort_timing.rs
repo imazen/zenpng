@@ -24,7 +24,10 @@ fn main() {
     });
 
     let source = std::fs::read(&path).expect("read");
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .unwrap();
 
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
     let bpp = decoded.pixels.format().layout().bytes_per_pixel();
@@ -238,11 +241,14 @@ fn main() {
     eprintln!("{}", "-".repeat(46));
 
     for effort in 0..=15u32 {
-        let config = zenpng::EncodeConfig::default()
+        let config = zenpng::PngEncoderConfig::default()
             .with_compression(zenpng::Compression::Effort(effort))
-            .with_source_gamma(decoded.info.source_gamma)
-            .with_srgb_intent(decoded.info.srgb_intent)
-            .with_chromaticities(decoded.info.chromaticities);
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_source_gamma(decoded.info.source_gamma)
+                    .with_srgb_intent(decoded.info.srgb_intent)
+                    .with_chromaticities(decoded.info.chromaticities),
+            );
 
         let iters = if effort <= 4 {
             5
@@ -261,15 +267,12 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGB8_SRGB,
                     );
-                    zenpng::encode_rgb8(
+                    config.encode_request().encode(
                         zenpixels::PixelView::from_imgref(
                             buf.as_ref(),
                             zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
                         )
                         .unwrap(),
-                        None,
-                        &config,
-                        None,
                     )
                 }
                 (ChannelOrder::Rgba, SampleType::U8) => {
@@ -277,20 +280,17 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGBA8_SRGB,
                     );
-                    zenpng::encode_rgba8(
+                    config.encode_request().encode(
                         zenpixels::PixelView::from_imgref(
                             buf.as_ref(),
                             zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
                         )
                         .unwrap(),
-                        None,
-                        &config,
-                        None,
                     )
                 }
                 _ => panic!("unsupported format: {:?}", desc),
             };
-            size = result.unwrap().len();
+            size = result.unwrap().data().len();
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         let mib_s = (raw_bytes as f64 / 1_048_576.0) / (ms / 1000.0);

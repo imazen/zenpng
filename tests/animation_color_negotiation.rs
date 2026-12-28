@@ -70,7 +70,7 @@ fn unrecognized_cicp_does_not_claim_srgb() {
     let input =
         PixelBuf::from_bytes(vec![127, 37, 83, 255], 1, 1, PixelFormat::RGBA8_SRGB).unwrap();
     let mut encoder = zenpng::PngEncoderConfig::new()
-        .with_cicp(Some(Cicp::SRGB))
+        .with_png_metadata(zenpng::PngMetadata::new().with_cicp(Some(Cicp::SRGB)))
         .job()
         .animation_frame_encoder()
         .unwrap();

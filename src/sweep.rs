@@ -47,7 +47,7 @@ use whereat::at;
 use zenpixels::{PixelView, SampleLayout};
 
 use crate::resolved_state::{PaletteBackend, PaletteMode, ResolvedState};
-use crate::{Compression, EncodeConfig};
+use crate::{Compression, PngEncoderConfig};
 
 /// Palette quantizer backend for the quantize axis. Each backend is a
 /// different palette-reduction algorithm gated behind its own cargo
@@ -94,8 +94,8 @@ impl SweepVariant {
     /// the quantize choice is applied at [`Self::encode_png`] time, not
     /// in the config.
     #[must_use]
-    pub fn build(&self) -> crate::EncodeConfig {
-        crate::EncodeConfig::default()
+    pub fn build(&self) -> crate::PngEncoderConfig {
+        crate::PngEncoderConfig::default()
             .with_compression(self.compression)
             .with_parallel(false)
     }
@@ -133,7 +133,13 @@ impl SweepVariant {
         pulse: Option<&dyn Pulse>,
     ) -> crate::error::Result<Vec<u8>> {
         let Some(spec) = self.quantize else {
-            return crate::encode_rgb8(img, None, &self.build(), pulse);
+            crate::pixel::require_layout(img.format(), SampleLayout::RGB8)?;
+            let config = self.build();
+            let mut req = config.encode_request();
+            if let Some(p) = pulse {
+                req = req.with_pulse(p);
+            }
+            return req.encode(img).map(crate::EncodedPng::into_vec);
         };
         self.encode_quantized(img, spec, pulse)
     }
@@ -174,7 +180,13 @@ impl SweepVariant {
                 #[cfg(feature = "imagequant")]
                 {
                     let q = crate::ImagequantQuantizer::default().with_max_colors(spec.max_colors);
-                    crate::encode_indexed(rgba_img, &self.build(), &q, None, pulse)
+                    let config = self.build();
+                    let mut req = config.encode_request();
+                    if let Some(p) = pulse {
+                        req = req.with_pulse(p);
+                    }
+                    req.encode_quantized(rgba_img, &q)
+                        .map(crate::EncodedPng::into_vec)
                 }
                 #[cfg(not(feature = "imagequant"))]
                 {
@@ -188,7 +200,13 @@ impl SweepVariant {
                 #[cfg(feature = "quantize")]
                 {
                     let q = crate::ZenquantQuantizer::new().with_max_colors(spec.max_colors);
-                    crate::encode_indexed(rgba_img, &self.build(), &q, None, pulse)
+                    let config = self.build();
+                    let mut req = config.encode_request();
+                    if let Some(p) = pulse {
+                        req = req.with_pulse(p);
+                    }
+                    req.encode_quantized(rgba_img, &q)
+                        .map(crate::EncodedPng::into_vec)
                 }
                 #[cfg(not(feature = "quantize"))]
                 {
@@ -318,7 +336,7 @@ pub fn fingerprint(variant: &SweepVariant) -> u64 {
 }
 
 impl SweepVariant {
-    fn resolved_state<'a>(&self, config: &'a EncodeConfig) -> ResolvedState<'a> {
+    fn resolved_state<'a>(&self, config: &'a PngEncoderConfig) -> ResolvedState<'a> {
         let palette = match self.quantize {
             None => PaletteMode::Native,
             Some(spec) => PaletteMode::Forced {
@@ -864,32 +882,32 @@ mod tests {
             position: AncillaryPosition::AfterIdat,
         };
         let custom = [
-            (PngCustomParams::new(), EncodeConfig::default()),
+            (PngCustomParams::new(), PngEncoderConfig::default()),
             (
                 PngCustomParams::new().with_downcast(DowncastFlags::none()),
-                EncodeConfig::default().with_downcast(DowncastFlags::none()),
+                PngEncoderConfig::default().with_downcast(DowncastFlags::none()),
             ),
             (
                 PngCustomParams::new().with_preserve_transparent_rgb(true),
-                EncodeConfig::default().with_preserve_transparent_rgb(true),
+                PngEncoderConfig::default().with_preserve_transparent_rgb(true),
             ),
             (
                 PngCustomParams::new().with_near_lossless_bits(2),
-                EncodeConfig::default().with_near_lossless_bits(2),
+                PngEncoderConfig::default().with_near_lossless_bits(2),
             ),
             (
                 PngCustomParams::new().with_decode_segments(2),
-                EncodeConfig::default().with_decode_segments(2),
+                PngEncoderConfig::default().with_decode_segments(2),
             ),
             (
                 PngCustomParams::new()
                     .with_text_chunks(vec![text.clone()])
                     .with_unknown_chunks(vec![chunk.clone()]),
-                EncodeConfig {
-                    text_chunks: vec![text],
-                    unknown_chunks: vec![chunk],
-                    ..EncodeConfig::default()
-                },
+                PngEncoderConfig::default().with_png_metadata(
+                    crate::PngMetadata::new()
+                        .with_text_chunks(vec![text])
+                        .with_unknown_chunks(vec![chunk]),
+                ),
             ),
         ];
         for (request, native) in [

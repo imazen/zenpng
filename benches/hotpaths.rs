@@ -5,7 +5,7 @@
 //! `cargo bench --bench hotpaths`
 
 use rgb::FromSlice;
-use zenpng::{ApngEncodeConfig, ApngFrameInput, Compression, EncodeConfig, PngDecodeConfig};
+use zenpng::{ApngFrameInput, Compression, PngDecoderConfig, PngEncoderConfig};
 
 fn photo_like_rgb(w: usize, h: usize, seed: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity(w * h * 3);
@@ -56,48 +56,48 @@ fn main() {
     let rgba1024 = photo_like_rgba_opaque(1024, 1024, 0x27d4_eb2f);
 
     let cfg_st = |effort: u32| {
-        EncodeConfig::default()
+        PngEncoderConfig::default()
             .with_compression(Compression::Effort(effort))
             .with_parallel(false)
     };
-    let dec_st = PngDecodeConfig::default().with_max_threads(1);
+    let dec_st = PngDecoderConfig::default().with_max_threads(1);
 
-    let png_rgb64 = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            imgref::ImgRef::new(rgb64.as_rgb(), 64, 64),
-            zenpixels::ColorSpace::SRGB,
+    let png_rgb64 = cfg_st(7)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(rgb64.as_rgb(), 64, 64),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg_st(7),
-        None,
-    )
-    .unwrap();
-    let png_rgb256 = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            imgref::ImgRef::new(rgb256.as_rgb(), 256, 256),
-            zenpixels::ColorSpace::SRGB,
+        .unwrap()
+        .into_vec();
+    let png_rgb256 = cfg_st(7)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(rgb256.as_rgb(), 256, 256),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg_st(7),
-        None,
-    )
-    .unwrap();
-    let png_rgba1024 = zenpng::encode_rgba8(
-        zenpixels::PixelView::from_imgref(
-            imgref::ImgRef::new(rgba1024.as_rgba(), 1024, 1024),
-            zenpixels::ColorSpace::SRGB_ALPHA,
+        .unwrap()
+        .into_vec();
+    let png_rgba1024 = PngEncoderConfig::default()
+        .with_compression(Compression::Effort(1))
+        .with_downcast(zenpng::DowncastFlags::none())
+        .with_parallel(false)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(rgba1024.as_rgba(), 1024, 1024),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &EncodeConfig::default()
-            .with_compression(Compression::Effort(1))
-            .with_downcast(zenpng::DowncastFlags::none())
-            .with_parallel(false),
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     let apng_frame_px = photo_like_rgba_opaque(128, 128, 0x55aa_1337);
     let apng_frame = ApngFrameInput::new(
@@ -111,13 +111,11 @@ fn main() {
         1,
         30,
     );
-    let apng_128x3 = zenpng::encode_apng(
-        &[apng_frame.clone(), apng_frame.clone(), apng_frame],
-        &ApngEncodeConfig::default(),
-        None,
-        None,
-    )
-    .unwrap();
+    let apng_128x3 = PngEncoderConfig::default()
+        .encode_request()
+        .encode_apng(&[apng_frame.clone(), apng_frame.clone(), apng_frame], 0)
+        .unwrap()
+        .into_vec();
 
     let result = zenbench::run_gated(zenbench::GateConfig::disabled(), |suite| {
         suite.compare("decode_hotpaths", move |g| {
@@ -127,7 +125,7 @@ fn main() {
                 let p = p64.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
+                    zenbench::black_box(c.decode_request().decode(&p).unwrap().info.width)
                 })
             });
 
@@ -137,7 +135,7 @@ fn main() {
                 let p = p256.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
+                    zenbench::black_box(c.decode_request().decode(&p).unwrap().info.width)
                 })
             });
 
@@ -147,7 +145,7 @@ fn main() {
                 let p = p1024.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(zenpng::decode(&p, &c, None).unwrap().info.width)
+                    zenbench::black_box(c.decode_request().decode(&p).unwrap().info.width)
                 })
             });
 
@@ -157,7 +155,7 @@ fn main() {
                 let p = ap.clone();
                 let c = cfg.clone();
                 b.iter(move || {
-                    zenbench::black_box(zenpng::decode_apng(&p, &c, None).unwrap().frames.len())
+                    zenbench::black_box(c.decode_request().decode_apng(&p).unwrap().frames.len())
                 })
             });
         });
@@ -169,18 +167,17 @@ fn main() {
                 let cfg = cfg_st(1);
                 b.iter(move || {
                     zenbench::black_box(
-                        zenpng::encode_rgb8(
-                            zenpixels::PixelView::from_imgref(
-                                imgref::ImgRef::new(px.as_rgb(), 64, 64),
-                                zenpixels::ColorSpace::SRGB,
+                        cfg.encode_request()
+                            .encode(
+                                zenpixels::PixelView::from_imgref(
+                                    imgref::ImgRef::new(px.as_rgb(), 64, 64),
+                                    zenpixels::ColorSpace::SRGB,
+                                )
+                                .unwrap(),
                             )
-                            .unwrap(),
-                            None,
-                            &cfg,
-                            None,
-                        )
-                        .unwrap()
-                        .len(),
+                            .unwrap()
+                            .data()
+                            .len(),
                     )
                 })
             });
@@ -197,18 +194,17 @@ fn main() {
                     let cfg = cfg_st(effort);
                     b.iter(move || {
                         zenbench::black_box(
-                            zenpng::encode_rgb8(
-                                zenpixels::PixelView::from_imgref(
-                                    imgref::ImgRef::new(px.as_rgb(), 256, 256),
-                                    zenpixels::ColorSpace::SRGB,
+                            cfg.encode_request()
+                                .encode(
+                                    zenpixels::PixelView::from_imgref(
+                                        imgref::ImgRef::new(px.as_rgb(), 256, 256),
+                                        zenpixels::ColorSpace::SRGB,
+                                    )
+                                    .unwrap(),
                                 )
-                                .unwrap(),
-                                None,
-                                &cfg,
-                                None,
-                            )
-                            .unwrap()
-                            .len(),
+                                .unwrap()
+                                .data()
+                                .len(),
                         )
                     })
                 });
@@ -225,18 +221,17 @@ fn main() {
                     let cfg = cfg_st(effort);
                     b.iter(move || {
                         zenbench::black_box(
-                            zenpng::encode_rgba8(
-                                zenpixels::PixelView::from_imgref(
-                                    imgref::ImgRef::new(px.as_rgba(), 512, 512),
-                                    zenpixels::ColorSpace::SRGB_ALPHA,
+                            cfg.encode_request()
+                                .encode(
+                                    zenpixels::PixelView::from_imgref(
+                                        imgref::ImgRef::new(px.as_rgba(), 512, 512),
+                                        zenpixels::ColorSpace::SRGB_ALPHA,
+                                    )
+                                    .unwrap(),
                                 )
-                                .unwrap(),
-                                None,
-                                &cfg,
-                                None,
-                            )
-                            .unwrap()
-                            .len(),
+                                .unwrap()
+                                .data()
+                                .len(),
                         )
                     })
                 });
@@ -248,18 +243,17 @@ fn main() {
                 let cfg = cfg_st(1);
                 b.iter(move || {
                     zenbench::black_box(
-                        zenpng::encode_rgb8(
-                            zenpixels::PixelView::from_imgref(
-                                imgref::ImgRef::new(px.as_rgb(), 512, 512),
-                                zenpixels::ColorSpace::SRGB,
+                        cfg.encode_request()
+                            .encode(
+                                zenpixels::PixelView::from_imgref(
+                                    imgref::ImgRef::new(px.as_rgb(), 512, 512),
+                                    zenpixels::ColorSpace::SRGB,
+                                )
+                                .unwrap(),
                             )
-                            .unwrap(),
-                            None,
-                            &cfg,
-                            None,
-                        )
-                        .unwrap()
-                        .len(),
+                            .unwrap()
+                            .data()
+                            .len(),
                     )
                 })
             });

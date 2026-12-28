@@ -12,7 +12,10 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .unwrap();
 
     println!("{:<15} {:>10} {:>8}", "Deadline", "Size", "Time");
     println!("{}", "-".repeat(36));
@@ -26,11 +29,14 @@ fn main() {
         Some(30_000),
         Some(60_000),
     ] {
-        let config = zenpng::EncodeConfig::default()
+        let config = zenpng::PngEncoderConfig::default()
             .with_compression(zenpng::Compression::Crush)
-            .with_source_gamma(decoded.info.source_gamma)
-            .with_srgb_intent(decoded.info.srgb_intent)
-            .with_chromaticities(decoded.info.chromaticities);
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_source_gamma(decoded.info.source_gamma)
+                    .with_srgb_intent(decoded.info.srgb_intent)
+                    .with_chromaticities(decoded.info.chromaticities),
+            );
 
         let config = match deadline_ms {
             Some(ms) => config.with_compression_deadline(almost_enough::time::WithTimeout::new(
@@ -48,15 +54,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGB8_SRGB,
                 );
-                zenpng::encode_rgb8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -64,15 +67,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGBA8_SRGB,
                 );
-                zenpng::encode_rgba8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             _ => panic!("unsupported format: {:?}", desc),
@@ -88,7 +88,7 @@ fn main() {
             Ok(data) => println!(
                 "{:<15} {:>10} {:>7.2}s",
                 label,
-                data.len(),
+                data.data().len(),
                 elapsed.as_secs_f64()
             ),
             Err(e) => println!("{:<15} ERR: {e}", label),

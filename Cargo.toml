@@ -72,7 +72,6 @@ zenbench = "0.1.12"
 # Pareto-bench competitors (benches/pareto.rs only).
 zune-png = "0.5.2"
 zune-core = "0.5.3"
-lodepng = "3.12.2"
 
 # Causal-profiler progress points, used only by examples/coz_harness.rs. coz
 # resolves its counters only on Linux, and 0.1.3 does not compile for Windows
@@ -91,29 +90,18 @@ inventory = ["zenflate/scan"]
 default = ["quantize"]
 quantize = ["dep:zenquant"]
 imagequant = ["dep:imagequant"]
-quantette = ["dep:quantette"]
+__quantette = ["dep:quantette"]
 joint = ["quantize", "zenquant/joint"]
-# Deprecated compatibility feature: zenflate 0.6.0's built-in Zopfli-beating
-# FullOptimal engine is now always available without an external crate.
-zopfli = []
-# Deprecated no-op stub: `zencodec` has been a required (always-on) dependency
-# since 0.2.0, so this feature gates nothing. Kept for one release cycle so
-# downstream `--features zencodec` (e.g. zenpipe/zencodecs) still resolves
-# instead of hard-erroring with "Package 'zenpng' does not have feature
-# 'zencodec'". Remove once those consumers drop the explicit feature request.
-zencodec = []
-# Compatibility feature for the now-unconditional ICC companion database.
-cms = ["zenpixels-convert/icc-db"]
 # zennode = ["dep:zennode"]
 # Expert-only cross-codec uniformity knobs. Pure visibility gate (no deps):
-# exposes `InternalParams` + `EncodeConfig::with_internal_params`, mirroring
+# exposes `InternalParams` + `PngEncoderConfig::with_internal_params`, mirroring
 # `zenjpeg`'s `__expert` feature so a single picker model can drive every zen
 # codec with one Option-bundle shape. No new tunables — the fields just route
 # through existing public builder setters.
 __expert = []
 _dev = ["archmage/testable_dispatch"]
-# Acknowledged by archmage's `incant!` cfg — kept always-on; no-op for users
-# (we always compile the AVX-512 path so V4x dispatch is available at runtime).
+# Required by archmage's v4/v4x `#[magetypes]` and `incant!` macros, which
+# emit `#[cfg(feature = "avx512")]` in the downstream crate.
 avx512 = []
 
 [[example]]

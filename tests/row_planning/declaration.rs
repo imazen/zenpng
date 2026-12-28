@@ -50,13 +50,16 @@ fn declarations_reach_headers_and_palette_selection() {
             .encode(tagged.reborrow())
             .unwrap()
             .into_vec();
-        let expected = zenpng::decode(&whole, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+        let expected = zenpng::PngDecoderConfig::strict()
+            .decode_request()
+            .decode(&whole)
+            .unwrap();
         assert_eq!(expected.info.cicp, Some(cicp));
         assert_eq!(
             expected.info.content_light_level,
             light(1000).content_light_level
         );
-        assert_ne!(expected.info.color_type, 3);
+        assert_ne!(expected.info.color_type, zenpng::ColorType::Indexed);
         for (decl, source) in [(&declared, &plain), (&declared, &tagged), (&base, &tagged)] {
             let job = cfg.clone().job();
             let plan = job.plan_encode(decl).unwrap();
@@ -78,7 +81,10 @@ fn declarations_reach_headers_and_palette_selection() {
             rows.push_rows(source.sub_rows(0, 1).unwrap()).unwrap();
             rows.push_rows(source.sub_rows(1, h - 1).unwrap()).unwrap();
             output.extend(rows.finish().unwrap().into_vec());
-            let actual = zenpng::decode(&output, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+            let actual = zenpng::PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&output)
+                .unwrap();
             assert_eq!(actual.info.cicp, expected.info.cicp);
             assert_eq!(
                 actual.info.content_light_level,

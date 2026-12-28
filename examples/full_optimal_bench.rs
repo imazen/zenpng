@@ -19,7 +19,10 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .unwrap();
     let short_name = std::path::Path::new(&path)
         .file_stem()
         .unwrap()
@@ -53,11 +56,14 @@ fn main() {
     let mut base_size = 0usize;
 
     for &(label, effort) in efforts {
-        let config = zenpng::EncodeConfig::default()
+        let config = zenpng::PngEncoderConfig::default()
             .with_compression(zenpng::Compression::Effort(effort))
-            .with_source_gamma(decoded.info.source_gamma)
-            .with_srgb_intent(decoded.info.srgb_intent)
-            .with_chromaticities(decoded.info.chromaticities);
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_source_gamma(decoded.info.source_gamma)
+                    .with_srgb_intent(decoded.info.srgb_intent)
+                    .with_chromaticities(decoded.info.chromaticities),
+            );
 
         let start = Instant::now();
         let encoded = match (desc.layout().order(), desc.layout().sample()) {
@@ -66,15 +72,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGB8_SRGB,
                 );
-                zenpng::encode_rgb8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -82,15 +85,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGBA8_SRGB,
                 );
-                zenpng::encode_rgba8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             _ => panic!("unsupported pixel format: {:?}", desc),
@@ -99,7 +99,7 @@ fn main() {
 
         match encoded {
             Ok(data) => {
-                let size = data.len();
+                let size = data.data().len();
                 if effort == 30 {
                     base_size = size;
                 }
@@ -122,27 +122,26 @@ fn main() {
     }
 
     // ── Section 2: Raw zlib comparison ──
-    // Get filtered data from a Maniac-pipeline encode (without zopfli feature, uses E30)
-    let maniac_config = zenpng::EncodeConfig::default()
+    let maniac_config = zenpng::PngEncoderConfig::default()
         .with_compression(zenpng::Compression::Maniac)
-        .with_source_gamma(decoded.info.source_gamma)
-        .with_srgb_intent(decoded.info.srgb_intent)
-        .with_chromaticities(decoded.info.chromaticities);
+        .with_png_metadata(
+            zenpng::PngMetadata::new()
+                .with_source_gamma(decoded.info.source_gamma)
+                .with_srgb_intent(decoded.info.srgb_intent)
+                .with_chromaticities(decoded.info.chromaticities),
+        );
     let maniac_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
-            zenpng::encode_rgb8(
+            maniac_config.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     buf.as_ref(),
                     zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
                 )
                 .unwrap(),
-                None,
-                &maniac_config,
-                None,
             )
         }
         (ChannelOrder::Rgba, SampleType::U8) => {
@@ -150,20 +149,18 @@ fn main() {
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
-            zenpng::encode_rgba8(
+            maniac_config.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     buf.as_ref(),
                     zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
                 )
                 .unwrap(),
-                None,
-                &maniac_config,
-                None,
             )
         }
         _ => panic!("unsupported pixel format: {:?}", desc),
     }
-    .unwrap();
+    .unwrap()
+    .into_vec();
 
     let idat_data = extract_idat(&maniac_png);
     let filtered_bytes = decompress_zlib(&idat_data);

@@ -7,7 +7,7 @@
 
 use imgref::ImgVec;
 use rgb::Rgba;
-use zenpng::{DowncastFlags, EncodeConfig, encode_rgba8};
+use zenpng::{DowncastFlags, IndexedBitDepth, IndexedImage, PaletteRef, PngEncoderConfig};
 
 fn has_idot(png: &[u8]) -> bool {
     png.windows(4).any(|w| w == b"iDOT")
@@ -29,24 +29,23 @@ fn encode_levels(levels: u32) -> Vec<u8> {
         .collect();
     let mut flags = DowncastFlags::default();
     flags.indexed = false; // force the grayscale (not palette) encoding
-    let cfg = EncodeConfig::default()
+    let cfg = PngEncoderConfig::default()
         .with_downcast(flags)
         .with_decode_segments(4);
-    encode_rgba8(
-        zenpixels::PixelView::from_imgref(
-            ImgVec::new(px, w, h).as_ref(),
-            zenpixels::ColorSpace::SRGB_ALPHA,
+    cfg.encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                ImgVec::new(px, w, h).as_ref(),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap()
+        .unwrap()
+        .into_vec()
 }
 
 #[test]
-fn sub_byte_gray_is_never_segmented() {
+fn sub_byte_gray_and_indexed_are_never_segmented() {
     zenpng::__set_idot_min_bytes(1);
     for (levels, depth) in [(2u32, 1u8), (4, 2), (16, 4)] {
         let png = encode_levels(levels);
@@ -56,6 +55,28 @@ fn sub_byte_gray_is_never_segmented() {
             "{levels} levels: expected {depth}-bit gray"
         );
         assert!(!has_idot(&png), "{depth}-bit gray got an iDOT");
+    }
+    // 1/2/4-bit pre-indexed PNGs must also never emit iDOT even with decode_segments > 1.
+    let cfg = PngEncoderConfig::default().with_decode_segments(4);
+    for (bit_depth, depth_num, colors) in [
+        (IndexedBitDepth::Bit1, 1u8, 2usize),
+        (IndexedBitDepth::Bit2, 2u8, 4usize),
+        (IndexedBitDepth::Bit4, 4u8, 16usize),
+    ] {
+        let palette: Vec<[u8; 3]> = (0..colors)
+            .map(|i| [(i * 15) as u8, (i * 7) as u8, 255 - (i * 11) as u8])
+            .collect();
+        let indices: Vec<u8> = (0..256 * 256).map(|i| (i % colors) as u8).collect();
+        let img = IndexedImage::new(256, 256, &indices, PaletteRef::new(&palette).unwrap())
+            .unwrap()
+            .with_bit_depth(bit_depth)
+            .unwrap();
+        let png = cfg.encode_request().encode_indexed(&img).unwrap();
+        assert_eq!((png.data()[24], png.data()[25]), (depth_num, 3));
+        assert!(
+            !has_idot(png.data()),
+            "{depth_num}-bit indexed PNG must not emit iDOT"
+        );
     }
     // 8-bit gray is still segmented.
     let png = encode_levels(256);

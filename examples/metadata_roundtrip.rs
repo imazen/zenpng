@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use zencodec::Metadata;
 use zenpixels::PixelBuf;
 
-use zenpng::{EncodeConfig, PngInfo};
+use zenpng::{PngDecoderConfig, PngEncoderConfig, PngInfo, PngMetadata};
 
 fn main() {
     let dirs = resolve_corpus_dirs();
@@ -44,7 +44,7 @@ fn main() {
             }
         };
 
-        let orig = match zenpng::decode(&data, &zenpng::PngDecodeConfig::none(), None) {
+        let orig = match PngDecoderConfig::unlimited().decode_request().decode(&data) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("SKIP {name}: decode error: {e}");
@@ -78,7 +78,7 @@ fn main() {
         }
 
         // Re-encode with same color metadata
-        let config = EncodeConfig::default().with_source_color(info);
+        let config = PngEncoderConfig::default().with_png_metadata(PngMetadata::from_info(info));
 
         let meta = build_metadata(info);
         let encoded = match reencode(&orig.pixels, meta.as_ref(), &config) {
@@ -94,7 +94,10 @@ fn main() {
         };
 
         // Decode re-encoded
-        let rt = match zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), None) {
+        let rt = match PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode(&encoded)
+        {
             Ok(r) => r,
             Err(e) => {
                 failures.push(format!("{name}: re-decode failed: {e}"));
@@ -156,9 +159,14 @@ fn build_metadata(info: &PngInfo) -> Option<Metadata> {
 fn reencode(
     pixels: &PixelBuf,
     meta: Option<&Metadata>,
-    config: &EncodeConfig,
+    config: &PngEncoderConfig,
 ) -> Result<Vec<u8>, whereat::At<zenpng::PngError>> {
-    zenpng::encode(pixels.as_view(), meta, config, None)
+    let mut req = config.encode_request();
+    if let Some(m) = meta {
+        req = req.with_metadata(m);
+    }
+    req.encode(pixels.as_view())
+        .map(zenpng::EncodedPng::into_vec)
 }
 
 fn verify_metadata(orig: &PngInfo, rt: &PngInfo) -> Result<(), String> {

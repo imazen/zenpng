@@ -2,7 +2,7 @@
 use imgref::ImgRef;
 use zencodec::encode::{EncodeJob, Encoder, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView};
-use zenpng::{ApngEncodeConfig, ApngFrameInput, Compression, DowncastFlags, EncodeConfig};
+use zenpng::{ApngFrameInput, Compression, DowncastFlags, PngEncoderConfig};
 
 fn payload() -> [u8; 24] {
     let mut raw = [0; 24];
@@ -93,69 +93,73 @@ fn raw_mastering_still_animation_and_row_routes() {
     let cicp = zencodec::Cicp::BT2100_PQ_RGB;
     let pixels = [rgb::Rgb::new(7u8, 19, 43); 4];
     let rgba = [7u8, 19, 43, 255].repeat(4);
-    let config = EncodeConfig::default()
-        .with_compression(Compression::None)
-        .with_downcast(DowncastFlags::none())
+    let meta = zenpng::PngMetadata::new()
         .with_cicp(Some(cicp))
         .with_mastering_display(Some(zenpixels::hdr::MasteringDisplay::HDR10_REFERENCE))
         .with_mastering_display_raw(Some(raw));
-    let still = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            ImgRef::new(&pixels, 2, 2),
-            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+    let config = PngEncoderConfig::default()
+        .with_compression(Compression::None)
+        .with_downcast(DowncastFlags::none())
+        .with_png_metadata(meta.clone());
+    let still = config
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                ImgRef::new(&pixels, 2, 2),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &config,
-        None,
-    )
-    .unwrap();
-    verify(&still, raw, png::ColorType::Rgb, 1);
-    let animation = zenpng::encode_apng(
-        &[
-            ApngFrameInput::new(
-                zenpixels::PixelView::from_bytes(
-                    &rgba,
-                    2,
-                    2,
-                    zenpixels::PixelFormat::new(
-                        zenpixels::SampleLayout::RGBA8,
-                        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+        .unwrap();
+    verify(still.data(), raw, png::ColorType::Rgb, 1);
+    let animation = config
+        .encode_request()
+        .encode_apng(
+            &[
+                ApngFrameInput::new(
+                    zenpixels::PixelView::from_bytes(
+                        &rgba,
+                        2,
+                        2,
+                        zenpixels::PixelFormat::new(
+                            zenpixels::SampleLayout::RGBA8,
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
                     )
                     .unwrap(),
-                )
-                .unwrap(),
-                1,
-                60,
-            ),
-            ApngFrameInput::new(
-                zenpixels::PixelView::from_bytes(
-                    &rgba,
-                    2,
-                    2,
-                    zenpixels::PixelFormat::new(
-                        zenpixels::SampleLayout::RGBA8,
-                        zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                    1,
+                    60,
+                ),
+                ApngFrameInput::new(
+                    zenpixels::PixelView::from_bytes(
+                        &rgba,
+                        2,
+                        2,
+                        zenpixels::PixelFormat::new(
+                            zenpixels::SampleLayout::RGBA8,
+                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        )
+                        .unwrap(),
                     )
                     .unwrap(),
-                )
-                .unwrap(),
-                1,
-                60,
-            ),
-        ],
-        &ApngEncodeConfig::default().with_encode(config.clone()),
-        None,
-        None,
-    )
-    .unwrap();
-    verify(&animation, raw, png::ColorType::Rgba, 2);
+                    1,
+                    60,
+                ),
+            ],
+            0,
+        )
+        .unwrap();
+    verify(animation.data(), raw, png::ColorType::Rgba, 2);
     for effort in [0, 1, 7] {
         let cfg = zenpng::PngEncoderConfig::new()
             .with_compression(Compression::Effort(effort))
             .with_downcast(DowncastFlags::none())
-            .with_cicp(Some(cicp))
-            .with_mastering_display_raw(Some(raw));
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_cicp(Some(cicp))
+                    .with_mastering_display_raw(Some(raw)),
+            );
         use zencodec::encode::{EncodeDeclaration, RowEncoder as _};
         let row_fmt = PixelFormat::new(
             zenpixels::SampleLayout::RGBA8,
@@ -182,41 +186,41 @@ fn raw_mastering_still_animation_and_row_routes() {
     }
     // Restoring the typed setter must explicitly remove the raw override.
     assert!(
-        config
-            .clone()
+        meta.clone()
             .with_mastering_display(None)
-            .mastering_display_raw
+            .mastering_display_raw()
             .is_none()
     );
-    let reset = config.clone().with_mastering_display_raw(None);
-    let typed = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            ImgRef::new(&pixels, 2, 2),
-            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+    let reset = config
+        .clone()
+        .with_png_metadata(meta.clone().with_mastering_display_raw(None));
+    let typed = reset
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                ImgRef::new(&pixels, 2, 2),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &reset,
-        None,
-    )
-    .unwrap();
+        .unwrap();
     assert_ne!(
-        zenpng::probe(&typed).unwrap().mastering_display_raw,
+        zenpng::probe(typed.data()).unwrap().mastering_display_raw,
         Some(raw)
     );
-    let no_cicp = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            ImgRef::new(&pixels, 2, 2),
-            zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+    let no_cicp = config
+        .with_png_metadata(meta.with_cicp(None))
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                ImgRef::new(&pixels, 2, 2),
+                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &config.with_cicp(None),
-        None,
-    )
-    .unwrap();
+        .unwrap();
     assert!(
-        zenpng::probe(&no_cicp)
+        zenpng::probe(no_cicp.data())
             .unwrap()
             .mastering_display_raw
             .is_none()

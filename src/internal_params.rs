@@ -6,50 +6,49 @@
 //! single picker model can emit the same bundle shape for every codec in
 //! the zen family.
 //!
-//! Production callers should use [`EncodeConfig::with_compression`] /
-//! [`with_filter`](EncodeConfig::with_filter) and the other per-axis
-//! builder methods directly. Reach for [`InternalParams`] only when you
-//! need to vary calibration axes from outside the codec — e.g., from a
-//! Pareto sweep harness or a learned picker that emits per-image axis
+//! Production callers should use [`PngEncoderConfig::with_compression`] and
+//! the other per-axis builder methods directly. Reach for [`InternalParams`]
+//! only when you need to vary calibration axes from outside the codec — e.g.,
+//! from a Pareto sweep harness or a learned picker that emits per-image axis
 //! values.
 //!
 //! Each field is `Option<_>`. `None` means "leave the
-//! [`EncodeConfig`]'s existing value alone." This is partial-merge, the
+//! [`PngEncoderConfig`]'s existing value alone." This is partial-merge, the
 //! same shape every zen codec's bundle uses, so callers can override one
 //! axis at a time without spelling out the rest.
 //!
 //! PNG is lossless, so its single rate-distortion-relevant tunable is the
 //! compression **effort** ([`Compression`]) — exactly the one axis
 //! [`crate::sweep::SweepVariant`] varies. `parallel` is included because
-//! it is a public encoder setter ([`EncodeConfig::with_parallel`]) that a
+//! it is a public encoder setter ([`PngEncoderConfig::with_parallel`]) that a
 //! picker may want to drive. The sweep pins serial execution by default
 //! and identifies explicit parallel experiments separately (see
 //! `crate::sweep`).
 
 #![cfg(feature = "__expert")]
 
-use crate::encode::EncodeConfig;
+use crate::encode::PngEncoderConfig;
 use crate::types::Compression;
 
 /// Bundle of advanced encoder tuning knobs. Expert-only.
 ///
 /// Intended for codec calibration sweeps and the picker training
 /// pipeline. Production callers should rely on the per-axis builder
-/// methods on [`EncodeConfig`] instead.
+/// methods on [`PngEncoderConfig`] instead.
 ///
 /// Every field is `Option<_>`. `None` means "leave the
-/// [`EncodeConfig`]'s existing value alone." Apply with
-/// [`EncodeConfig::with_internal_params`].
+/// [`PngEncoderConfig`]'s existing value alone." Apply with
+/// [`PngEncoderConfig::with_internal_params`].
 ///
 /// `#[non_exhaustive]` so adding a new axis is a non-breaking change.
 ///
 /// ```ignore
 /// # #[cfg(feature = "__expert")]
 /// # {
-/// use zenpng::{Compression, EncodeConfig};
+/// use zenpng::{Compression, PngEncoderConfig};
 /// use zenpng::internal_params::InternalParams;
 ///
-/// let cfg = EncodeConfig::default()
+/// let cfg = PngEncoderConfig::default()
 ///     .with_internal_params(InternalParams {
 ///         compression: Some(Compression::Fast),
 ///         ..Default::default()
@@ -63,18 +62,18 @@ pub struct InternalParams {
     /// variant). This is PNG's only rate-distortion-relevant axis and the
     /// sole axis [`crate::sweep::SweepVariant`] varies.
     ///
-    /// Applied via [`EncodeConfig::with_compression`].
+    /// Applied via [`PngEncoderConfig::with_compression`].
     pub compression: Option<Compression>,
 
     /// Toggle multi-threaded screening and refinement.
     ///
-    /// Applied via [`EncodeConfig::with_parallel`]. Note the byte-identity
+    /// Applied via [`PngEncoderConfig::with_parallel`]. Note the byte-identity
     /// sweep pins this off (see `crate::sweep`); it is exposed here only
     /// because it is a public encoder setter a picker might drive.
     pub parallel: Option<bool>,
 }
 
-impl EncodeConfig {
+impl PngEncoderConfig {
     /// Apply an [`InternalParams`] bundle, overriding each axis whose
     /// field is `Some(_)` and leaving the rest untouched (partial-merge).
     ///
@@ -100,8 +99,8 @@ impl EncodeConfig {
 mod tests {
     use super::*;
 
-    fn baseline() -> EncodeConfig {
-        EncodeConfig::default()
+    fn baseline() -> PngEncoderConfig {
+        PngEncoderConfig::default()
     }
 
     /// Empty `InternalParams` (all `None`) leaves the config bytewise

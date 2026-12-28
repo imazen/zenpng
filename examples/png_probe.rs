@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use imgref::Img;
 use rgb::{Rgb, Rgba};
-use zenpng::{Compression, EncodeConfig};
+use zenpng::{Compression, PngEncoderConfig};
 
 fn vmhwm_kb() -> u64 {
     let s = fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -99,10 +99,10 @@ fn main() {
 
     if mode == "encode" {
         let (rgb, w, h) = load_rgb8(path);
-        let mut cfg = EncodeConfig::default()
+        let cfg = PngEncoderConfig::default()
             .with_compression(Compression::Effort(effort))
-            .with_parallel(threads > 1);
-        cfg.max_threads = threads;
+            .with_parallel(threads > 1)
+            .with_max_threads(threads);
 
         // Model prediction (thread-independent, calibrated single-thread).
         let input_bpp: u8 = match (depth, alpha.as_str()) {
@@ -141,15 +141,12 @@ fn main() {
                         }
                     })
                     .collect();
-                zenpng::encode_rgba16(
+                cfg.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         Img::new(px, w, h).as_ref(),
                         zenpixels::ColorSpace::SRGB_ALPHA,
                     )
                     .unwrap(),
-                    None,
-                    &cfg,
-                    None,
                 )
             }
             (16, _) => {
@@ -166,15 +163,12 @@ fn main() {
                         }
                     })
                     .collect();
-                zenpng::encode_rgb16(
+                cfg.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         Img::new(px, w, h).as_ref(),
                         zenpixels::ColorSpace::SRGB,
                     )
                     .unwrap(),
-                    None,
-                    &cfg,
-                    None,
                 )
             }
             (_, "rgba") => {
@@ -189,15 +183,12 @@ fn main() {
                         a: p[1],
                     })
                     .collect();
-                zenpng::encode_rgba8(
+                cfg.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         Img::new(px, w, h).as_ref(),
                         zenpixels::ColorSpace::SRGB_ALPHA,
                     )
                     .unwrap(),
-                    None,
-                    &cfg,
-                    None,
                 )
             }
             _ => {
@@ -211,15 +202,12 @@ fn main() {
                         b: p[2],
                     })
                     .collect();
-                zenpng::encode_rgb8(
+                cfg.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         Img::new(px, w, h).as_ref(),
                         zenpixels::ColorSpace::SRGB,
                     )
                     .unwrap(),
-                    None,
-                    &cfg,
-                    None,
                 )
             }
         };
@@ -227,7 +215,7 @@ fn main() {
         let (cu1, cs1) = cpu_ticks();
         let peak = vmhwm_kb();
         let enc = encoded.expect("encode failed");
-        fs::write(outp, &enc).expect("write png");
+        fs::write(outp, enc.data()).expect("write png");
         println!(
             "delta_kb={} peak_kb={} wall_ms={:.1} user_ms={:.1} sys_ms={:.1} bytes={} \
              threads={} est_min_kb={} est_typ_kb={} est_max_kb={} est_time_ms={:.1}",
@@ -236,7 +224,7 @@ fn main() {
             wall.as_secs_f64() * 1000.0,
             (cu1 - cu0) as f64 * TICK_MS,
             (cs1 - cs0) as f64 * TICK_MS,
-            enc.len(),
+            enc.data().len(),
             threads,
             est_min,
             est_typ,
@@ -247,8 +235,7 @@ fn main() {
         let data = fs::read(outp).expect("read png");
         let (b0, t0) = (vmhwm_kb(), Instant::now());
         let (cu0, cs0) = cpu_ticks();
-        let out = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), None)
-            .expect("decode failed");
+        let out = zenpng::decode(&data).expect("decode failed");
         let wall = t0.elapsed();
         let (cu1, cs1) = cpu_ticks();
         let peak = vmhwm_kb();

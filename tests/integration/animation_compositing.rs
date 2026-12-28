@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use zencodec::decode::{AnimationFrameDecoder, DecodeJob, DecoderConfig};
 use zenpixels::PixelFormat;
-use zenpng::{DowncastFlags, EncodeConfig, PngDecoderConfig};
+use zenpng::{DowncastFlags, PngDecoderConfig, PngEncoderConfig};
 
 fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     output.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -20,22 +20,22 @@ fn chunk(output: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 }
 
 fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
-    let config = EncodeConfig::default()
+    let config = PngEncoderConfig::default()
         .with_compression(zenpng::Compression::None)
         .with_downcast(DowncastFlags::none());
     if depth == 16 {
         let pixels = vec![rgb::Rgba::new(color[0], color[1], color[2], color[3]); width * height];
-        zenpng::encode_rgba16(
-            zenpixels::PixelView::from_imgref(
-                imgref::ImgRef::new(&pixels, width, height),
-                zenpixels::ColorSpace::SRGB_ALPHA,
+        config
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(
+                    imgref::ImgRef::new(&pixels, width, height),
+                    zenpixels::ColorSpace::SRGB_ALPHA,
+                )
+                .unwrap(),
             )
-            .unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap()
+            .unwrap()
+            .into_vec()
     } else {
         let pixels = vec![
             rgb::Rgba::new(
@@ -46,17 +46,17 @@ fn png(width: usize, height: usize, color: [u16; 4], depth: u8) -> Vec<u8> {
             );
             width * height
         ];
-        zenpng::encode_rgba8(
-            zenpixels::PixelView::from_imgref(
-                imgref::ImgRef::new(&pixels, width, height),
-                zenpixels::ColorSpace::SRGB_ALPHA,
+        config
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(
+                    imgref::ImgRef::new(&pixels, width, height),
+                    zenpixels::ColorSpace::SRGB_ALPHA,
+                )
+                .unwrap(),
             )
-            .unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap()
+            .unwrap()
+            .into_vec()
     }
 }
 
@@ -137,8 +137,10 @@ fn subframes_blend_dispose_and_skip_at_both_precisions() {
         for disposal in [0, 1, 2] {
             for excluded_default in [false, true] {
                 let (bytes, expected) = fixture(depth, disposal, excluded_default);
-                let whole =
-                    zenpng::decode_apng(&bytes, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+                let whole = PngDecoderConfig::strict()
+                    .decode_request()
+                    .decode_apng(&bytes)
+                    .unwrap();
                 for start in 0..4 {
                     let mut decoder = PngDecoderConfig::new()
                         .job()

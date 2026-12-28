@@ -427,7 +427,7 @@ pub(crate) struct ParsedHeader {
 /// palette presence, and statically validate any `iDOT` table.
 pub(crate) fn parse_header(
     data: &[u8],
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
 ) -> crate::error::Result<ParsedHeader> {
     // Validate signature
     if data.len() < 8 || data[..8] != crate::chunk::PNG_SIGNATURE {
@@ -635,7 +635,7 @@ impl<'a> RowDecoder<'a> {
     /// surface `PngWarning::DecompressionChecksumSkipped`).
     pub(crate) fn new_ignore_warnings(
         data: Cow<'a, [u8]>,
-        config: &crate::decode::PngDecodeConfig,
+        config: &crate::decode::PngDecoderConfig,
     ) -> crate::error::Result<Self> {
         let parsed = parse_header(&data, config)?;
         Self::from_parsed(data, parsed, config, true)
@@ -645,7 +645,7 @@ impl<'a> RowDecoder<'a> {
     pub(crate) fn from_parsed(
         data: Cow<'a, [u8]>,
         parsed: ParsedHeader,
-        config: &crate::decode::PngDecodeConfig,
+        config: &crate::decode::PngDecoderConfig,
         ignore_warnings: bool,
     ) -> crate::error::Result<Self> {
         // Inflate buffer: at least two rows (checked: `stride * 2` wrapped on

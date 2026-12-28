@@ -14,7 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
-use zenpng::{PngDecodeConfig, decode};
+use zenpng::PngDecoderConfig;
 
 fn corpus_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("ZENPNG_IDOT_CORPUS") {
@@ -59,11 +59,19 @@ fn manifest(dir: &Path) -> Vec<(String, bool)> {
 }
 
 /// Decode serially and with each thread budget; results must be identical.
-fn assert_parallel_equals_serial(path: &Path, base: PngDecodeConfig) {
+fn assert_parallel_equals_serial(path: &Path, base: PngDecoderConfig) {
     let data = std::fs::read(path).unwrap();
-    let serial = decode(&data, &base.clone().with_max_threads(1), None);
+    let serial = base
+        .clone()
+        .with_max_threads(1)
+        .decode_request()
+        .decode(&data);
     for threads in [0usize, 2, 3, 8] {
-        let par = decode(&data, &base.clone().with_max_threads(threads), None);
+        let par = base
+            .clone()
+            .with_max_threads(threads)
+            .decode_request()
+            .decode(&data);
         match (&serial, &par) {
             (Ok(s), Ok(p)) => {
                 assert!(
@@ -136,8 +144,8 @@ fn idot_corpus_parallel_equals_serial() {
         #[cfg(feature = "_dev")]
         let before = zenpng::__idot_stats();
 
-        assert_parallel_equals_serial(path, PngDecodeConfig::default());
-        assert_parallel_equals_serial(path, PngDecodeConfig::strict());
+        assert_parallel_equals_serial(path, PngDecoderConfig::default());
+        assert_parallel_equals_serial(path, PngDecoderConfig::strict());
 
         #[cfg(feature = "_dev")]
         {

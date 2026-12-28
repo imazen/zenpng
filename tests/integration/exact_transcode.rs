@@ -69,21 +69,21 @@ fn hidden_rgb_survives_buffered_strip_and_segmented_output() {
         .iter()
         .map(|p| rgb::Rgba::new(p[0], p[1], p[2], p[3]))
         .collect();
-    let bytes = zenpng::encode_rgba8(
-        zenpixels::PixelView::from_imgref(
-            imgref::ImgRef::new(&typed, w as usize, h as usize),
-            zenpixels::ColorSpace::SRGB_ALPHA,
+    let bytes = PngEncoderConfig::default()
+        .with_compression(Compression::Fastest)
+        .with_downcast(DowncastFlags::none())
+        .with_decode_segments(4)
+        .with_preserve_transparent_rgb(true)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(&typed, w as usize, h as usize),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &zenpng::EncodeConfig::default()
-            .with_compression(Compression::Fastest)
-            .with_downcast(DowncastFlags::none())
-            .with_decode_segments(4)
-            .with_preserve_transparent_rgb(true),
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
     let mut offset = 8;
     let mut idot = false;
     while offset < bytes.len() {

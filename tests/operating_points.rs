@@ -9,7 +9,9 @@ use zencodec::encode::{
 use zencodec::estimate::{ComputeEnvironment, ContentClass, ImageCharacteristics};
 use zencodec::{CodecSet, ImageFormat, ResourceLimits};
 use zenpixels::{PixelFormat, PixelView};
-use zenpng::{Compression, DowncastFlags, Filter, PngCustomParams, PngEncoderConfig, TextChunk};
+use zenpng::{
+    Compression, DowncastFlags, PngCustomParams, PngEncoderConfig, PngMetadata, TextChunk,
+};
 
 const WIDTH: u32 = 43;
 const HEIGHT: u32 = 17;
@@ -408,7 +410,6 @@ fn fingerprints_replay_into_real_one_shot_and_row_jobs() {
         .with_effort(Effort::Fixed(0.51))
         .with_custom(
             PngCustomParams::new()
-                .with_filter(Filter::Auto)
                 .with_downcast(DowncastFlags::none())
                 .with_decode_segments(1)
                 .with_text_chunks(vec![text_chunk("Caption", "one")]),
@@ -457,7 +458,7 @@ fn fingerprints_replay_into_real_one_shot_and_row_jobs() {
     );
     let different_hdr = config
         .clone()
-        .with_content_light_level_raw(Some([1000, 100]));
+        .with_png_metadata(PngMetadata::new().with_content_light_level_raw(Some([1000, 100])));
     assert!(
         !point.collapses_with(
             &different_hdr
@@ -817,7 +818,10 @@ fn checked_palette_preserves_linear_input_in_still_and_rows() {
     let (stored, decoded) = decode_rgba(&still);
     assert_ne!(stored, png::ColorType::Indexed);
     assert_eq!(decoded, bytes);
-    let native = zenpng::decode(&still, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+    let native = zenpng::PngDecoderConfig::strict()
+        .decode_request()
+        .decode(&still)
+        .unwrap();
     assert_eq!(native.info.cicp.unwrap().transfer_characteristics, 8);
 }
 
@@ -838,7 +842,10 @@ fn checked_palette_keeps_hdr_samples_and_metadata_in_still_and_rows() {
         let (stored, decoded) = decode_rgba(png);
         assert_ne!(stored, png::ColorType::Indexed);
         assert_eq!(decoded, bytes);
-        let native = zenpng::decode(png, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+        let native = zenpng::PngDecoderConfig::strict()
+            .decode_request()
+            .decode(png)
+            .unwrap();
         assert_eq!(native.info.content_light_level, Some(light));
     }
     assert_eq!(still, streamed);

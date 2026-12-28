@@ -1,8 +1,9 @@
 //! Resolve shared encode parameters before the native still, row or animation writer.
 
-use super::{PngEncoderConfig, effort_to_compression, quality_to_mpe};
+use super::{effort_to_compression, quality_to_mpe};
+use crate::encode::PngEncoderConfig;
 use crate::resolved_state::{PaletteBackend, PaletteMode, ResolvedState};
-use crate::{Compression, DowncastFlags, Filter, OwnedAncillaryChunk, PngError, TextChunk};
+use crate::{Compression, DowncastFlags, OwnedAncillaryChunk, PngError, TextChunk};
 use alloc::borrow::Cow;
 use whereat::{At, at};
 use zencodec::encode::{
@@ -24,7 +25,6 @@ use zenpixels::SampleLayout;
 #[non_exhaustive]
 pub struct PngCustomParams {
     compression: Option<Compression>,
-    filter: Option<Filter>,
     downcast: Option<DowncastFlags>,
     preserve_transparent_rgb: Option<bool>,
     near_lossless_bits: Option<u8>,
@@ -39,7 +39,6 @@ impl PngCustomParams {
     pub const fn new() -> Self {
         Self {
             compression: None,
-            filter: None,
             downcast: None,
             preserve_transparent_rgb: None,
             near_lossless_bits: None,
@@ -59,18 +58,6 @@ impl PngCustomParams {
     /// Return the native compression override.
     pub const fn compression(&self) -> Option<Compression> {
         self.compression
-    }
-
-    /// Select the PNG filter strategy.
-    #[must_use]
-    pub const fn with_filter(mut self, filter: Filter) -> Self {
-        self.filter = Some(filter);
-        self
-    }
-
-    /// Return the filter strategy override.
-    pub const fn filter(&self) -> Option<Filter> {
-        self.filter
     }
 
     /// Replace the PNG color-type, bit-depth and exact-palette reductions.
@@ -122,13 +109,10 @@ impl PngCustomParams {
         self.decode_segments
     }
 
-    /// Replace the native uncompressed text chunks. An empty list clears them.
-    /// The writer chooses tEXt or iTXt from the text's character encoding.
+    /// Replace the native text chunks. An empty list clears them.
+    /// The writer honors each chunk's `compressed` flag (`tEXt`/`zTXt`/`iTXt`).
     #[must_use]
-    pub fn with_text_chunks(mut self, mut chunks: Vec<TextChunk>) -> Self {
-        for chunk in &mut chunks {
-            chunk.compressed = false;
-        }
+    pub fn with_text_chunks(mut self, chunks: Vec<TextChunk>) -> Self {
         self.text_chunks = Some(chunks);
         self
     }
@@ -139,7 +123,7 @@ impl PngCustomParams {
     }
 
     /// Replace caller-supplied ancillary chunks. An empty list clears them.
-    /// See [`crate::EncodeConfig::unknown_chunks`] for naming and ownership rules.
+    /// See [`crate::PngMetadata::with_unknown_chunks`] for naming and ownership rules.
     #[must_use]
     pub fn with_unknown_chunks(mut self, chunks: Vec<OwnedAncillaryChunk>) -> Self {
         self.unknown_chunks = Some(chunks);
@@ -163,12 +147,12 @@ impl CustomCodecParams for PngCustomParams {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct OperatingParams {
-    pub(super) effort: Option<Effort>,
-    pub(super) compression_pinned: bool,
-    pub(super) preserve_pinned: bool,
-    pub(super) fidelity: Option<Fidelity>,
-    pub(super) complexity: Option<DecodeComplexity>,
+pub(crate) struct OperatingParams {
+    pub(crate) effort: Option<Effort>,
+    pub(crate) compression_pinned: bool,
+    pub(crate) preserve_pinned: bool,
+    pub(crate) fidelity: Option<Fidelity>,
+    pub(crate) complexity: Option<DecodeComplexity>,
     requested_fidelity: Option<Fidelity>,
     requested_effort: Option<Effort>,
     requested_complexity: Option<DecodeComplexity>,
@@ -176,7 +160,7 @@ pub(super) struct OperatingParams {
 }
 
 impl OperatingParams {
-    pub(super) fn set_native_compression(&mut self) {
+    pub(crate) fn set_native_compression(&mut self) {
         self.effort = None;
         self.requested_effort = None;
         self.compression_pinned = true;
@@ -184,19 +168,19 @@ impl OperatingParams {
         self.requested_complexity = None;
     }
 
-    pub(super) fn clear_fidelity(&mut self) {
+    pub(crate) fn clear_fidelity(&mut self) {
         self.fidelity = None;
         self.requested_fidelity = None;
     }
 
-    pub(super) fn adaptive_base(&self) -> Option<f32> {
+    pub(crate) fn adaptive_base(&self) -> Option<f32> {
         match self.effort {
             Some(Effort::Adaptive(base)) => Some(base),
             _ => None,
         }
     }
 
-    pub(super) fn is_adaptive(&self) -> bool {
+    pub(crate) fn is_adaptive(&self) -> bool {
         self.adaptive_base().is_some()
     }
 }
@@ -297,7 +281,7 @@ impl PngEncoderConfig {
     fn pinned_effort(&self) -> Option<i32> {
         self.operating
             .compression_pinned
-            .then(|| self.config.compression.effort() as i32)
+            .then(|| self.compression.effort() as i32)
     }
 
     fn effort_allows_stored(&self) -> bool {
@@ -340,10 +324,10 @@ impl PngEncoderConfig {
     pub(super) fn complexity_options(&self) -> Cow<'static, [DecodeComplexityOption]> {
         let stored = self.operating.complexity == Some(DecodeComplexity::Fastest)
             || self.operating.effort.and_then(fixed_native) == Some(0)
-            || (self.operating.effort.is_none() && self.config.compression.effort() == 0);
+            || (self.operating.effort.is_none() && self.compression.effort() == 0);
         if stored {
             Cow::Borrowed(&[STORED_ONLY])
-        } else if self.effort_allows_stored() && self.config.decode_segments <= 1 {
+        } else if self.effort_allows_stored() && self.decode_segments <= 1 {
             Cow::Borrowed(&[FASTEST, NORMAL])
         } else {
             Cow::Borrowed(&[NORMAL])
@@ -393,10 +377,10 @@ impl PngEncoderConfig {
         match fidelity {
             Fidelity::Lossless => {
                 self.lossless = true;
-                self.config.preserve_transparent_rgb = true;
-                self.config.near_lossless_bits = 0;
-                self.config.downcast.downcast_16_to_8_low_zero = false;
-                self.config.downcast.gamut_downcast = false;
+                self.preserve_transparent_rgb = true;
+                self.near_lossless_bits = 0;
+                self.downcast.downcast_16_to_8_low_zero = false;
+                self.downcast.gamut_downcast = false;
             }
             Fidelity::Lossy(LossyTarget::CodecSpecificQuality(q))
                 if q.is_finite() && (0.0..100.0).contains(&q) && cfg!(feature = "quantize") =>
@@ -467,10 +451,10 @@ impl PngEncoderConfig {
 
     fn lossless_conflicts(&self) -> [Option<&'static str>; 3] {
         [
-            (self.config.near_lossless_bits != 0).then_some("near_lossless_bits"),
-            (self.config.downcast.gamut_downcast || self.config.downcast.downcast_16_to_8_low_zero)
+            (self.near_lossless_bits != 0).then_some("near_lossless_bits"),
+            (self.downcast.gamut_downcast || self.downcast.downcast_16_to_8_low_zero)
                 .then_some("downcast"),
-            (self.operating.preserve_pinned && !self.config.preserve_transparent_rgb)
+            (self.operating.preserve_pinned && !self.preserve_transparent_rgb)
                 .then_some("preserve_transparent_rgb"),
         ]
     }
@@ -482,40 +466,36 @@ impl PngEncoderConfig {
         match self.operating.effort {
             Some(Effort::Adaptive(base)) => adaptive_compression(base, image).effort(),
             Some(e) => fixed_native(e).expect("validated PNG effort") as u32,
-            None => self.config.compression.effort(),
+            None => self.compression.effort(),
         }
     }
 }
 
 impl PngEncoderConfig {
     fn apply_custom(&mut self, patch: &PngCustomParams) {
-        let config = &mut self.config;
         if let Some(value) = patch.compression {
-            config.compression = value;
+            self.compression = value;
             self.operating.compression_pinned = true;
         }
-        if let Some(value) = patch.filter {
-            config.filter = value;
-        }
         if let Some(value) = patch.downcast {
-            config.downcast = value;
+            self.downcast = value;
             self.downcast_set = true;
         }
         if let Some(value) = patch.preserve_transparent_rgb {
-            config.preserve_transparent_rgb = value;
+            self.preserve_transparent_rgb = value;
             self.operating.preserve_pinned = true;
         }
         if let Some(value) = patch.near_lossless_bits {
-            config.near_lossless_bits = value;
+            self.near_lossless_bits = value;
         }
         if let Some(value) = patch.decode_segments {
-            config.decode_segments = value;
+            self.decode_segments = value;
         }
         if let Some(value) = &patch.text_chunks {
-            config.text_chunks.clone_from(value);
+            self.png_metadata.text_chunks.clone_from(value);
         }
         if let Some(value) = &patch.unknown_chunks {
-            config.unknown_chunks.clone_from(value);
+            self.png_metadata.unknown_chunks.clone_from(value);
         }
     }
 
@@ -597,20 +577,20 @@ impl PngEncoderConfig {
             });
         }
 
-        if self.config.near_lossless_bits > 4 {
+        if self.near_lossless_bits > 4 {
             return Err(EncodeParamsError::InvalidValue {
                 axis: ResolutionAxis::Custom,
                 detail: "PNG near_lossless_bits must be in 0..=4",
             });
         }
-        if self.config.decode_segments > 16 {
+        if self.decode_segments > 16 {
             if policy != ConflictPolicy::SnapToSupported {
                 return Err(EncodeParamsError::InvalidValue {
                     axis: ResolutionAxis::Custom,
                     detail: "PNG decode_segments must be in 0..=16",
                 });
             }
-            self.config.decode_segments = 16;
+            self.decode_segments = 16;
             adjustments.push(ResolutionAdjustment::Clamped {
                 axis: ResolutionAxis::Custom,
                 detail: "iDOT supports up to 16 segments",
@@ -717,7 +697,7 @@ impl PngEncoderConfig {
         }
         if tier == DecodeComplexity::Fastest
             && self.effort_allows_stored()
-            && self.config.decode_segments > 1
+            && self.decode_segments > 1
         {
             let (choice, adjustment) = policy.resolve_conflict(
                 ResolutionAxis::DecodeComplexity,
@@ -726,7 +706,7 @@ impl PngEncoderConfig {
             )?;
             adjustments.push(adjustment);
             match choice {
-                ConflictResolution::UseStandard => self.config.decode_segments = 0,
+                ConflictResolution::UseStandard => self.decode_segments = 0,
                 ConflictResolution::UseCustom => return Ok(()),
             }
         }
@@ -758,18 +738,16 @@ impl PngEncoderConfig {
         let requested = self.operating.requested_effort;
         let effective = effective_effort(native, requested);
         let profile = if native == 0 { FASTEST } else { NORMAL };
-        let config = &self.config;
-        let resolved = ResolvedState::new(config, native as u32, self.palette_mode());
+        let resolved = ResolvedState::new(self, native as u32, self.palette_mode());
         let segments = resolved.decode_segments();
         let custom = PngCustomParams::new()
             .with_compression(Compression::Effort(native as u32))
-            .with_filter(config.filter)
-            .with_downcast(config.downcast)
-            .with_preserve_transparent_rgb(config.preserve_transparent_rgb)
-            .with_near_lossless_bits(config.near_lossless_bits)
+            .with_downcast(self.downcast)
+            .with_preserve_transparent_rgb(self.preserve_transparent_rgb)
+            .with_near_lossless_bits(self.near_lossless_bits)
             .with_decode_segments(segments)
-            .with_text_chunks(config.text_chunks.clone())
-            .with_unknown_chunks(config.unknown_chunks.clone());
+            .with_text_chunks(self.png_metadata.text_chunks.clone())
+            .with_unknown_chunks(self.png_metadata.unknown_chunks.clone());
         let mut point = OperatingPoint::new(profile.tier())
             .with_effective_native_effort(native)
             .with_effective_effort(effective)
@@ -779,7 +757,7 @@ impl PngEncoderConfig {
             .with_resolved_fingerprint(resolved.fingerprint())
             .with_resolved_custom(custom)
             .with_adjustments(self.operating.adjustments.clone());
-        if native == 0 && config.decode_segments > 1 {
+        if native == 0 && self.decode_segments > 1 {
             point = point.with_adjustment(ResolutionAdjustment::IgnoredUnsupported {
                 axis: ResolutionAxis::Custom,
                 detail: "iDOT segmentation requires compressed DEFLATE",

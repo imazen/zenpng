@@ -101,7 +101,10 @@ fn main() {
 
 fn prepare_filtered_idat(path: &Path) -> Option<Vec<u8>> {
     let data = std::fs::read(path).ok()?;
-    let decoded = zenpng::decode(&data, &zenpng::PngDecodeConfig::none(), None).ok()?;
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&data)
+        .ok()?;
     let info = &decoded.info;
     let w = info.width as usize;
     let h = info.height as usize;

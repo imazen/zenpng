@@ -291,7 +291,7 @@ fn stale_carriers_contradicting_the_current_context_refuse() {
     assert!(with_metadata(Metadata::none().with_icc(DISPLAY_P3_V4), srgb_now()).is_err());
     assert!(with_metadata(Metadata::none().with_cicp(Cicp::DISPLAY_P3), srgb_now()).is_err());
     let configured = PngEncoderConfig::new()
-        .with_cicp(Some(Cicp::DISPLAY_P3))
+        .with_png_metadata(zenpng::PngMetadata::new().with_cicp(Some(Cicp::DISPLAY_P3)))
         .job()
         .encoder()
         .unwrap()

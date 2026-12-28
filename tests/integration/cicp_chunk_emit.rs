@@ -36,8 +36,11 @@ fn with_cicp_and_cll_emit_chunks_through_trait_encode() {
 
     let out = PngEncoderConfig::new()
         .with_compression(Compression::Fast)
-        .with_cicp(Some(Cicp::new(12, 16, 0, true))) // Display P3 primaries, PQ transfer
-        .with_content_light_level(Some(ContentLightLevel::new(500, 100)))
+        .with_png_metadata(
+            zenpng::PngMetadata::new()
+                .with_cicp(Some(Cicp::new(12, 16, 0, true))) // Display P3 primaries, PQ transfer
+                .with_content_light_level(Some(ContentLightLevel::new(500, 100))),
+        )
         .job()
         .encoder()
         .expect("encoder")
@@ -78,7 +81,7 @@ fn a_linear_cicp_on_f32_input_is_written_as_srgb() {
     let p3_linear = Cicp::new(12, 8, 0, true);
 
     let via_config = PngEncoderConfig::new()
-        .with_cicp(Some(p3_linear))
+        .with_png_metadata(zenpng::PngMetadata::new().with_cicp(Some(p3_linear)))
         .job()
         .encoder()
         .unwrap()

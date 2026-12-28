@@ -392,13 +392,9 @@ type Placed = (Option<usize>, Vec<String>, u64, &'static str);
 /// the decode. Not modelled byte by byte.
 const AFTER_ROWS_NOTE: &str = "after the last row: inflated and discarded (drain_stream); a DEFLATE data error fails the decode regardless of read-ahead";
 
-/// `PngDecodeConfig::validate` with the decoder's limits: pixel count, then estimated memory.
+/// `PngDecoderConfig::validate` with the decoder's limits: pixel count, then estimated memory.
 fn pixel_limits(lim: &zencodec::ResourceLimits, w: u32, h: u32, bpp: u32) -> Result<(), String> {
-    let cfg = crate::decode::PngDecodeConfig {
-        max_pixels: lim.max_pixels,
-        max_memory_bytes: lim.max_memory_bytes,
-        ..crate::decode::PngDecodeConfig::default()
-    };
+    let cfg = crate::decode::PngDecoderConfig::default().with_job_overrides(Some(lim), None);
     cfg.validate(w, h, bpp)
         .map_err(|e| e.full_trace().to_string())
 }

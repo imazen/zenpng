@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use zenpng::{PngDecodeConfig, PngError};
+use zenpng::{PngDecoderConfig, PngError};
 #[cfg(feature = "inventory")]
 mod inventory_check {
     include!("../fuzz/fuzz_targets/inventory_check.rs");
@@ -55,10 +55,8 @@ fn regression_seeds() -> Vec<(String, Vec<u8>)> {
 
 /// Mirror of `fuzz/fuzz_targets/fuzz_decode_strict.rs`: default caps + both
 /// checksums verified. Keep in sync with the harness.
-fn strict_harness_config() -> PngDecodeConfig {
-    PngDecodeConfig::default()
-        .with_skip_decompression_checksum(false)
-        .with_skip_critical_chunk_crc(false)
+fn strict_harness_config() -> PngDecoderConfig {
+    PngDecoderConfig::strict()
 }
 
 /// Every seed, through every harness entry point, must return (Ok or Err)
@@ -67,11 +65,11 @@ fn strict_harness_config() -> PngDecodeConfig {
 fn regression_seeds_survive_every_fuzz_entry_point() {
     for (name, data) in regression_seeds() {
         // fuzz_decode
-        let _ = zenpng::decode(&data, &PngDecodeConfig::default(), None);
+        let _ = zenpng::decode(&data);
         // fuzz_decode_strict
-        let _ = zenpng::decode(&data, &strict_harness_config(), None);
+        let _ = strict_harness_config().decode_request().decode(&data);
         // fuzz_decode_apng
-        let _ = zenpng::decode_apng(&data, &PngDecodeConfig::default(), None);
+        let _ = zenpng::decode_apng(&data);
         // fuzz_probe
         let _ = zenpng::probe(&data);
         #[cfg(feature = "inventory")]
@@ -80,18 +78,17 @@ fn regression_seeds_survive_every_fuzz_entry_point() {
     }
 }
 
-/// Issue #19: `fuzz_decode_strict` used `PngDecodeConfig::strict()`, which has
-/// no `max_pixels` / `max_memory_bytes`. A 2^31-1 × 2^31-1 IHDR then reached
-/// the allocator with a multi-exabyte request; under ASan that is an
-/// `allocation-size-too-big` abort, which fires even on the fallible
-/// `try_reserve` path. The bounded harness config must reject the same input
-/// at the pixel cap — `LimitExceeded`, never an allocation attempt.
+/// Issue #19: `strict()` now retains the 120 MP / 4 GiB default caps while
+/// verifying checksums. A 2^31-1 × 2^31-1 IHDR must be rejected at the pixel
+/// cap (`LimitExceeded`), never reaching the allocator.
 #[test]
 fn strict_harness_config_rejects_huge_ihdr_at_the_limit() {
     let seed = regression_dir().join("huge-ihdr-gray8-2147483647sq.png");
     let data = std::fs::read(&seed).expect("seed file present");
 
-    let err = zenpng::decode(&data, &strict_harness_config(), None)
+    let err = strict_harness_config()
+        .decode_request()
+        .decode(&data)
         .expect_err("2^31-1 square image must be rejected");
     assert!(
         matches!(err.error(), PngError::LimitExceeded(_)),
@@ -100,7 +97,7 @@ fn strict_harness_config_rejects_huge_ihdr_at_the_limit() {
     );
 }
 
-/// Documents *why* the harness must not start from `strict()`: with no caps,
+/// Documents *why* the harness must not use `unlimited()`: with no caps,
 /// nothing short of the allocation machinery stops the same seed — a
 /// graceful `OutOfMemory` here, an ASan abort under the fuzzer.
 ///
@@ -116,7 +113,10 @@ fn unbounded_strict_config_reaches_the_allocator_for_huge_ihdr() {
     let seed = regression_dir().join("huge-ihdr-gray8-2147483647sq.png");
     let data = std::fs::read(&seed).expect("seed file present");
 
-    let err = zenpng::decode(&data, &PngDecodeConfig::strict(), None)
+    let err = PngDecoderConfig::unlimited()
+        .with_verify_checksums(true)
+        .decode_request()
+        .decode(&data)
         .expect_err("exabyte allocation cannot succeed");
     assert!(
         matches!(err.error(), PngError::OutOfMemory(_)),

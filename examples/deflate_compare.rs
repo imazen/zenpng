@@ -51,7 +51,10 @@ fn main() {
         eprintln!("[{}/{}] {short}...", i + 1, paths.len());
 
         let source = std::fs::read(path).unwrap();
-        let decoded = match zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None) {
+        let decoded = match zenpng::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode(&source)
+        {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("  SKIP: {e}");

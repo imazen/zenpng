@@ -24,7 +24,7 @@ impl PngEncoder {
         )?;
         self.describe_stored_f32(format);
         if let Some(source) = &declaration.pixel_metadata {
-            Self::bind_pixel_metadata(format, source, &mut self.config.config, &mut self.metadata)?;
+            Self::bind_pixel_metadata(format, source, &mut self.config, &mut self.metadata)?;
         }
         self.bind_color(format)?;
         self.check_retained_color(Some(format.layout().channels() as u8))

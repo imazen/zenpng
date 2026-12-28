@@ -276,7 +276,7 @@ fn build_over_subframe_into(
 ///
 /// Since indexed canvas tracking is by index, we check palette alpha of the target index
 /// and whether the canvas index maps to a transparent palette entry.
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn can_use_over_indexed(
     target_indices: &[u8],
     canvas_indices: &[u8],
@@ -312,7 +312,7 @@ fn can_use_over_indexed(
 /// Changed pixels use their actual target index.
 ///
 /// Caller must verify `can_use_over_indexed()` first.
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn build_over_subframe_indexed(
     target_indices: &[u8],
     canvas_indices: &[u8],
@@ -391,7 +391,7 @@ fn apply_dispose_in_place(
 }
 
 /// Save a rectangular region from the canvas (for DISPOSE_PREV).
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn save_region(canvas: &[u8], canvas_w: usize, region: &DeltaRegion, bpp: usize) -> Vec<u8> {
     let mut saved = Vec::new();
     save_region_into(&mut saved, canvas, canvas_w, region, bpp);
@@ -422,7 +422,7 @@ fn save_region_into(
 ///
 /// `DISPOSE_BG` clears the region to `bg_index` (the palette's transparent-black
 /// index; callers must only pass `DISPOSE_BG` when a transparent index exists).
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn apply_dispose_indexed_in_place(
     canvas: &mut [u8],
     canvas_w: usize,
@@ -463,7 +463,7 @@ fn apply_dispose_indexed_in_place(
     }
 }
 
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn apply_dispose_indexed_copy(
     canvas: &[u8],
     canvas_w: usize,
@@ -1262,7 +1262,7 @@ fn optimize_apng_truecolor(
 ///
 /// If a transparent palette entry exists, evaluates all 6 combos (SOURCE + OVER).
 /// Otherwise, evaluates 3 dispose options with SOURCE only.
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn optimize_apng_indexed(
     frame_indices: &[Vec<u8>],
     palette_rgba: &[[u8; 4]],
@@ -1485,7 +1485,7 @@ fn optimize_apng_indexed(
 }
 
 /// Compute the best trial-compressed size for the next indexed frame.
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 #[allow(clippy::too_many_arguments)]
 fn lookahead_next_frame_size_indexed(
     canvas: &[u8],
@@ -1527,11 +1527,11 @@ fn lookahead_next_frame_size_indexed(
 // ── Chunk writing helpers ───────────────────────────────────────────
 
 /// Write an acTL (animation control) chunk.
-fn write_actl(out: &mut Vec<u8>, num_frames: u32, num_plays: u32) {
+fn write_actl(out: &mut Vec<u8>, num_frames: u32, num_plays: u32) -> crate::error::Result<()> {
     let mut data = [0u8; 8];
     data[0..4].copy_from_slice(&num_frames.to_be_bytes());
     data[4..8].copy_from_slice(&num_plays.to_be_bytes());
-    write_chunk(out, b"acTL", &data);
+    write_chunk(out, b"acTL", &data)
 }
 
 /// Write an fcTL (frame control) chunk.
@@ -1547,7 +1547,7 @@ fn write_fctl(
     delay_den: u16,
     dispose_op: u8,
     blend_op: u8,
-) {
+) -> crate::error::Result<()> {
     let mut data = [0u8; 26];
     data[0..4].copy_from_slice(&seq.to_be_bytes());
     data[4..8].copy_from_slice(&w.to_be_bytes());
@@ -1558,15 +1558,17 @@ fn write_fctl(
     data[22..24].copy_from_slice(&delay_den.to_be_bytes());
     data[24] = dispose_op;
     data[25] = blend_op;
-    write_chunk(out, b"fcTL", &data);
+    write_chunk(out, b"fcTL", &data)
 }
 
 /// Write an fdAT (frame data) chunk. Prepends the 4-byte sequence number.
-fn write_fdat(out: &mut Vec<u8>, seq: u32, compressed: &[u8]) {
-    let mut data = Vec::with_capacity(4 + compressed.len());
+fn write_fdat(out: &mut Vec<u8>, seq: u32, compressed: &[u8]) -> crate::error::Result<()> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(4 + compressed.len())
+        .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
     data.extend_from_slice(&seq.to_be_bytes());
     data.extend_from_slice(compressed);
-    write_chunk(out, b"fdAT", &data);
+    write_chunk(out, b"fdAT", &data)
 }
 
 // ── Sequence number counter ─────────────────────────────────────────
@@ -1761,7 +1763,7 @@ pub(crate) fn encode_apng_packed_depth(
             )?;
             prev = Some(curr);
         }
-        writer.finish(&mut out, write_meta);
+        writer.finish(&mut out, write_meta)?;
         return Ok(out);
     }
 
@@ -1823,7 +1825,7 @@ pub(crate) fn encode_apng_packed_depth(
                 frame.delay_den,
                 opt.dispose_op,
                 opt.blend_op,
-            );
+            )?;
 
             let sub_row_bytes = region_w as usize * bpp;
             let sub_height = region_h as usize;
@@ -1855,17 +1857,17 @@ pub(crate) fn encode_apng_packed_depth(
             )?;
 
             if i == 0 {
-                write_chunk(&mut out, b"IDAT", &compressed);
+                write_chunk(&mut out, b"IDAT", &compressed)?;
             } else {
                 let fdat_seq = seq.next();
-                write_fdat(&mut out, fdat_seq, &compressed);
+                write_fdat(&mut out, fdat_seq, &compressed)?;
             }
         }
     }
 
     // IEND
-    write_tail_ancillary(&mut out, write_meta);
-    write_chunk(&mut out, b"IEND", &[]);
+    write_tail_ancillary(&mut out, write_meta)?;
+    write_chunk(&mut out, b"IEND", &[])?;
 
     Ok(out)
 }
@@ -1899,9 +1901,9 @@ fn write_apng_head(
     ihdr[4..8].copy_from_slice(&canvas_height.to_be_bytes());
     ihdr[8] = bit_depth;
     ihdr[9] = color_type;
-    write_chunk(out, b"IHDR", &ihdr);
+    write_chunk(out, b"IHDR", &ihdr)?;
     write_all_metadata(out, write_meta)?;
-    write_actl(out, num_frames, num_plays);
+    write_actl(out, num_frames, num_plays)?;
     Ok(())
 }
 
@@ -2056,7 +2058,7 @@ impl ApngStreamWriter {
             delay_den,
             DISPOSE_NONE,
             BLEND_SOURCE,
-        );
+        )?;
         let opts = CompressOptions {
             preserve_transparent_rgb: self.preserve_transparent_rgb,
             parallel: false,
@@ -2076,17 +2078,21 @@ impl ApngStreamWriter {
             None,
         )?;
         if prev.is_none() {
-            write_chunk(out, b"IDAT", &compressed);
+            write_chunk(out, b"IDAT", &compressed)?;
         } else {
-            write_fdat(out, self.seq.next(), &compressed);
+            write_fdat(out, self.seq.next(), &compressed)?;
         }
         Ok(())
     }
 
     /// Write what follows the last frame.
-    pub(crate) fn finish(self, out: &mut Vec<u8>, write_meta: &PngWriteMetadata<'_>) {
-        write_tail_ancillary(out, write_meta);
-        write_chunk(out, b"IEND", &[]);
+    pub(crate) fn finish(
+        self,
+        out: &mut Vec<u8>,
+        write_meta: &PngWriteMetadata<'_>,
+    ) -> crate::error::Result<()> {
+        write_tail_ancillary(out, write_meta)?;
+        write_chunk(out, b"IEND", &[])
     }
 }
 
@@ -2095,7 +2101,7 @@ impl ApngStreamWriter {
 /// Find the bounding box of differing indices between two canvas-sized index buffers.
 ///
 /// Returns `None` if the buffers are identical.
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn compute_delta_region_indexed(prev: &[u8], curr: &[u8], w: u32, h: u32) -> Option<DeltaRegion> {
     let w = w as usize;
     let h = h as usize;
@@ -2130,7 +2136,7 @@ fn compute_delta_region_indexed(prev: &[u8], curr: &[u8], w: u32, h: u32) -> Opt
 }
 
 /// Extract a rectangular subregion from a canvas-sized index buffer (1 byte/pixel).
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn extract_subframe_indexed(indices: &[u8], canvas_w: u32, region: &DeltaRegion) -> Vec<u8> {
     let canvas_w = canvas_w as usize;
     let rw = region.width as usize;
@@ -2153,7 +2159,7 @@ fn extract_subframe_indexed(indices: &[u8], canvas_w: u32, region: &DeltaRegion)
 /// Takes pre-built palette and per-frame index buffers (from zenquant remap).
 /// Delta regions are computed on index buffers directly (more correct with
 /// temporal clamping since identical indices mean identical visual output).
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_apng_indexed_from_indices(
     frames: &[crate::ApngFrameInput<'_>],
@@ -2174,7 +2180,14 @@ pub(crate) fn encode_apng_indexed_from_indices(
     // packer would otherwise silently remap or emit spec-invalid values
     // (sweep issue #20; see validate_palette_indices).
     for indices in frame_indices {
-        super::validate_palette_indices(indices, n_colors)?;
+        super::validate_palette_indices_strided(
+            indices,
+            canvas_width as usize,
+            canvas_height as usize,
+            canvas_width as usize,
+            n_colors,
+            cancel,
+        )?;
     }
 
     // Build separate RGB and alpha palette arrays
@@ -2217,20 +2230,20 @@ pub(crate) fn encode_apng_indexed_from_indices(
     ihdr[4..8].copy_from_slice(&canvas_height.to_be_bytes());
     ihdr[8] = bit_depth;
     ihdr[9] = 3; // color type: indexed
-    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IHDR", &ihdr)?;
 
     // Metadata
     write_all_metadata(&mut out, write_meta)?;
 
     // acTL
-    write_actl(&mut out, num_frames, num_plays);
+    write_actl(&mut out, num_frames, num_plays)?;
 
     // PLTE
-    write_chunk(&mut out, b"PLTE", &palette_rgb[..n_colors * 3]);
+    write_chunk(&mut out, b"PLTE", &palette_rgb[..n_colors * 3])?;
 
     // tRNS
     if let Some(trns) = &trns_data {
-        write_chunk(&mut out, b"tRNS", trns);
+        write_chunk(&mut out, b"tRNS", trns)?;
     }
 
     // Run optimizer when effort > 2 and >1 frame
@@ -2270,12 +2283,14 @@ pub(crate) fn encode_apng_indexed_from_indices(
                 opt.subframe.clone()
             };
 
-            let packed = super::pack_all_rows(
+            let packed = super::pack_all_rows_strided(
                 &sub_indices,
                 region_w as usize,
                 region_h as usize,
+                region_w as usize,
                 bit_depth,
-            );
+                cancel,
+            )?;
             let row_bytes = super::packed_row_bytes(region_w as usize, bit_depth);
 
             let fctl_seq = seq.next();
@@ -2290,7 +2305,7 @@ pub(crate) fn encode_apng_indexed_from_indices(
                 frame.delay_den,
                 opt.dispose_op,
                 opt.blend_op,
-            );
+            )?;
 
             let opts = CompressOptions {
                 preserve_transparent_rgb: false,
@@ -2312,10 +2327,10 @@ pub(crate) fn encode_apng_indexed_from_indices(
             )?;
 
             if i == 0 {
-                write_chunk(&mut out, b"IDAT", &compressed);
+                write_chunk(&mut out, b"IDAT", &compressed)?;
             } else {
                 let fdat_seq = seq.next();
-                write_fdat(&mut out, fdat_seq, &compressed);
+                write_fdat(&mut out, fdat_seq, &compressed)?;
             }
         }
     } else {
@@ -2399,12 +2414,14 @@ pub(crate) fn encode_apng_indexed_from_indices(
                 }
             };
 
-            let packed = super::pack_all_rows(
+            let packed = super::pack_all_rows_strided(
                 &sub_indices,
                 region_w as usize,
                 region_h as usize,
+                region_w as usize,
                 bit_depth,
-            );
+                cancel,
+            )?;
             let row_bytes = super::packed_row_bytes(region_w as usize, bit_depth);
 
             let fctl_seq = seq.next();
@@ -2419,7 +2436,7 @@ pub(crate) fn encode_apng_indexed_from_indices(
                 frame.delay_den,
                 DISPOSE_NONE,
                 blend_op,
-            );
+            )?;
 
             let opts = CompressOptions {
                 preserve_transparent_rgb: false,
@@ -2441,17 +2458,17 @@ pub(crate) fn encode_apng_indexed_from_indices(
             )?;
 
             if i == 0 {
-                write_chunk(&mut out, b"IDAT", &compressed);
+                write_chunk(&mut out, b"IDAT", &compressed)?;
             } else {
                 let fdat_seq = seq.next();
-                write_fdat(&mut out, fdat_seq, &compressed);
+                write_fdat(&mut out, fdat_seq, &compressed)?;
             }
         }
     }
 
     // IEND
-    write_tail_ancillary(&mut out, write_meta);
-    write_chunk(&mut out, b"IEND", &[]);
+    write_tail_ancillary(&mut out, write_meta)?;
+    write_chunk(&mut out, b"IEND", &[])?;
 
     Ok(out)
 }
@@ -2539,7 +2556,7 @@ mod tests {
     #[test]
     fn actl_chunk_format() {
         let mut out = Vec::new();
-        write_actl(&mut out, 5, 0);
+        write_actl(&mut out, 5, 0).unwrap();
         // length(4) + type(4) + data(8) + crc(4) = 20
         assert_eq!(out.len(), 20);
         // Check chunk type
@@ -2553,7 +2570,7 @@ mod tests {
     #[test]
     fn fctl_chunk_format() {
         let mut out = Vec::new();
-        write_fctl(&mut out, 0, 100, 200, 10, 20, 1, 30, 0, 0);
+        write_fctl(&mut out, 0, 100, 200, 10, 20, 1, 30, 0, 0).unwrap();
         // length(4) + type(4) + data(26) + crc(4) = 38
         assert_eq!(out.len(), 38);
         assert_eq!(&out[4..8], b"fcTL");
@@ -2569,7 +2586,7 @@ mod tests {
     fn fdat_chunk_format() {
         let mut out = Vec::new();
         let data = [1, 2, 3, 4, 5];
-        write_fdat(&mut out, 42, &data);
+        write_fdat(&mut out, 42, &data).unwrap();
         // length(4) + type(4) + seq(4) + data(5) + crc(4) = 21
         assert_eq!(out.len(), 21);
         assert_eq!(&out[4..8], b"fdAT");
@@ -2626,9 +2643,10 @@ mod tests {
         .unwrap();
 
         // Decode and verify
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.info.width, w);
@@ -2703,9 +2721,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
 
@@ -2746,9 +2765,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 1);
     }
@@ -2786,9 +2806,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.num_plays, 3);
         assert_eq!(decoded.frames[0].frame_info.delay_num, 1);
@@ -2832,16 +2853,17 @@ mod tests {
             )
             .unwrap();
 
-            let decoded =
-                crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                    .unwrap();
+            let decoded = crate::decode::PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode_apng(&encoded)
+                .unwrap();
             assert_eq!(decoded.frames.len(), 2, "effort {effort} failed");
         }
     }
 
     // ── Indexed APNG tests ──────────────────────────────────────────
 
-    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
     #[test]
     fn indexed_apng_roundtrip() {
         let w = 4u32;
@@ -2886,20 +2908,17 @@ mod tests {
         ];
 
         let quantizer = crate::quantize::default_quantizer();
-        let apng_config = crate::encode::ApngEncodeConfig::default();
-        let apng_params = crate::indexed::ApngEncodeParams {
-            frames: &frames,
-            config: &apng_config,
-            quantizer: &*quantizer,
-            metadata: None,
-            pulse: None,
-        };
-        let encoded = crate::indexed::encode_apng_indexed(&apng_params).unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .encode_request()
+            .encode_apng_quantized(&frames, 0, &*quantizer)
+            .unwrap()
+            .into_vec();
 
         // Verify it decodes (will be indexed, decoded as palette)
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
         assert_eq!(decoded.frames.len(), 2);
     }
 
@@ -2974,9 +2993,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
         for (i, (orig_input, dec_frame)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3059,9 +3079,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 5);
         for (i, (orig, dec)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3144,9 +3165,10 @@ mod tests {
         )
         .unwrap();
 
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
         for (i, (orig, dec)) in frames.iter().zip(decoded.frames.iter()).enumerate() {
@@ -3235,9 +3257,10 @@ mod tests {
         assert_eq!(encoded[8 + 8 + 9], 2, "expected RGB color_type in IHDR");
 
         // Decode and verify pixel-exact roundtrip
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
 
         assert_eq!(decoded.frames.len(), 3);
 
@@ -3354,21 +3377,18 @@ mod tests {
                 delay_den: 1000,
             },
         ];
-        let apng_config = crate::encode::ApngEncodeConfig::default();
         let quantizer = crate::quantize::ZenquantQuantizer::new().with_max_colors(64);
-        let params = crate::indexed::ApngEncodeParams {
-            frames: &frames,
-            config: &apng_config,
-            quantizer: &quantizer,
-            metadata: None,
-            pulse: None,
-        };
-        let encoded = crate::indexed::encode_apng_indexed(&params).unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .encode_request()
+            .encode_apng_quantized(&frames, 0, &quantizer)
+            .unwrap()
+            .into_vec();
 
         // Decode with full APNG compositing and check frame count & dimensions
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
         assert_eq!(decoded.frames.len(), 2);
         let f0_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
             &decoded.frames[0].pixels,
@@ -3471,9 +3491,10 @@ mod tests {
             &enough::Unstoppable,
         )
         .unwrap();
-        let decoded =
-            crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                .unwrap();
+        let decoded = crate::decode::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&encoded)
+            .unwrap();
         assert_eq!(decoded.frames.len(), 3);
         let f1_dec = crate::pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
             &decoded.frames[1].pixels,
@@ -3521,11 +3542,10 @@ mod tests {
             let data = std::fs::read(&path).unwrap();
 
             // Decode original
-            let original = match crate::decode::decode_apng(
-                &data,
-                &crate::decode::PngDecodeConfig::none(),
-                None,
-            ) {
+            let original = match crate::decode::PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode_apng(&data)
+            {
                 Ok(o) => o,
                 Err(_) => continue, // skip files we can't decode
             };
@@ -3584,9 +3604,10 @@ mod tests {
             };
 
             // Re-decode
-            let redecoded =
-                crate::decode::decode_apng(&encoded, &crate::decode::PngDecodeConfig::none(), None)
-                    .unwrap();
+            let redecoded = crate::decode::PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode_apng(&encoded)
+                .unwrap();
 
             assert_eq!(
                 redecoded.frames.len(),

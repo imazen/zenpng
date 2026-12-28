@@ -51,11 +51,9 @@ wasm:
 # Feature permutation checks (includes path-dep features that CI skips)
 feature-check:
     cargo test
-    cargo test --features zopfli
-    cargo test --features quantette
+    cargo test --features __quantette
     cargo test --features imagequant
     cargo test --features joint
-    cargo test --features zencodec
     cargo test --all-features
 
 # Native ARM unfilter audit; retain complete output for comparison.

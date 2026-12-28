@@ -15,7 +15,7 @@ use zencodec::decode::{
 };
 use zencodec::{ResourceLimits, ThreadingPolicy};
 use zenpixels::{PixelBuf, PixelFormat, PixelViewMut};
-use zenpng::{Compression, EncodeConfig, PngDecoderConfig};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};
 
 fn write_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -864,18 +864,18 @@ fn push_decoder_and_streaming_strided_parity() {
     let pixels: Vec<Rgb<u8>> = (0..w * h)
         .map(|i| Rgb::new((i * 7) as u8, (i * 13) as u8, (i * 29) as u8))
         .collect();
-    let cfg = EncodeConfig::default().with_compression(Compression::Fast);
-    let png = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(pixels.as_slice(), w, h),
-            zenpixels::ColorSpace::SRGB,
+    let cfg = PngEncoderConfig::default().with_compression(Compression::Fast);
+    let png = cfg
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(pixels.as_slice(), w, h),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     // Custom strided DecodeRowSink with padding
     struct StridedSink {

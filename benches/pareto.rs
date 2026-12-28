@@ -99,8 +99,11 @@ fn size_line(group: &str, arm: &str, bytes: usize) {
 // ── decoders ─────────────────────────────────────────────────────────────
 
 fn zenpng_decode(data: &[u8], threads: usize) -> zenpng::PngDecodeOutput {
-    let cfg = zenpng::PngDecodeConfig::default().with_max_threads(threads);
-    zenpng::decode(data, &cfg, None).unwrap()
+    zenpng::PngDecoderConfig::default()
+        .with_max_threads(threads)
+        .decode_request()
+        .decode(data)
+        .unwrap()
 }
 
 fn png_decode(data: &[u8]) -> Vec<u8> {
@@ -144,33 +147,28 @@ struct Img {
     alpha: bool,
 }
 
-fn zenpng_encode(img: Img, cfg: &zenpng::EncodeConfig) -> Vec<u8> {
+fn zenpng_encode(img: Img, cfg: &zenpng::PngEncoderConfig) -> Vec<u8> {
     if img.alpha {
         let p: &[rgb::Rgba<u8>] = bytemuck::cast_slice(img.px);
-        zenpng::encode_rgba8(
+        cfg.encode_request().encode(
             zenpixels::PixelView::from_imgref(
                 imgref::ImgRef::new(p, img.w, img.h),
                 zenpixels::ColorSpace::SRGB_ALPHA,
             )
             .unwrap(),
-            None,
-            cfg,
-            None,
         )
     } else {
         let p: &[rgb::Rgb<u8>] = bytemuck::cast_slice(img.px);
-        zenpng::encode_rgb8(
+        cfg.encode_request().encode(
             zenpixels::PixelView::from_imgref(
                 imgref::ImgRef::new(p, img.w, img.h),
                 zenpixels::ColorSpace::SRGB,
             )
             .unwrap(),
-            None,
-            cfg,
-            None,
         )
     }
     .unwrap()
+    .into_vec()
 }
 
 fn png_encode(img: Img, c: png_main::Compression) -> Vec<u8> {
@@ -219,14 +217,14 @@ fn lodepng_encode(img: Img) -> Vec<u8> {
 /// One encode arm: image in, PNG bytes out.
 type EncodeFn = Box<dyn Fn(Img) -> Vec<u8> + Send + Sync>;
 
-fn effort_cfg(e: u32, parallel: bool) -> zenpng::EncodeConfig {
-    let mut c = zenpng::EncodeConfig::default()
+fn effort_cfg(e: u32, parallel: bool) -> zenpng::PngEncoderConfig {
+    let mut c = zenpng::PngEncoderConfig::default()
         .with_compression(zenpng::Compression::Effort(e))
         .with_parallel(parallel);
     if !parallel {
         // Strictly one thread (Phase 4 recompression otherwise follows
         // max_threads alone).
-        c.max_threads = 1;
+        c = c.with_max_threads(1);
     }
     c
 }
@@ -260,8 +258,7 @@ fn encode_arms(edge: u32) -> Vec<(String, EncodeFn)> {
             ));
         }
         for &t in &thread_counts {
-            let mut cfg = effort_cfg(e, true);
-            cfg.max_threads = t as usize;
+            let cfg = effort_cfg(e, true).with_max_threads(t as usize);
             arms.push((
                 format!("zenpng_e{e}_t{t}"),
                 Box::new(move |i| zenpng_encode(i, &cfg)),
@@ -504,38 +501,11 @@ fn png_rows_decode(data: &[u8]) -> Vec<u8> {
 fn idot_reencode(data: &[u8]) -> Option<Vec<u8>> {
     let d = zenpng_decode(data, 1);
     let cfg = effort_cfg(7, false).with_decode_segments(8);
-    let px = &d.pixels;
-    let out = if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u8>>() {
-        zenpng::encode_rgb8(
-            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &cfg,
-            None,
-        )
-    } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
-        zenpng::encode_rgba8(
-            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
-            None,
-            &cfg,
-            None,
-        )
-    } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
-        zenpng::encode_gray8(
-            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
-            None,
-            &cfg,
-            None,
-        )
-    } else {
-        let i = px.as_view().as_imgref::<rgb::Rgb<u16>>().ok()?;
-        zenpng::encode_rgb16(
-            zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &cfg,
-            None,
-        )
-    }
-    .unwrap();
+    let out = cfg
+        .encode_request()
+        .encode(d.pixels.as_view())
+        .ok()?
+        .into_vec();
     out.windows(4).any(|w| w == b"iDOT").then_some(out)
 }
 

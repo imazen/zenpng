@@ -110,7 +110,8 @@ pub(crate) fn build_png_info(ihdr: &Ihdr, ancillary: &mut PngAncillary) -> PngIn
         has_alpha,
         sequence,
         bit_depth: ihdr.bit_depth,
-        color_type: ihdr.color_type,
+        color_type: crate::ColorType::from_png_byte(ihdr.color_type)
+            .unwrap_or(crate::ColorType::Rgb),
         icc_profile: ancillary.icc_profile.clone(),
         exif: ancillary.exif.clone(),
         xmp: ancillary.xmp.clone(),
@@ -367,7 +368,7 @@ pub(crate) fn unfilter_tail_and_expand(
 #[cfg(test)]
 pub(crate) fn decode_png(
     data: &[u8],
-    limits: &crate::decode::PngDecodeConfig,
+    limits: &crate::decode::PngDecoderConfig,
     cancel: &dyn Stop,
 ) -> crate::error::Result<PngDecodeOutput> {
     let pulse = how_far::StopOnly::borrowed(cancel);
@@ -377,7 +378,7 @@ pub(crate) fn decode_png(
 /// Decode PNG to pixels while reporting progress and checking cancellation on `pulse`.
 pub(crate) fn decode_png_with_pulse(
     data: &[u8],
-    limits: &crate::decode::PngDecodeConfig,
+    limits: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngDecodeOutput> {
     use how_far::{Paced, PhaseSpec, Total};
@@ -397,7 +398,7 @@ pub(crate) fn decode_png_with_pulse(
 
     let w = ihdr.width as usize;
     let h = ihdr.height as usize;
-    let alloc_pref = limits.alloc_pref;
+    let alloc_pref = limits.alloc_pref();
 
     // Fast path: RGBA8 or RGB8 without tRNS — raw unfiltered data IS the output.
     // Rows unfilter straight into the output buffer; no post-processing or cast copy.
@@ -452,7 +453,7 @@ pub(crate) fn decode_png_with_pulse(
                 // Parallel `iDOT` decode: run before constructing StreamDecompressor.
                 #[cfg(not(target_arch = "wasm32"))]
                 let want_idot = parsed.idot.as_deref().is_some_and(|segs| {
-                    idot::plan_workers(segs, stride, limits.max_threads, None).is_some()
+                    idot::plan_workers(segs, stride, limits.effective_max_threads(), None).is_some()
                 });
                 #[cfg(target_arch = "wasm32")]
                 let want_idot = false;
@@ -480,7 +481,7 @@ pub(crate) fn decode_png_with_pulse(
                 // measured slower than L2-resident streaming on 12 MP RGB8 images
                 // because inflating 36 MiB into RAM and re-sweeping to unfilter exceeds
                 // L3 cache.)
-                let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+                let pipelined = pipeline::worth_it(&ihdr, limits.effective_max_threads());
                 let mut reader =
                     RowDecoder::from_parsed(Cow::Borrowed(data), parsed, limits, false)?;
                 let mut all_pixels = crate::alloc_util::alloc_zeroed(alloc_pref, true, total)?;
@@ -653,7 +654,7 @@ pub(crate) fn decode_png_with_pulse(
                 });
             }
 
-            let pipelined = pipeline::worth_it(&ihdr, limits.max_threads);
+            let pipelined = pipeline::worth_it(&ihdr, limits.effective_max_threads());
 
             // Single-IDAT one-shot tail-of-buffer fast path for expanding formats
             // (e.g. Palette8 → RGB8/RGBA8, Gray+tRNS, RGB+tRNS, PackedGray) where the
@@ -840,7 +841,7 @@ pub(crate) fn try_idot_parallel_parsed(
     data: &[u8],
     ihdr: &Ihdr,
     segs: Option<&[idot::IdotSegment]>,
-    limits: &crate::decode::PngDecodeConfig,
+    limits: &crate::decode::PngDecoderConfig,
     sink: idot::Sink<'_>,
     out: &mut [u8],
     dst_stride: usize,
@@ -861,7 +862,8 @@ pub(crate) fn try_idot_parallel_parsed(
         };
         let stride = ihdr.stride()?;
         // Cheap size/thread check first; only then look up core tiers.
-        let Some(free) = idot::plan_workers(segs, stride, limits.max_threads, None) else {
+        let Some(free) = idot::plan_workers(segs, stride, limits.effective_max_threads(), None)
+        else {
             return Ok(idot::Outcome::Fallback);
         };
         // One segment per worker leaves no room for load balancing, so a strip
@@ -1291,7 +1293,7 @@ impl<'a> SpanCursor<'a> {
 /// Decode interlaced PNG to PngDecodeOutput.
 fn decode_interlaced_to_output(
     data: &[u8],
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<PngDecodeOutput> {
     let (ihdr, mut ancillary, pixels, _fmt, mut warnings) = decode_interlaced(data, config, pulse)?;
@@ -1343,13 +1345,13 @@ mod tests {
         ihdr[0..4].copy_from_slice(&(w as u32).to_be_bytes());
         ihdr[4..8].copy_from_slice(&(h as u32).to_be_bytes());
         ihdr[8] = 8; // gray8
-        crate::chunk::write::write_chunk(&mut png, b"IHDR", &ihdr);
-        crate::chunk::write::write_chunk(&mut png, b"IDAT", &z);
-        crate::chunk::write::write_chunk(&mut png, b"IEND", &[]);
+        crate::chunk::write::write_chunk(&mut png, b"IHDR", &ihdr).unwrap();
+        crate::chunk::write::write_chunk(&mut png, b"IDAT", &z).unwrap();
+        crate::chunk::write::write_chunk(&mut png, b"IEND", &[]).unwrap();
 
-        let strict = crate::PngDecodeConfig::strict();
-        assert!(crate::decode(&png, &strict, None).is_err());
-        let out = crate::decode(&png, &crate::PngDecodeConfig::default(), None).unwrap();
+        let strict = crate::PngDecoderConfig::strict();
+        assert!(strict.decode_request().decode(&png).is_err());
+        let out = crate::decode(&png).unwrap();
         assert!(
             out.warnings
                 .contains(&crate::decode::PngWarning::DecompressionChecksumSkipped),
@@ -1371,7 +1373,7 @@ mod tests {
     fn chunk_parser_validates_signature() {
         let result = decode_png(
             b"not a png",
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(result.is_err());
@@ -1485,8 +1487,11 @@ mod tests {
             // Known-corrupt fixtures where our stricter validation is expected
             let known_corrupt = filename.contains("badadler");
 
-            let our_result =
-                decode_png(&data, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+            let our_result = decode_png(
+                &data,
+                &crate::decode::PngDecoderConfig::unlimited(),
+                &Unstoppable,
+            );
             let ref_result = decode_with_png_crate(&data);
 
             match (our_result, ref_result) {
@@ -1590,8 +1595,11 @@ mod tests {
 
             let data = std::fs::read(&path).unwrap();
 
-            let our_result =
-                decode_png(&data, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+            let our_result = decode_png(
+                &data,
+                &crate::decode::PngDecoderConfig::unlimited(),
+                &Unstoppable,
+            );
             let ref_result = decode_with_png_crate(&data);
 
             match (our_result, ref_result) {
@@ -1682,8 +1690,11 @@ mod tests {
 
             let known_corrupt = filename.contains("badadler");
 
-            let our_result =
-                decode_png(&data, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+            let our_result = decode_png(
+                &data,
+                &crate::decode::PngDecoderConfig::unlimited(),
+                &Unstoppable,
+            );
             let ref_result = decode_with_png_crate(&data);
 
             match (our_result, ref_result) {
@@ -1846,11 +1857,11 @@ mod tests {
         };
 
         let src_color_type = match reader.info().color_type {
-            png::ColorType::Grayscale => 0,
-            png::ColorType::Rgb => 2,
-            png::ColorType::Indexed => 3,
-            png::ColorType::GrayscaleAlpha => 4,
-            png::ColorType::Rgba => 6,
+            png::ColorType::Grayscale => crate::ColorType::Grayscale,
+            png::ColorType::Rgb => crate::ColorType::Rgb,
+            png::ColorType::Indexed => crate::ColorType::Indexed,
+            png::ColorType::GrayscaleAlpha => crate::ColorType::GrayscaleAlpha,
+            png::ColorType::Rgba => crate::ColorType::Rgba,
         };
         let info = PngInfo {
             width: w as u32,
@@ -2013,8 +2024,11 @@ mod tests {
                     }
                 };
 
-                let our_result =
-                    decode_png(&data, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+                let our_result = decode_png(
+                    &data,
+                    &crate::decode::PngDecoderConfig::unlimited(),
+                    &Unstoppable,
+                );
                 let ref_result = decode_with_png_crate(&data);
 
                 match (our_result, ref_result) {
@@ -2200,7 +2214,7 @@ mod tests {
                 let handle = std::thread::spawn(move || {
                     decode_png(
                         &data_clone,
-                        &crate::decode::PngDecodeConfig::none(),
+                        &crate::decode::PngDecoderConfig::unlimited(),
                         &Unstoppable,
                     )
                 });
@@ -2554,7 +2568,7 @@ mod tests {
 
         let our = decode_png(
             &data,
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &enough::Unstoppable,
         )
         .unwrap();
@@ -2773,7 +2787,7 @@ mod tests {
             };
             let our = decode_png(
                 &data,
-                &crate::decode::PngDecodeConfig::none(),
+                &crate::decode::PngDecoderConfig::unlimited(),
                 &enough::Unstoppable,
             );
             let reference = decode_with_png_crate(&data);
@@ -2822,12 +2836,14 @@ mod tests {
         raw[20..24].copy_from_slice(&123u32.to_be_bytes());
         // Fixture starts with the signature and the 25-byte IHDR chunk.
         let mut png = source[..33].to_vec();
-        crate::chunk::write::write_chunk(&mut png, b"cICP", &[9, 16, 0, 1]);
-        crate::chunk::write::write_chunk(&mut png, b"mDCV", &raw);
+        crate::chunk::write::write_chunk(&mut png, b"cICP", &[9, 16, 0, 1]).unwrap();
+        crate::chunk::write::write_chunk(&mut png, b"mDCV", &raw).unwrap();
         png.extend_from_slice(&source[33..]);
         assert_eq!(crate::probe(&png).unwrap().mastering_display_raw, Some(raw));
         assert_eq!(
-            crate::decode(&png, &crate::PngDecodeConfig::strict(), None)
+            crate::PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&png)
                 .unwrap()
                 .info
                 .mastering_display_raw,
@@ -2856,14 +2872,12 @@ mod tests {
             1,
             1,
         );
-        crate::encode::encode_rgba8(
+        crate::encode::encode(
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
                 .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default(),
-            None,
         )
         .unwrap()
+        .into_vec()
     }
 
     /// Corrupt a specific chunk's CRC in a PNG file.
@@ -2955,7 +2969,7 @@ mod tests {
         let corrupt = corrupt_chunk_crc(&png, b"IHDR");
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::strict(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         );
         assert!(result.is_err(), "corrupt IHDR CRC should be rejected");
@@ -2969,7 +2983,7 @@ mod tests {
         let corrupt = corrupt_chunk_crc(&png, b"IHDR");
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(
@@ -2985,7 +2999,7 @@ mod tests {
         let corrupt = corrupt_chunk_crc(&png, b"IDAT");
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::strict(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         );
         assert!(result.is_err(), "corrupt IDAT CRC should be rejected");
@@ -2997,7 +3011,7 @@ mod tests {
         let corrupt = corrupt_chunk_crc(&png, b"IDAT");
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(
@@ -3013,7 +3027,7 @@ mod tests {
         let corrupt = corrupt_idat_adler(&png);
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::strict(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         );
         assert!(
@@ -3028,7 +3042,7 @@ mod tests {
         let corrupt = corrupt_idat_adler(&png);
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(
@@ -3048,7 +3062,7 @@ mod tests {
 
         let result = decode_png(
             &corrupt,
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(
@@ -3066,7 +3080,7 @@ mod tests {
         let data = std::fs::read(&path).unwrap();
         let result = decode_png(
             &data,
-            &crate::decode::PngDecodeConfig::strict(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         );
         assert!(
@@ -3081,7 +3095,11 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/regression/badadler.png");
         let data = std::fs::read(&path).unwrap();
-        let result = decode_png(&data, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+        let result = decode_png(
+            &data,
+            &crate::decode::PngDecoderConfig::unlimited(),
+            &Unstoppable,
+        );
         assert!(
             result.is_ok(),
             "badadler.png should decode by default (checksums skipped): {:?}",
@@ -3101,7 +3119,11 @@ mod tests {
     #[test]
     fn valid_png_no_decode_warnings() {
         let png = craft_valid_1x1_png();
-        let result = decode_png(&png, &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+        let result = decode_png(
+            &png,
+            &crate::decode::PngDecoderConfig::unlimited(),
+            &Unstoppable,
+        );
         let output = result.unwrap();
         assert!(
             output.warnings.is_empty(),
@@ -3155,11 +3177,10 @@ mod tests {
                 let is_apng = name.starts_with("apng_");
                 if is_apng {
                     // Decode as APNG
-                    match crate::decode::decode_apng(
-                        data,
-                        &crate::decode::PngDecodeConfig::none(),
-                        None,
-                    ) {
+                    match crate::decode::PngDecoderConfig::unlimited()
+                        .decode_request()
+                        .decode_apng(data)
+                    {
                         Ok(result) => {
                             assert!(
                                 !result.frames.is_empty(),
@@ -3172,7 +3193,11 @@ mod tests {
                     }
                 } else {
                     // Decode as static PNG
-                    match decode_png(data, &crate::decode::PngDecodeConfig::none(), &Unstoppable) {
+                    match decode_png(
+                        data,
+                        &crate::decode::PngDecoderConfig::unlimited(),
+                        &Unstoppable,
+                    ) {
                         Ok(output) => {
                             assert!(
                                 output.info.width > 0 && output.info.height > 0,
@@ -3212,20 +3237,17 @@ mod tests {
         let img = ImgVec::new(pixels, 8, 8);
 
         // Encode once (at default effort)
-        let encoded = crate::encode::encode_rgba8(
+        let encoded = crate::encode::encode(
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
                 .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default(),
-            None,
         )
         .unwrap();
 
         let report = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
             // Decode with each SIMD tier permutation
             let result = decode_png(
-                &encoded,
-                &crate::decode::PngDecodeConfig::none(),
+                encoded.data(),
+                &crate::decode::PngDecoderConfig::unlimited(),
                 &Unstoppable,
             );
             let output = result.unwrap_or_else(|e| {
@@ -3241,7 +3263,11 @@ mod tests {
 
     #[test]
     fn decode_empty_data_errors() {
-        let result = decode_png(&[], &crate::decode::PngDecodeConfig::none(), &Unstoppable);
+        let result = decode_png(
+            &[],
+            &crate::decode::PngDecoderConfig::unlimited(),
+            &Unstoppable,
+        );
         assert!(result.is_err());
     }
 
@@ -3249,7 +3275,7 @@ mod tests {
     fn decode_truncated_signature_errors() {
         let result = decode_png(
             &[0x89, 0x50, 0x4E],
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(result.is_err());
@@ -3259,7 +3285,7 @@ mod tests {
     fn decode_valid_signature_but_no_ihdr() {
         let result = decode_png(
             &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
-            &crate::decode::PngDecodeConfig::none(),
+            &crate::decode::PngDecoderConfig::unlimited(),
             &Unstoppable,
         );
         assert!(result.is_err());
@@ -3276,15 +3302,15 @@ mod tests {
         // Encode a small image and probe it
         let pixels: Vec<Rgb<u8>> = vec![Rgb { r: 0, g: 0, b: 0 }; 4];
         let img = imgref::Img::new(pixels, 2, 2);
-        let encoded = crate::encode::encode_rgb8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Fastest),
-            None,
-        )
-        .unwrap();
-        let info = probe_png(&encoded).unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Fastest)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
+        let info = probe_png(encoded.data()).unwrap();
         assert_eq!(info.width, 2);
         assert_eq!(info.height, 2);
     }
@@ -3296,18 +3322,17 @@ mod tests {
         // Use values with nonzero low byte to prevent 16→8 reduction
         let pixels: Vec<rgb::Gray<u16>> = (0..16).map(|i| rgb::Gray(i * 4096 + 1)).collect();
         let img = imgref::Img::new(pixels.clone(), 4, 4);
-        let encoded = crate::encode::encode_gray16(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
-                .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3327,17 +3352,17 @@ mod tests {
             })
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
-        let encoded = crate::encode::encode_rgb16(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3356,18 +3381,17 @@ mod tests {
             })
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
-        let encoded = crate::encode::encode_rgba16(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3382,18 +3406,17 @@ mod tests {
     fn roundtrip_gray8_strict() {
         let pixels: Vec<Gray<u8>> = (0..16).map(|i| Gray((i * 16) as u8)).collect();
         let img = imgref::Img::new(pixels, 4, 4);
-        let encoded = crate::encode::encode_gray8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
-                .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::GRAY_SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3411,17 +3434,17 @@ mod tests {
             })
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
-        let encoded = crate::encode::encode_rgb8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3439,18 +3462,17 @@ mod tests {
             })
             .collect();
         let img = imgref::Img::new(pixels, 4, 4);
-        let encoded = crate::encode::encode_rgba8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default()
-                .with_compression(crate::types::Compression::Balanced),
-            None,
-        )
-        .unwrap();
+        let encoded = crate::encode::PngEncoderConfig::default()
+            .with_compression(crate::types::Compression::Balanced)
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                    .unwrap(),
+            )
+            .unwrap();
         let decoded = decode_png(
-            &encoded,
-            &crate::decode::PngDecodeConfig::strict(),
+            encoded.data(),
+            &crate::decode::PngDecoderConfig::strict(),
             &Unstoppable,
         )
         .unwrap();
@@ -3478,21 +3500,20 @@ mod tests {
             .spawn(|| {
                 let pixels: Vec<Gray<u8>> = (0..64).map(|i| Gray((i * 4) as u8)).collect();
                 let img = imgref::Img::new(pixels, 8, 8);
-                let encoded = crate::encode::encode_gray8(
-                    zenpixels::PixelView::from_imgref(
-                        img.as_ref(),
-                        zenpixels::ColorSpace::GRAY_SRGB,
+                let encoded = crate::encode::PngEncoderConfig::default()
+                    .with_compression(crate::types::Compression::Maniac)
+                    .encode_request()
+                    .encode(
+                        zenpixels::PixelView::from_imgref(
+                            img.as_ref(),
+                            zenpixels::ColorSpace::GRAY_SRGB,
+                        )
+                        .unwrap(),
                     )
-                    .unwrap(),
-                    None,
-                    &crate::encode::EncodeConfig::default()
-                        .with_compression(crate::types::Compression::Maniac),
-                    None,
-                )
-                .unwrap();
+                    .unwrap();
                 let decoded = decode_png(
-                    &encoded,
-                    &crate::decode::PngDecodeConfig::strict(),
+                    encoded.data(),
+                    &crate::decode::PngDecoderConfig::strict(),
                     &Unstoppable,
                 )
                 .unwrap();
@@ -3509,15 +3530,15 @@ mod tests {
 
     #[test]
     fn decode_config_builders_chain() {
-        let config = crate::decode::PngDecodeConfig::none()
+        let config = crate::decode::PngDecoderConfig::unlimited()
             .with_max_pixels(1000)
             .with_max_memory(50000)
             .with_skip_decompression_checksum(false)
             .with_skip_critical_chunk_crc(false);
-        assert_eq!(config.max_pixels, Some(1000));
-        assert_eq!(config.max_memory_bytes, Some(50000));
-        assert!(!config.skip_decompression_checksum);
-        assert!(!config.skip_critical_chunk_crc);
+        assert_eq!(config.max_pixels(), Some(1000));
+        assert_eq!(config.max_memory_bytes(), Some(50000));
+        assert!(!config.skip_decompression_checksum());
+        assert!(!config.skip_critical_chunk_crc());
     }
 
     // ── build_png_info covers metadata paths ────────────────────────

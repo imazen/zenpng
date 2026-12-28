@@ -9,8 +9,8 @@ use std::time::Instant;
 use rgb::Rgba;
 
 use zenpng::{
-    ApngEncodeConfig, ApngEncodeParams, ApngFrameInput, QualityGate, ZenquantQuantizer,
-    encode_apng_auto,
+    ApngFrameInput, PngDecoderConfig, PngEncoderConfig, QualityGate, QuantizeQuality,
+    ZenquantQuantizer,
 };
 
 fn sample_files(dir: &Path, n: usize) -> Vec<std::path::PathBuf> {
@@ -76,7 +76,10 @@ fn load_corpus() -> Vec<DecodedApng> {
             Ok(d) => d,
             Err(_) => continue,
         };
-        let decoded = match zenpng::decode_apng(&data, &zenpng::PngDecodeConfig::none(), None) {
+        let decoded = match PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&data)
+        {
             Ok(d) => d,
             Err(_) => continue,
         };
@@ -166,7 +169,7 @@ fn bench_corpus(
     corpus: &[DecodedApng],
     quantizer: &dyn zenpng::Quantizer,
 ) -> Vec<PerFileResult> {
-    let config = ApngEncodeConfig::default();
+    let config = PngEncoderConfig::default();
     let gate = QualityGate::MaxDeltaE(0.05);
     let mut results = Vec::new();
 
@@ -191,14 +194,10 @@ fn bench_corpus(
             .collect();
 
         let start = Instant::now();
-        let apng_params = ApngEncodeParams {
-            frames: &frames,
-            config: &config,
-            quantizer,
-            metadata: None,
-            pulse: None,
-        };
-        let result = match encode_apng_auto(&apng_params, gate) {
+        let result = match config
+            .encode_request()
+            .encode_apng_auto(&frames, 0, quantizer, gate)
+        {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("  {}: error: {}", item.name, e);
@@ -209,10 +208,10 @@ fn bench_corpus(
 
         results.push(PerFileResult {
             name: item.name.clone(),
-            size: result.data.len(),
+            size: result.data().len(),
             time_us: elapsed,
-            indexed: result.indexed,
-            delta_e: result.quality_loss,
+            indexed: result.is_indexed(),
+            delta_e: result.quality_loss().unwrap_or(0.0),
         });
     }
 
@@ -234,9 +233,7 @@ fn main() {
     );
 
     let q_default = ZenquantQuantizer::new();
-    let q_no_dither = ZenquantQuantizer::from_config(
-        zenquant::QuantizeConfig::new(zenquant::OutputFormat::Png)._with_no_dither(),
-    );
+    let q_no_dither = ZenquantQuantizer::new().with_quality(QuantizeQuality::Fast);
 
     eprintln!("\nBenchmarking floyd-steinberg...");
     let fs_results = bench_corpus("floyd-steinberg", &corpus, &q_default);

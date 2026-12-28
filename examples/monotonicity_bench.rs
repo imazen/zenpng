@@ -152,58 +152,58 @@ struct ImageData {
 }
 
 fn encode_image(img: &ImageData, effort: u32) -> Vec<u8> {
-    use zenpng::{Compression, EncodeConfig};
+    use zenpng::{Compression, PngEncoderConfig};
 
-    let config = EncodeConfig::default().with_compression(Compression::Effort(effort));
+    let config = PngEncoderConfig::default().with_compression(Compression::Effort(effort));
 
     match img.bpp {
         3 => {
             let pixels: &[rgb::Rgb<u8>] = bytemuck::cast_slice(&img.pixels);
             let imgref = imgref::Img::new(pixels, img.width, img.height);
-            zenpng::encode_rgb8(
-                zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
-                None,
-                &config,
-                None,
-            )
-            .expect("encode failed")
+            config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
+                )
+                .expect("encode failed")
+                .into_vec()
         }
         4 => {
             let pixels: &[rgb::Rgba<u8>] = bytemuck::cast_slice(&img.pixels);
             let imgref = imgref::Img::new(pixels, img.width, img.height);
-            zenpng::encode_rgba8(
-                zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB_ALPHA)
-                    .unwrap(),
-                None,
-                &config,
-                None,
-            )
-            .expect("encode failed")
+            config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB_ALPHA)
+                        .unwrap(),
+                )
+                .expect("encode failed")
+                .into_vec()
         }
         1 => {
             // Grayscale: expand to RGB for now
             let rgb_pixels: Vec<u8> = img.pixels.iter().flat_map(|&g| [g, g, g]).collect();
             let pixels: &[rgb::Rgb<u8>] = bytemuck::cast_slice(&rgb_pixels);
             let imgref = imgref::Img::new(pixels, img.width, img.height);
-            zenpng::encode_rgb8(
-                zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
-                None,
-                &config,
-                None,
-            )
-            .expect("encode failed")
+            config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
+                )
+                .expect("encode failed")
+                .into_vec()
         }
         _ => {
             // Fallback: treat as RGB
             let pixels: &[rgb::Rgb<u8>] = bytemuck::cast_slice(&img.pixels);
             let imgref = imgref::Img::new(pixels, img.width, img.height);
-            zenpng::encode_rgb8(
-                zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
-                None,
-                &config,
-                None,
-            )
-            .expect("encode failed")
+            config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(imgref, zenpixels::ColorSpace::SRGB).unwrap(),
+                )
+                .expect("encode failed")
+                .into_vec()
         }
     }
 }

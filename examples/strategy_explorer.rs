@@ -21,8 +21,10 @@ fn main() {
     });
 
     let source = std::fs::read(&path).unwrap();
-    let decoded =
-        zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).expect("failed to decode");
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .expect("failed to decode");
     let (w, h) = (decoded.info.width as usize, decoded.info.height as usize);
 
     let bpp = decoded.pixels.format().layout().bytes_per_pixel();

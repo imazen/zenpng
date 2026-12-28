@@ -1,5 +1,5 @@
 # zenpng public API — doc(hidden) items and excluded-feature surface
-# excluded features: __expert,_dev
+# excluded features: __expert,__quantette,_dev
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,51 +10,74 @@
 ## summary
 #
 #   pub modules                                 2
-#   pub types (struct/enum/trait/alias)         6
-#   pub consts/statics                          1
+#   pub types (struct/enum/trait/alias)         7
+#   pub consts/statics                         10
 #   free functions                             20
-#   inherent methods                           33
+#   inherent methods                           50
 #   struct fields                              16
-#   trait roster entries (type × trait)        45
+#   trait roster entries (type × trait)        47
 #   auto-trait-complete types                   3
 #
 # per-module pub lines:
-#   (root)                           38
+#   (root)                           62
 #   __bench_scan                     31
-#   detect                            1
+#   detect                            3
 #   internal_params                   6
-#   sweep                             2
+#   sweep                             3
 
-## items (77 lines)
+## items (104 lines)
 
 #[non_exhaustive] pub struct InternalParams [also: internal_params]
+pub const fn QuantetteQuantizer::dithering(&self) -> bool
+pub const fn QuantetteQuantizer::kmeans(&self) -> bool
+pub const fn QuantetteQuantizer::max_colors(&self) -> u16
+pub const fn QuantetteQuantizer::new() -> Self
+pub const fn QuantetteQuantizer::sampling_factor(&self) -> f32
+pub const fn QuantetteQuantizer::with_dithering(self, bool) -> Self
+pub const fn QuantetteQuantizer::with_kmeans(self, bool) -> Self
+pub const fn QuantetteQuantizer::with_max_colors(self, u16) -> Self
+pub const fn QuantetteQuantizer::with_sampling_factor(self, f32) -> Self
 pub const fn __bench_scan::FusedRequest::all() -> Self
+pub fn AncillaryPosition::assert_fields_are_eq(&self)
 pub fn ApngFrameInfo::assert_fields_are_eq(&self)
 pub fn Compression::assert_fields_are_eq(&self)
 pub fn DowncastFlags::assert_fields_are_eq(&self)
-pub fn EncodeConfig::with_internal_params(self, internal_params::InternalParams) -> Self
+pub fn IndexedBitDepth::assert_fields_are_eq(&self)
 pub fn OwnedAncillaryChunk::assert_fields_are_eq(&self)
-pub fn PhaseStat::clone(&self) -> Self
+pub fn Palette::assert_fields_are_eq(&self)
+pub fn PaletteRef<'a>::assert_fields_are_eq(&self)
+pub fn PhaseStat::clone(&self) -> PhaseStat
 pub fn PhaseStat::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn PhaseStats::clone(&self) -> Self
-pub fn PhaseStats::default() -> Self
+pub fn PhaseStats::clone(&self) -> PhaseStats
+pub fn PhaseStats::default() -> PhaseStats
 pub fn PhaseStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn PhysUnit::assert_fields_are_eq(&self)
 pub fn PngBackground::assert_fields_are_eq(&self)
 pub fn PngChromaticities::assert_fields_are_eq(&self)
 pub fn PngCustomParams::assert_fields_are_eq(&self)
+pub fn PngEncoderConfig::with_internal_params(self, internal_params::InternalParams) -> Self
 pub fn PngTime::assert_fields_are_eq(&self)
 pub fn PngWarning::assert_fields_are_eq(&self)
+pub fn QuantetteQuantizer::clone(&self) -> QuantetteQuantizer
+pub fn QuantetteQuantizer::default() -> Self
+pub fn QuantetteQuantizer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn QuantetteQuantizer::name(&self) -> &str
+pub fn QuantetteQuantizer::quantize_multi_frame(&self, &[zenpixels::pixel::view::PixelView<'_>], core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<MultiFrameOutput, whereat::at::At<PngError>>
+pub fn QuantetteQuantizer::quantize_rgba(&self, zenpixels::pixel::view::PixelView<'_>, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<QuantizeOutput, whereat::at::At<PngError>>
+pub fn QuantetteQuantizer::with_quality_metrics(&self) -> core::option::Option<alloc::boxed::Box<dyn Quantizer>>
+pub fn QuantetteQuantizer::without_quality_metrics(&self) -> core::option::Option<alloc::boxed::Box<dyn Quantizer>>
+pub fn QuantizeQuality::assert_fields_are_eq(&self)
 pub fn SignificantBits::assert_fields_are_eq(&self)
 pub fn TextChunk::assert_fields_are_eq(&self)
 pub fn __bench_scan::FusedRequest::assert_fields_are_eq(&self)
-pub fn __bench_scan::FusedRequest::clone(&self) -> Self
-pub fn __bench_scan::FusedRequest::default() -> Self
-pub fn __bench_scan::FusedRequest::eq(&self, &Self) -> bool
+pub fn __bench_scan::FusedRequest::clone(&self) -> __bench_scan::FusedRequest
+pub fn __bench_scan::FusedRequest::default() -> __bench_scan::FusedRequest
+pub fn __bench_scan::FusedRequest::eq(&self, &__bench_scan::FusedRequest) -> bool
 pub fn __bench_scan::FusedRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn __bench_scan::FusedResult::assert_fields_are_eq(&self)
-pub fn __bench_scan::FusedResult::clone(&self) -> Self
-pub fn __bench_scan::FusedResult::default() -> Self
-pub fn __bench_scan::FusedResult::eq(&self, &Self) -> bool
+pub fn __bench_scan::FusedResult::clone(&self) -> __bench_scan::FusedResult
+pub fn __bench_scan::FusedResult::default() -> __bench_scan::FusedResult
+pub fn __bench_scan::FusedResult::eq(&self, &__bench_scan::FusedResult) -> bool
 pub fn __bench_scan::FusedResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn __bench_scan::alpha_is_binary_rgba8(&[u8]) -> bool
 pub fn __bench_scan::bit_replication_lossless_be16(&[u8]) -> bool
@@ -74,18 +97,22 @@ pub fn __idot_stats() -> (usize, usize)
 pub fn __pipeline_runs() -> usize
 pub fn __set_idot_min_bytes(usize)
 pub fn __set_pipeline_min_bytes(usize)
+pub fn detect::ColorType::assert_fields_are_eq(&self)
+pub fn detect::ProbeError::assert_fields_are_eq(&self)
 pub fn detect::Recommendation::assert_fields_are_eq(&self)
-pub fn encode_rgb8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
-pub fn encode_rgba8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &EncodeConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
-pub fn internal_params::InternalParams::clone(&self) -> Self
-pub fn internal_params::InternalParams::default() -> Self
+pub fn encode_rgb8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &PngEncoderConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
+pub fn encode_rgba8_with_stats(zenpixels::pixel::view::PixelView<'_>, core::option::Option<&zencodec::metadata::Metadata>, &PngEncoderConfig, core::option::Option<&dyn how_far::pulse::Pulse>) -> core::result::Result<(alloc::vec::Vec<u8>, PhaseStats), whereat::at::At<PngError>>
+pub fn internal_params::InternalParams::clone(&self) -> internal_params::InternalParams
+pub fn internal_params::InternalParams::default() -> internal_params::InternalParams
 pub fn internal_params::InternalParams::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn sweep::QuantBackend::assert_fields_are_eq(&self)
 pub fn sweep::QuantizeSpec::assert_fields_are_eq(&self)
 pub fn sweep::SweepVariant::fingerprint_with_internal_params(&self, internal_params::InternalParams) -> u64
 pub mod __bench_scan
 pub mod internal_params
 pub struct PhaseStat
 pub struct PhaseStats
+pub struct QuantetteQuantizer
 pub struct __bench_scan::FusedRequest
 pub struct __bench_scan::FusedResult
 pub InternalParams::compression: core::option::Option<Compression>
@@ -105,14 +132,17 @@ pub __bench_scan::FusedResult::is_opaque: bool
 pub internal_params::InternalParams::compression: core::option::Option<Compression>
 pub internal_params::InternalParams::parallel: core::option::Option<bool>
 
-## trait impls (22 types)
+## trait impls (27 types)
 
 AncillaryChunk<'a>: TrivialClone
 AncillaryPosition: TrivialClone
 ApngFrameInfo: TrivialClone
 Compression: TrivialClone
+DecodeRequest<'a>: TrivialClone
 DowncastFlags: TrivialClone
-Filter: TrivialClone
+EncodeRequest<'a>: TrivialClone
+IndexedBitDepth: TrivialClone
+PaletteRef<'a>: TrivialClone
 PhaseStat: Clone, Debug
 PhaseStats: Clone, Debug, Default
 PhysUnit: TrivialClone
@@ -120,13 +150,15 @@ PngBackground: TrivialClone
 PngChromaticities: TrivialClone
 PngTime: TrivialClone
 QualityGate: TrivialClone
+QuantetteQuantizer: Clone, Debug, Default, Quantizer
+QuantizeQuality: TrivialClone
 SignificantBits: TrivialClone
-__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
-__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, TrivialClone
+__bench_scan::FusedRequest: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
+__bench_scan::FusedResult: Clone, Copy, Debug, Default, Eq, PartialEq, TrivialClone
 detect::ColorType: TrivialClone
 heuristics::DecodeEstimate: TrivialClone
 heuristics::EncodeEstimate: TrivialClone
-internal_params::InternalParams: Clone, Debug, Default, Forget, Move
+internal_params::InternalParams: Clone, Debug, Default
 sweep::QuantBackend: TrivialClone
 sweep::QuantizeSpec: TrivialClone
 
