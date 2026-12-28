@@ -6,7 +6,7 @@
 use enough::Unstoppable;
 use zencodec::decode::{DecodeJob, DecodeRowSink, DecoderConfig, SinkError, StreamingDecode};
 use zenpixels::{PixelFormat, PixelViewMut};
-use zenpng::{PngDecodeConfig, PngDecoderConfig, decode};
+use zenpng::{PngDecoderConfig, decode};
 
 struct CollectSink(Vec<u8>);
 
@@ -73,8 +73,7 @@ fn push_decoder_rejects_short_image_data_like_decode() {
         ("gray+alpha8 (expander)", png::ColorType::GrayscaleAlpha, 2),
     ] {
         let data = short_png(color, channels, 40, 16);
-        let err = decode(&data, &PngDecodeConfig::default(), None)
-            .expect_err("decode() accepts the short stream");
+        let err = decode(&data).expect_err("decode() accepts the short stream");
         assert!(
             matches!(err.error(), zenpng::PngError::Truncated(_)),
             "{name}: short image data should be Truncated, got {}",
@@ -122,7 +121,7 @@ fn push_decoder_matches_decode_on_every_format() {
             continue;
         }
         let data = std::fs::read(&path).unwrap();
-        let Ok(expected) = decode(&data, &PngDecodeConfig::default(), None) else {
+        let Ok(expected) = decode(&data) else {
             continue; // deliberately broken fixtures
         };
         let mut sink = CollectSink(Vec::new());

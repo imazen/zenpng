@@ -55,14 +55,16 @@ fn main() {
         eprint!("[{}/{}] {short_name} ({} bytes)... ", i + 1, n, source_size);
 
         // Decode APNG
-        let decoded =
-            match zenpng::decode_apng(&source_data, &zenpng::PngDecodeConfig::none(), None) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("SKIP: {e}");
-                    continue;
-                }
-            };
+        let decoded = match zenpng::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(&source_data)
+        {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("SKIP: {e}");
+                continue;
+            }
+        };
 
         let (w, h) = (decoded.info.width, decoded.info.height);
         let frame_count = decoded.frames.len();
@@ -82,22 +84,20 @@ fn main() {
         let mut zenpng_sizes = Vec::with_capacity(levels.len());
 
         for (level_name, comp) in levels.iter() {
-            let config = zenpng::ApngEncodeConfig::default()
-                .with_encode(
-                    zenpng::EncodeConfig::default()
-                        .with_source_color(&decoded.info)
-                        .with_compression(*comp),
-                )
-                .with_num_plays(decoded.num_plays);
+            let config = zenpng::PngEncoderConfig::default()
+                .with_png_metadata(zenpng::PngMetadata::from_info(&decoded.info))
+                .with_compression(*comp);
 
             let start = Instant::now();
-            let encoded = zenpng::encode_apng(&inputs, &config, None, None);
+            let encoded = config
+                .encode_request()
+                .encode_apng(&inputs, decoded.num_plays);
             let elapsed = start.elapsed().as_secs_f64();
 
             match encoded {
                 Ok(data) => {
-                    eprint!("{level_name}={} ", data.len());
-                    zenpng_sizes.push((data.len(), elapsed));
+                    eprint!("{level_name}={} ", data.data().len());
+                    zenpng_sizes.push((data.data().len(), elapsed));
                 }
                 Err(e) => {
                     eprint!("{level_name}=ERR({e}) ");

@@ -424,8 +424,8 @@ fn r3_chunk_after_fctl_must_have_the_frame_data_type() {
     let real = mk(b"fdAT");
     let fake = mk(b"zzZz");
     assert_eq!(frames(&real).len(), 2);
-    let error = zenpng::decode_apng(&fake, &zenpng::PngDecodeConfig::default(), None)
-        .expect_err("private ancillary chunk cannot substitute for fdAT");
+    let error =
+        zenpng::decode_apng(&fake).expect_err("private ancillary chunk cannot substitute for fdAT");
     assert!(error.to_string().contains("frame has no fdAT"), "{error}");
     let inv = inv_with(&fake, None);
     assert_ne!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
@@ -514,7 +514,12 @@ fn r3_untyped_frame_chunk_is_not_frame_data() {
     v.extend(chunk(b"IEND", &[]));
     let inv = inv_with(&v, None);
     assert_ne!(parts_of(&inv, b"zzZz")[0].disposition(), D::ImageData);
-    assert!(zenpng::decode_apng(&v, &zenpng::PngDecodeConfig::strict(), None).is_err());
+    assert!(
+        zenpng::PngDecoderConfig::strict()
+            .decode_request()
+            .decode_apng(&v)
+            .is_err()
+    );
     assert!(!consumed_over(&inv, &v, SECRET), "{inv}");
 }
 

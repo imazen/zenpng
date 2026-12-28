@@ -10,13 +10,16 @@ use std::time::Instant;
 use imgref::ImgVec;
 use rgb::Rgba;
 
-use zenpng::{EncodeConfig, PngDecodeConfig, ZenquantQuantizer, decode, encode_indexed};
+use zenpng::{IndexedImage, Palette, PngDecoderConfig, PngEncoderConfig};
 
 use zenquant::{OutputFormat, Quality, QuantizeConfig};
 
 fn load_png_as_rgba(path: &Path) -> Option<ImgVec<Rgba<u8>>> {
     let data = std::fs::read(path).ok()?;
-    let decoded = decode(&data, &PngDecodeConfig::none(), None).ok()?;
+    let decoded = PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&data)
+        .ok()?;
     let w = decoded.info.width as usize;
     let h = decoded.info.height as usize;
     let rgba_img = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
@@ -49,24 +52,36 @@ struct EncResult {
 }
 
 fn encode_with_config(img: &ImgVec<Rgba<u8>>, quant_config: &QuantizeConfig) -> Option<EncResult> {
-    let enc_config = EncodeConfig::default();
-    let quantizer = ZenquantQuantizer::from_config(quant_config.clone());
+    let enc_config = PngEncoderConfig::default();
+    let rgba_slice: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(img.buf().as_slice());
 
     let start = Instant::now();
-    let data = encode_indexed(
-        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
-        &enc_config,
-        &quantizer,
-        None,
-        None,
-    )
-    .ok()?;
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-
-    // Compute metrics separately for reporting
-    let rgba_slice: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(img.buf().as_slice());
     let result =
         zenquant::quantize_rgba(rgba_slice, img.width(), img.height(), quant_config).ok()?;
+    let rgb_entries: Vec<[u8; 3]> = result
+        .palette_rgba()
+        .iter()
+        .map(|c| [c[0], c[1], c[2]])
+        .collect();
+    let alpha_entries: Vec<u8> = result.palette_rgba().iter().map(|c| c[3]).collect();
+    let palette = Palette::new(rgb_entries).ok()?;
+    let mut indexed = IndexedImage::new(
+        img.width() as u32,
+        img.height() as u32,
+        result.indices(),
+        palette.as_ref(),
+    )
+    .ok()?;
+    if alpha_entries.iter().any(|&a| a < 255) {
+        let trim = alpha_entries
+            .iter()
+            .rposition(|&a| a < 255)
+            .map_or(0, |i| i + 1);
+        indexed = indexed.with_alpha(&alpha_entries[..trim]).ok()?;
+    }
+    let data = enc_config.encode_request().encode_indexed(&indexed).ok()?;
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+
     let mpe_result = zenquant::_internals::compute_mpe_rgba(
         rgba_slice,
         result.palette_rgba(),
@@ -77,7 +92,7 @@ fn encode_with_config(img: &ImgVec<Rgba<u8>>, quant_config: &QuantizeConfig) -> 
     );
 
     Some(EncResult {
-        size: data.len(),
+        size: data.data().len(),
         mpe: Some(mpe_result.score),
         ssim2: Some(mpe_result.ssimulacra2_estimate),
         _elapsed_ms: elapsed_ms,

@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "almost-enough"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a21c2c51df646d0b968287162262608d29a13571cda4e314976c9ff49e99080"
-dependencies = [
- "enough",
-]
-
-[[package]]
 name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -460,9 +451,8 @@ dependencies = [
 
 [[package]]
 name = "zenpng"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
- "almost-enough",
  "archmage",
  "bytemuck",
  "enough",
@@ -497,16 +487,18 @@ dependencies = [
 
 [[package]]
 name = "zenquant"
-version = "0.1.4"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84f60c9265b4f496e3009a6287a250f6aabc3f0eea97626e9395d46cde7aba3e"
+checksum = "20b51e0fe97c7a7abd0da9ac26b0aaac8523a379ef45f89040bf3e732ce13f1b"
 dependencies = [
  "archmage",
  "enough",
  "imgref",
  "linear-srgb",
+ "magemath",
  "magetypes",
  "num-traits",
  "rgb",
  "thiserror",
+ "whereat",
 ]

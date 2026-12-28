@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use zenpixels::SampleType;
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, PngDecodeOutput};
+use zenpng::{Compression, PngDecodeOutput, PngDecoderConfig, PngEncoderConfig};
 
 fn collect_pngs(args: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -58,11 +58,13 @@ fn load(path: &Path) -> Vec<u8> {
 
 fn decode_one(data: &[u8], single_thread: bool) -> PngDecodeOutput {
     let cfg = if single_thread {
-        PngDecodeConfig::default().with_max_threads(1)
+        PngDecoderConfig::default().with_max_threads(1)
     } else {
-        PngDecodeConfig::default()
+        PngDecoderConfig::default()
     };
-    zenpng::decode(data, &cfg, None).unwrap_or_else(|e| panic!("zenpng decode failed: {e}"))
+    cfg.decode_request()
+        .decode(data)
+        .unwrap_or_else(|e| panic!("zenpng decode failed: {e}"))
 }
 
 fn encode_one(out: &PngDecodeOutput, effort: u32) -> Vec<u8> {
@@ -70,11 +72,13 @@ fn encode_one(out: &PngDecodeOutput, effort: u32) -> Vec<u8> {
 }
 
 fn encode_one_cfg(out: &PngDecodeOutput, effort: u32, single_thread: bool) -> Vec<u8> {
-    let cfg = EncodeConfig::default()
+    let cfg = PngEncoderConfig::default()
         .with_compression(Compression::Effort(effort))
         .with_parallel(!single_thread);
-    zenpng::encode(out.pixels.as_view(), None, &cfg, None)
+    cfg.encode_request()
+        .encode(out.pixels.as_view())
         .unwrap_or_else(|e| panic!("zenpng encode failed: {e}"))
+        .into_vec()
 }
 
 /// Decoded samples plus the layout they claim. 16-bit samples are held in
@@ -307,7 +311,7 @@ fn cmd_hash(effort: u32, files: Vec<PathBuf>) {
         h.update(&px);
         h.update(out.info.width.to_le_bytes());
         h.update(out.info.height.to_le_bytes());
-        h.update([out.info.bit_depth, out.info.color_type]);
+        h.update([out.info.bit_depth, out.info.color_type.to_png_byte()]);
         let dhash = full_sha(&h.finalize());
         let ours = zenpng_samples(&out);
         let (theirs, _, _) = png_main_decode(&data);
@@ -317,7 +321,7 @@ fn cmd_hash(effort: u32, files: Vec<PathBuf>) {
             dhash,
             out.info.width,
             out.info.height,
-            out.info.color_type,
+            out.info.color_type.to_png_byte(),
             out.info.bit_depth,
             ours.channels,
             ours.bits,
@@ -436,7 +440,7 @@ fn cmd_pair(args: &[String]) {
             let out = decode_one(data, true);
             h.update(out.info.width.to_le_bytes());
             h.update(out.info.height.to_le_bytes());
-            h.update([out.info.color_type, out.info.bit_depth]);
+            h.update([out.info.color_type.to_png_byte(), out.info.bit_depth]);
             let pixels = out
                 .pixels
                 .as_view()

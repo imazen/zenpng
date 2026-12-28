@@ -107,15 +107,134 @@ impl Compression {
     }
 }
 
-/// PNG row filter strategy.
-///
-/// Currently only automatic multi-strategy selection is supported. The encoder
-/// tries 8 strategies (5 single-filter + 3 adaptive heuristics) and keeps the
-/// smallest result.
+/// Quality preset for lossy palette quantization via [`crate::ZenquantQuantizer`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum Filter {
-    /// Automatic multi-strategy filter selection (recommended).
+pub enum QuantizeQuality {
+    /// Fastest quantization with good visual quality.
+    Fast,
+    /// Balanced speed and perceptual quality (default).
     #[default]
-    Auto,
+    Balanced,
+    /// Highest perceptual quality.
+    Best,
+}
+
+/// Output of a completed PNG / APNG encode operation.
+///
+/// Returned by all one-shot encode entry points ([`crate::encode`],
+/// [`crate::encode_rgba8`], [`crate::encode_rgb8`], [`crate::encode_indexed`],
+/// and [`crate::EncodeRequest`]).
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct EncodedPng {
+    data: alloc::vec::Vec<u8>,
+    indexed: bool,
+    quality_loss: Option<f64>,
+    mpe_score: Option<f32>,
+    ssim2_estimate: Option<f32>,
+    butteraugli_estimate: Option<f32>,
+}
+
+impl EncodedPng {
+    pub(crate) fn new(data: alloc::vec::Vec<u8>, indexed: bool) -> Self {
+        Self {
+            data,
+            indexed,
+            quality_loss: None,
+            mpe_score: None,
+            ssim2_estimate: None,
+            butteraugli_estimate: None,
+        }
+    }
+
+    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
+    pub(crate) fn with_metrics(
+        data: alloc::vec::Vec<u8>,
+        indexed: bool,
+        quality_loss: f64,
+        mpe_score: Option<f32>,
+        ssim2_estimate: Option<f32>,
+        butteraugli_estimate: Option<f32>,
+    ) -> Self {
+        Self {
+            data,
+            indexed,
+            quality_loss: Some(quality_loss),
+            mpe_score,
+            ssim2_estimate,
+            butteraugli_estimate,
+        }
+    }
+
+    /// Encoded PNG bytes.
+    #[inline]
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Length of the encoded PNG in bytes.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Whether the encoded PNG buffer is empty.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Consume this output and return the encoded byte buffer.
+    #[inline]
+    #[must_use]
+    pub fn into_vec(self) -> alloc::vec::Vec<u8> {
+        self.data
+    }
+
+    /// Whether the encoded PNG uses indexed (palette) color (`color_type == 3`).
+    #[inline]
+    #[must_use]
+    pub const fn is_indexed(&self) -> bool {
+        self.indexed
+    }
+
+    /// Mean OKLab ΔE between original and quantized pixels, if computed
+    /// (populated by auto-quantized encodes; `Some(0.0)` for exact palettes).
+    #[inline]
+    #[must_use]
+    pub const fn quality_loss(&self) -> Option<f64> {
+        self.quality_loss
+    }
+
+    /// Masked perceptual error score (lower = better), if computed.
+    #[inline]
+    #[must_use]
+    pub const fn mpe_score(&self) -> Option<f32> {
+        self.mpe_score
+    }
+
+    /// Estimated SSIMULACRA2 score (`0..=100`, higher = better), if computed.
+    #[inline]
+    #[must_use]
+    pub const fn ssim2_estimate(&self) -> Option<f32> {
+        self.ssim2_estimate
+    }
+
+    /// Estimated butteraugli distance (lower = better), if computed.
+    #[inline]
+    #[must_use]
+    pub const fn butteraugli_estimate(&self) -> Option<f32> {
+        self.butteraugli_estimate
+    }
+}
+
+impl AsRef<[u8]> for EncodedPng {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
 }

@@ -1,32 +1,34 @@
 //! PNG encoding and decoding with zencodec trait integration.
 //!
 //! Uses `zenflate` for both compression and decompression, typed pixel buffers
-//! (`zenpixels`), metadata roundtrip (ICC/EXIF/XMP), and optional palette
-//! quantization via `zenquant`.
+//! (`zenpixels`), metadata roundtrip (ICC/EXIF/XMP/PNG chunks), lossless
+//! pre-indexed encoding (`PLTE` + `tRNS`), and optional palette quantization
+//! via `zenquant`.
 //!
 //! # Quick start
 //!
 //! ```no_run
-//! use zenpng::{decode, probe, encode_rgb8, EncodeConfig, PngDecodeConfig};
-//! use zenpixels::{PixelView, PixelFormat};
+//! use zenpng::{decode, encode_rgb8, PngDecoderConfig, PngEncoderConfig};
 //!
-//! // Decode
+//! // Decode (safe defaults: 120 MP / 4 GiB)
 //! let data: &[u8] = &[]; // your PNG bytes
-//! let output = decode(data, &PngDecodeConfig::default(), None)?;
+//! let output = decode(data)?;
 //! println!("{}x{}", output.info.width, output.info.height);
 //!
-//! // Encode
-//! let pixels = PixelView::from_bytes(&[0; 192], 8, 8, PixelFormat::RGB8_SRGB).unwrap();
-//! let encoded = encode_rgb8(pixels, None, &EncodeConfig::default(), None)?;
+//! // Encode RGB8 bytes directly
+//! let encoded = encode_rgb8(8, 8, &[0u8; 192])?;
+//!
+//! // Custom config + per-call request
+//! let strict = PngDecoderConfig::strict().decode_request().decode(encoded.data())?;
+//! let _ = (strict, PngEncoderConfig::default());
 //! # Ok::<(), whereat::At<zenpng::PngError>>(())
 //! ```
 //!
 //! # zencodec traits
 //!
-//! [`PngEncoderConfig`] implements [`zencodec::encode::EncoderConfig`] and [`PngDecoderConfig`]
-//! implements [`zencodec::decode::DecoderConfig`] for use with multi-codec dispatchers.
-//! Note: [`PngDecodeConfig`] (used in the quick start) is the lower-level decode config;
-//! [`PngDecoderConfig`] wraps it for the zencodec trait interface.
+//! [`PngEncoderConfig`] implements [`zencodec::encode::EncoderConfig`] and
+//! [`PngDecoderConfig`] implements [`zencodec::decode::DecoderConfig`] for
+//! multi-codec dispatchers.
 
 #![forbid(unsafe_code)]
 
@@ -50,13 +52,12 @@ mod error;
 mod gamut;
 /// Calibrated encode/decode resource estimation (peak memory + time).
 pub mod heuristics;
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
 mod indexed;
 /// Cross-codec uniformity bundle (`__expert`-gated). Mirrors
 /// `zenjpeg`'s `InternalParams` so external pipelines (calibration
 /// sweeps, picker training) can drive every codec the same way. See
 /// [`internal_params::InternalParams`] and
-/// [`EncodeConfig::with_internal_params`].
+/// [`PngEncoderConfig::with_internal_params`].
 #[cfg(feature = "__expert")]
 pub mod internal_params;
 #[cfg(feature = "inventory")]
@@ -80,40 +81,35 @@ pub use crate::chunk::{
 };
 pub use codec::{
     PngAnimationFrameDecoder, PngAnimationFrameEncoder, PngCustomParams, PngDecodeJob, PngDecoder,
-    PngDecoderConfig, PngEncodeJob, PngEncoder, PngEncoderConfig, PngRowEncoder,
+    PngEncodeJob, PngEncoder, PngRowEncoder,
 };
-#[allow(deprecated)]
-pub use decode::PngLimits;
 pub use decode::{
-    ApngDecodeOutput, ApngFrame, ApngFrameInfo, PhysUnit, PngBackground, PngChromaticities,
-    PngDecodeConfig, PngDecodeOutput, PngInfo, PngTime, PngWarning, SignificantBits, TextChunk,
-    decode, decode_apng, probe,
+    ApngDecodeOutput, ApngFrame, ApngFrameInfo, DecodeRequest, DecoderConfig, PhysUnit,
+    PngBackground, PngChromaticities, PngDecodeOutput, PngDecoderConfig, PngInfo, PngTime,
+    PngWarning, SignificantBits, TextChunk, decode, decode_apng, decode_rgba8, probe,
 };
+pub use detect::ColorType;
 pub use encode::{
-    ApngEncodeConfig, ApngFrameInput, DowncastFlags, EncodeConfig, encode, encode_apng,
-    encode_gray8, encode_gray16, encode_rgb8, encode_rgb16, encode_rgba8, encode_rgba16,
+    ApngFrameInput, DowncastFlags, EncodeRequest, EncoderConfig, PngEncoderConfig, encode,
+    encode_indexed, encode_rgb8, encode_rgba8,
 };
+pub use encoder::metadata::PngMetadata;
 pub use error::PngError;
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
-pub use indexed::{
-    ApngEncodeParams, AutoEncodeResult, QualityGate, encode_apng_auto, encode_apng_indexed,
-    encode_auto, encode_indexed,
-};
+pub use indexed::{IndexedBitDepth, IndexedImage, Palette, PaletteRef, QualityGate};
 #[cfg(feature = "__expert")]
 pub use internal_params::InternalParams;
 #[cfg(feature = "imagequant")]
 pub use quantize::ImagequantQuantizer;
-#[cfg(feature = "quantette")]
+#[cfg(feature = "__quantette")]
+#[doc(hidden)]
 pub use quantize::QuantetteQuantizer;
 #[cfg(feature = "quantize")]
 pub use quantize::ZenquantQuantizer;
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 pub use quantize::default_quantizer;
-pub use quantize::{
-    MultiFrameOutput, QuantizeOutput, Quantizer, available_backends, quantizer_by_name,
-};
+pub use quantize::{MultiFrameOutput, QuantizeOutput, Quantizer};
 
-pub use types::{Compression, Filter};
+pub use types::{Compression, EncodedPng, QuantizeQuality};
 
 #[cfg(feature = "_dev")]
 #[doc(hidden)]

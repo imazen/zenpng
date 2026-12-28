@@ -119,8 +119,8 @@ pub struct PngInfo {
     pub sequence: zencodec::ImageSequence,
     /// Source bit depth per channel (before any transformations).
     pub bit_depth: u8,
-    /// PNG color type from IHDR (0=Grayscale, 2=RGB, 3=Indexed, 4=GrayAlpha, 6=RGBA).
-    pub color_type: u8,
+    /// PNG color type from IHDR.
+    pub color_type: crate::ColorType,
     /// Embedded ICC color profile.
     pub icc_profile: Option<Vec<u8>>,
     /// Embedded EXIF metadata.
@@ -182,11 +182,11 @@ pub struct PngInfo {
     /// reported.
     ///
     /// Empty unless the decode config opted in with
-    /// [`PngDecodeConfig::with_collect_unknown_chunks`]; [`crate::probe`]
+    /// [`PngDecoderConfig::with_collect_unknown_chunks`]; [`crate::probe`]
     /// never fills it. PNG-3 copy policy stays with the caller: after
     /// changes to critical image data, entries may be re-emitted — for
-    /// example through `EncodeConfig::unknown_chunks` — only when
-    /// safe-to-copy, each on its original side of `IDAT`.
+    /// example through [`PngMetadata::with_unknown_chunks`](crate::PngMetadata::with_unknown_chunks)
+    /// — only when safe-to-copy, each on its original side of `IDAT`.
     pub unknown_chunks: Vec<crate::OwnedAncillaryChunk>,
 }
 
@@ -236,86 +236,44 @@ pub struct PngDecodeOutput {
 
 /// Decode configuration for PNG operations.
 ///
-/// Controls resource limits and checksum leniency. The default is safe for
-/// general use: 120 MP pixel count, 4 GiB memory, strict checksums.
+/// Controls resource limits, checksum verification, thread budget, and unknown
+/// chunk collection. Also implements [`zencodec::decode::DecoderConfig`].
 ///
-/// By default, checksums (Adler-32 and CRC-32) are **not** verified for speed.
-/// Use [`PngDecodeConfig::strict()`] to enable checksum verification.
+/// The default is safe for general use: 120 MP pixel count and 4 GiB memory
+/// limits, with fast checksum handling (Adler-32 and critical CRC-32 skipped).
+/// Use [`PngDecoderConfig::strict()`] to verify checksums while retaining the
+/// 120 MP / 4 GiB safety limits.
 ///
 /// # Examples
 ///
 /// ```no_run
-/// use zenpng::PngDecodeConfig;
+/// use zenpng::PngDecoderConfig;
 ///
-/// // Custom config via builder pattern
-/// let config = PngDecodeConfig::default()
-///     .with_max_pixels(1_000_000_000)
-///     .with_skip_decompression_checksum(false); // enable Adler-32 verification
+/// let config = PngDecoderConfig::strict()
+///     .with_max_pixels(100_000_000);
+/// let data: &[u8] = &[];
+/// let output = config.decode_request().decode(data)?;
+/// # Ok::<(), whereat::At<zenpng::PngError>>(())
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
-pub struct PngDecodeConfig {
-    /// Maximum total pixels (width × height). `None` = no limit.
-    pub max_pixels: Option<u64>,
-    /// Maximum memory allocation in bytes. `None` = no limit.
-    pub max_memory_bytes: Option<u64>,
+pub struct PngDecoderConfig {
+    /// Resource limits and threading/allocation preferences (single source of truth).
+    pub(crate) limits: zencodec::ResourceLimits,
     /// Skip zlib Adler-32 checksum verification (still computed for reporting).
-    pub skip_decompression_checksum: bool,
+    pub(crate) skip_decompression_checksum: bool,
     /// Skip CRC verification on critical chunks (IHDR, PLTE, IDAT).
-    pub skip_critical_chunk_crc: bool,
-    /// Thread budget for decoding.
-    ///
-    /// - `0` (default): automatic.
-    /// - `1`: always decode on the calling thread.
-    /// - `N > 1`: at most `N` threads.
-    ///
-    /// PNGs with an `iDOT` segment table (written by Apple software, and by
-    /// zenpng's encoder with
-    /// [`EncodeConfig::with_decode_segments`](crate::EncodeConfig::with_decode_segments))
-    /// decode their segments in parallel when each thread gets about 1 MiB
-    /// of filtered data. Other non-palette images of 8 bits or more inflate
-    /// on a second thread once they are large enough for that to be at
-    /// least 1.3x faster (on x86_64 from 1.7-10 MiB of filtered data by
-    /// format, about 1-1.5 megapixels; elsewhere from 6.75-28 MiB).
-    ///
-    /// The output is byte-identical to a single-threaded decode; any `iDOT`
-    /// segment that does not prove that falls back to the serial decoder.
-    pub max_threads: usize,
-    /// Collect uninterpreted ancillary chunks into
-    /// [`PngInfo::unknown_chunks`]. Default off — see
-    /// [`with_collect_unknown_chunks`](Self::with_collect_unknown_chunks).
-    pub collect_unknown_chunks: bool,
-    /// Caller preference for allocation fallibility, applied per call site.
-    ///
-    /// Internal carrier (`pub(crate)`): the zencodec decode path sets it from
-    /// [`ResourceLimits::prefer_fallible_allocations`](zencodec::ResourceLimits::prefer_fallible_allocations);
-    /// the direct [`decode`] API leaves it
-    /// [`CodecDefault`](zencodec::resources::AllocPreference::CodecDefault), so each
-    /// allocation site keeps its own default (big untrusted buffers fallible,
-    /// small bounded scratch infallible). See [`crate::alloc_util`].
-    pub(crate) alloc_pref: zencodec::resources::AllocPreference,
+    pub(crate) skip_critical_chunk_crc: bool,
+    /// Thread budget for decoding (`0` = automatic, `1` = calling thread only, `N > 1` = cap).
+    pub(crate) max_threads: usize,
+    /// Collect uninterpreted ancillary chunks into [`PngInfo::unknown_chunks`].
+    pub(crate) collect_unknown_chunks: bool,
 }
 
-impl PngDecodeConfig {
-    /// Decode a PNG to packed, straight-alpha sRGB RGBA8 pixels.
-    ///
-    /// This applies the source color interpretation and converts to sRGB.
-    /// For native samples and exact source color metadata, use [`decode`].
-    pub fn decode_rgba8(
-        &self,
-        data: &[u8],
-        pulse: Option<&dyn Pulse>,
-    ) -> crate::error::Result<PixelBuf> {
-        let decoded = decode(data, self, pulse)?;
-        let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
-            .map_err(crate::error::invalid_buffer)?;
-        pulse
-            .unwrap_or(&how_far::NoPulse)
-            .check()
-            .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
-        Ok(rgba)
-    }
+/// Short alias for [`PngDecoderConfig`].
+pub type DecoderConfig = PngDecoderConfig;
 
+impl PngDecoderConfig {
     /// Default maximum pixel count: 120 million.
     ///
     /// Covers all displays through 8K and current camera sensors — 108 MP phone
@@ -328,73 +286,77 @@ impl PngDecodeConfig {
     /// 120 MP × RGBA8 = 480 MB, × RGBA16 = 960 MB — both well within this limit.
     pub const DEFAULT_MAX_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 
-    /// No resource limits, no checksum verification.
-    ///
-    /// # Server safety — removes ALL DoS protection
-    ///
-    /// `max_pixels` and `max_memory_bytes` are `None`, so
-    /// [`decode`](crate::decode) / [`decode_apng`](crate::decode_apng) will try
-    /// to allocate whatever a (possibly malicious) IHDR advertises — bounded
-    /// only by `usize`-overflow rejection — and `decode_apng` accumulates up to
-    /// 65 535 canvas-sized frames with **no** cumulative cap (the per-frame
-    /// memory cap depends on `max_memory_bytes` being `Some`). **Do not hand
-    /// this config untrusted input.** Use [`default`](Self::default)
-    /// (120 MP / 4 GiB) for servers, or set
-    /// [`with_max_pixels`](Self::with_max_pixels) /
-    /// [`with_max_memory`](Self::with_max_memory) explicitly.
+    /// Create a default PNG decoder config (120 MP / 4 GiB limits, fast checksums).
     #[must_use]
-    pub const fn none() -> Self {
+    pub fn new() -> Self {
         Self {
-            max_pixels: None,
-            max_memory_bytes: None,
+            limits: zencodec::ResourceLimits::none()
+                .with_max_pixels(Self::DEFAULT_MAX_PIXELS)
+                .with_max_memory(Self::DEFAULT_MAX_MEMORY),
             skip_decompression_checksum: true,
             skip_critical_chunk_crc: true,
             max_threads: 0,
             collect_unknown_chunks: false,
-            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
         }
     }
 
-    /// Maximum permissiveness: no resource limits, skip all checksums.
+    /// Strict checksums with safe resource limits (120 MP / 4 GiB).
     ///
-    /// Equivalent to [`PngDecodeConfig::none()`] — and carries the same
-    /// **removes-all-DoS-protection** caveat. Not for untrusted input.
+    /// Verifies both zlib Adler-32 and critical chunk CRC-32 while preserving
+    /// default DoS protections.
     #[must_use]
-    pub const fn lenient() -> Self {
-        Self::none()
-    }
-
-    /// Strict checksums: verifies both Adler-32 and CRC-32.
-    ///
-    /// **Note:** "strict" refers only to checksum verification — this config
-    /// still has **no resource limits** (`max_pixels`/`max_memory_bytes` are
-    /// `None`). For untrusted input, start from [`default`](Self::default) or
-    /// add [`with_max_pixels`](Self::with_max_pixels) /
-    /// [`with_max_memory`](Self::with_max_memory).
-    #[must_use]
-    pub const fn strict() -> Self {
+    pub fn strict() -> Self {
         Self {
-            max_pixels: None,
-            max_memory_bytes: None,
+            limits: zencodec::ResourceLimits::none()
+                .with_max_pixels(Self::DEFAULT_MAX_PIXELS)
+                .with_max_memory(Self::DEFAULT_MAX_MEMORY),
             skip_decompression_checksum: false,
             skip_critical_chunk_crc: false,
             max_threads: 0,
             collect_unknown_chunks: false,
-            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
+        }
+    }
+
+    /// No resource limits, no checksum verification.
+    ///
+    /// # Server safety — removes ALL DoS protection
+    ///
+    /// `max_pixels` and `max_memory_bytes` are `None`, so decoding will attempt
+    /// to allocate whatever a (possibly malicious) IHDR advertises — bounded
+    /// only by `usize`-overflow rejection — and `decode_apng` accumulates up to
+    /// 65 535 canvas-sized frames with **no** cumulative cap. **Do not hand
+    /// this config untrusted input.** Use [`default`](Self::default) or
+    /// [`strict`](Self::strict) for servers.
+    #[must_use]
+    pub fn unlimited() -> Self {
+        Self {
+            limits: zencodec::ResourceLimits::none(),
+            skip_decompression_checksum: true,
+            skip_critical_chunk_crc: true,
+            max_threads: 0,
+            collect_unknown_chunks: false,
         }
     }
 
     /// Set maximum pixel count (width × height).
     #[must_use]
-    pub const fn with_max_pixels(mut self, max: u64) -> Self {
-        self.max_pixels = Some(max);
+    pub fn with_max_pixels(mut self, max: u64) -> Self {
+        self.limits = self.limits.with_max_pixels(max);
         self
     }
 
     /// Set maximum memory allocation in bytes.
     #[must_use]
-    pub const fn with_max_memory(mut self, max: u64) -> Self {
-        self.max_memory_bytes = Some(max);
+    pub fn with_max_memory(mut self, max: u64) -> Self {
+        self.limits = self.limits.with_max_memory(max);
+        self
+    }
+
+    /// Enable or disable verification of both Adler-32 and critical chunk CRC-32 checksums.
+    #[must_use]
+    pub const fn with_verify_checksums(mut self, verify: bool) -> Self {
+        self.skip_decompression_checksum = !verify;
+        self.skip_critical_chunk_crc = !verify;
         self
     }
 
@@ -417,11 +379,20 @@ impl PngDecodeConfig {
         self
     }
 
-    /// Set the decode thread budget (see [`max_threads`](Self::max_threads)).
-    /// `1` decodes on the calling thread only.
+    /// Set the decode thread budget (`0` = automatic, `1` = calling thread only, `N > 1` = cap).
     #[must_use]
     pub const fn with_max_threads(mut self, max_threads: usize) -> Self {
         self.max_threads = max_threads;
+        self
+    }
+
+    /// Select sequential or automatic parallel decoding.
+    ///
+    /// A [`ResourceLimits::with_threading`](zencodec::ResourceLimits::with_threading)
+    /// override on a [`PngDecodeJob`](crate::PngDecodeJob) takes precedence when set.
+    #[must_use]
+    pub fn with_threading(mut self, policy: zencodec::ThreadingPolicy) -> Self {
+        self.limits = self.limits.with_threading(policy);
         self
     }
 
@@ -429,15 +400,98 @@ impl PngDecodeConfig {
     /// [`PngInfo::unknown_chunks`].
     ///
     /// Default off: collection keeps a verbatim copy of each uninterpreted
-    /// chunk's payload, so enabling it admits up to roughly one input-size
-    /// of extra allocation that the pixel/memory budgets do not cover — the
-    /// list is moved into `PngInfo`, not cloned, so peak stays a single
-    /// copy. Leave it off for untrusted input unless the extra payload
-    /// storage is wanted. [`crate::probe`] never fills the list.
+    /// chunk's payload. Leave it off for untrusted input unless the extra
+    /// payload storage is wanted. [`crate::probe`] never fills the list.
     #[must_use]
     pub const fn with_collect_unknown_chunks(mut self, collect: bool) -> Self {
         self.collect_unknown_chunks = collect;
         self
+    }
+
+    /// Maximum total pixels (width × height), if configured.
+    #[inline]
+    #[must_use]
+    pub const fn max_pixels(&self) -> Option<u64> {
+        self.limits.max_pixels
+    }
+
+    /// Maximum memory allocation in bytes, if configured.
+    #[inline]
+    #[must_use]
+    pub const fn max_memory_bytes(&self) -> Option<u64> {
+        self.limits.max_memory_bytes
+    }
+
+    /// Whether both Adler-32 and critical chunk CRC-32 checksums are verified.
+    #[inline]
+    #[must_use]
+    pub const fn verify_checksums(&self) -> bool {
+        !self.skip_decompression_checksum && !self.skip_critical_chunk_crc
+    }
+
+    /// Whether zlib Adler-32 checksum verification is skipped.
+    #[inline]
+    #[must_use]
+    pub const fn skip_decompression_checksum(&self) -> bool {
+        self.skip_decompression_checksum
+    }
+
+    /// Whether critical chunk CRC-32 verification is skipped.
+    #[inline]
+    #[must_use]
+    pub const fn skip_critical_chunk_crc(&self) -> bool {
+        self.skip_critical_chunk_crc
+    }
+
+    /// Effective decode thread budget (`0` = automatic, `1` = sequential, `N > 1` = cap).
+    #[inline]
+    #[must_use]
+    pub fn max_threads(&self) -> usize {
+        self.effective_max_threads()
+    }
+
+    /// Whether uninterpreted ancillary chunks are collected into [`PngInfo::unknown_chunks`].
+    #[inline]
+    #[must_use]
+    pub const fn collect_unknown_chunks(&self) -> bool {
+        self.collect_unknown_chunks
+    }
+
+    /// Start a per-call [`DecodeRequest`] borrowing this configuration.
+    #[inline]
+    #[must_use]
+    pub const fn decode_request(&self) -> DecodeRequest<'_> {
+        DecodeRequest::new(self)
+    }
+
+    #[inline]
+    pub(crate) fn alloc_pref(&self) -> zencodec::resources::AllocPreference {
+        self.limits.prefer_fallible_allocations
+    }
+
+    #[inline]
+    pub(crate) fn effective_max_threads(&self) -> usize {
+        if !self.limits.threading().is_parallel() {
+            1
+        } else {
+            self.max_threads
+        }
+    }
+
+    pub(crate) fn with_job_overrides(
+        &self,
+        limits: Option<&zencodec::ResourceLimits>,
+        policy: Option<&zencodec::decode::DecodePolicy>,
+    ) -> Self {
+        let mut cfg = self.clone();
+        if let Some(l) = limits {
+            cfg.limits = *l;
+        }
+        if policy.is_some_and(|p| p.strict == Some(true)) {
+            cfg.skip_critical_chunk_crc = false;
+            cfg.skip_decompression_checksum = false;
+        }
+        cfg
     }
 
     pub(crate) fn validate(
@@ -446,7 +500,7 @@ impl PngDecodeConfig {
         height: u32,
         bytes_per_pixel: u32,
     ) -> crate::error::Result<()> {
-        if let Some(max_px) = self.max_pixels {
+        if let Some(max_px) = self.limits.max_pixels {
             let pixels = width as u64 * height as u64;
             if pixels > max_px {
                 return Err(at!(PngError::LimitExceeded(
@@ -457,7 +511,7 @@ impl PngDecodeConfig {
                 )));
             }
         }
-        if let Some(max_mem) = self.max_memory_bytes {
+        if let Some(max_mem) = self.limits.max_memory_bytes {
             let estimated = width as u64 * height as u64 * bytes_per_pixel as u64;
             if estimated > max_mem {
                 return Err(at!(PngError::LimitExceeded(
@@ -472,38 +526,101 @@ impl PngDecodeConfig {
     }
 }
 
-impl Default for PngDecodeConfig {
+impl Default for PngDecoderConfig {
     fn default() -> Self {
-        Self {
-            max_pixels: Some(Self::DEFAULT_MAX_PIXELS),
-            max_memory_bytes: Some(Self::DEFAULT_MAX_MEMORY),
-            skip_decompression_checksum: true,
-            skip_critical_chunk_crc: true,
-            max_threads: 0,
-            collect_unknown_chunks: false,
-            alloc_pref: zencodec::resources::AllocPreference::CodecDefault,
-        }
+        Self::new()
     }
 }
 
-/// Deprecated: use [`PngDecodeConfig`] instead.
-#[deprecated(note = "renamed to PngDecodeConfig")]
-pub type PngLimits = PngDecodeConfig;
+/// Per-call PNG decode request borrowing a [`PngDecoderConfig`] and optional [`Pulse`].
+#[derive(Clone, Copy)]
+pub struct DecodeRequest<'a> {
+    config: &'a PngDecoderConfig,
+    pulse: Option<&'a dyn Pulse>,
+}
 
-/// Probe PNG metadata without decoding pixels.
+impl<'a> DecodeRequest<'a> {
+    /// Construct a decode request using `config`.
+    #[inline]
+    #[must_use]
+    pub const fn new(config: &'a PngDecoderConfig) -> Self {
+        Self {
+            config,
+            pulse: None,
+        }
+    }
+
+    /// Attach a cooperative cancellation and progress pulse for this call.
+    #[inline]
+    #[must_use]
+    pub const fn with_pulse(mut self, pulse: &'a dyn Pulse) -> Self {
+        self.pulse = Some(pulse);
+        self
+    }
+
+    /// Probe PNG metadata without decoding pixels, honoring this config's CRC policy and pulse.
+    pub fn probe(self, data: &[u8]) -> crate::error::Result<PngInfo> {
+        self.pulse
+            .unwrap_or(&how_far::NoPulse)
+            .check()
+            .map_err(|e| at!(PngError::from(e)))?;
+        crate::decoder::probe_png_with(data, self.config.skip_critical_chunk_crc)
+    }
+
+    /// Decode a PNG to its native pixel format and metadata.
+    pub fn decode(self, data: &[u8]) -> crate::error::Result<PngDecodeOutput> {
+        decode_with(data, self.config, self.pulse)
+    }
+
+    /// Decode a PNG to packed, straight-alpha sRGB RGBA8 pixels.
+    pub fn decode_rgba8(self, data: &[u8]) -> crate::error::Result<PixelBuf> {
+        let decoded = decode_with(data, self.config, self.pulse)?;
+        let rgba = crate::codec::convert_to(&decoded.pixels, zenpixels::PixelFormat::RGBA8_SRGB)
+            .map_err(crate::error::invalid_buffer)?;
+        self.pulse
+            .unwrap_or(&how_far::NoPulse)
+            .check()
+            .map_err(|error| whereat::at!(crate::error::PngError::from(error)))?;
+        Ok(rgba)
+    }
+
+    /// Decode an APNG with full compositing, returning canvas-sized frames.
+    pub fn decode_apng(self, data: &[u8]) -> crate::error::Result<ApngDecodeOutput> {
+        decode_apng_with(data, self.config, self.pulse)
+    }
+}
+
+/// Probe PNG metadata without decoding pixels (default config).
 pub fn probe(data: &[u8]) -> crate::error::Result<PngInfo> {
     crate::decoder::probe_png(data)
 }
 
-/// Decode PNG to pixels.
+/// Decode a PNG to native pixels using default safe limits (120 MP / 4 GiB).
 ///
-/// Preserves 16-bit depth when present in the source. Expands indexed
-/// and sub-8-bit formats to their natural RGB/RGBA/Gray equivalents.
-///
-/// Pass a pulse to report progress and check cancellation between rows, or None.
-pub fn decode(
+/// For custom limits, checksum verification, or cancellation, use
+/// [`PngDecoderConfig::decode_request`].
+pub fn decode(data: &[u8]) -> crate::error::Result<PngDecodeOutput> {
+    PngDecoderConfig::default().decode_request().decode(data)
+}
+
+/// Decode a PNG to packed, straight-alpha sRGB RGBA8 pixels using default safe limits.
+pub fn decode_rgba8(data: &[u8]) -> crate::error::Result<PixelBuf> {
+    PngDecoderConfig::default()
+        .decode_request()
+        .decode_rgba8(data)
+}
+
+/// Decode an APNG with full compositing using default safe limits (120 MP / 4 GiB).
+pub fn decode_apng(data: &[u8]) -> crate::error::Result<ApngDecodeOutput> {
+    PngDecoderConfig::default()
+        .decode_request()
+        .decode_apng(data)
+}
+
+/// Internal decode helper taking explicit config and pulse.
+pub(crate) fn decode_with(
     data: &[u8],
-    config: &PngDecodeConfig,
+    config: &PngDecoderConfig,
     pulse: Option<&dyn Pulse>,
 ) -> crate::error::Result<PngDecodeOutput> {
     let mut output =
@@ -554,15 +671,10 @@ pub struct ApngDecodeOutput {
     pub warnings: Vec<PngWarning>,
 }
 
-/// Decode APNG with full compositing, returning canvas-sized frames.
-///
-/// For non-animated PNGs, returns the single image as frame 0 with delay=0.
-///
-/// Each frame is fully composited (dispose_op and blend_op applied) so callers
-/// get ready-to-display canvas-sized frames.
-pub fn decode_apng(
+/// Internal APNG decode helper taking explicit config and pulse.
+pub(crate) fn decode_apng_with(
     data: &[u8],
-    config: &PngDecodeConfig,
+    config: &PngDecoderConfig,
     pulse: Option<&dyn Pulse>,
 ) -> crate::error::Result<ApngDecodeOutput> {
     let active = pulse.unwrap_or(&how_far::NoPulse);
@@ -572,7 +684,7 @@ pub fn decode_apng(
     let probe_info = crate::decoder::probe_png_with(data, config.skip_critical_chunk_crc)?;
     if !probe_info.sequence.is_animation() {
         // Non-animated PNG: decode normally, wrap as single frame
-        let output = decode(data, config, pulse)?;
+        let output = decode_with(data, config, pulse)?;
         let frame = ApngFrame {
             pixels: output.pixels,
             frame_info: ApngFrameInfo {
@@ -701,7 +813,7 @@ mod tests {
     #[test]
     fn limits_default_rejects_oversized() {
         let png = craft_ihdr_png(65535, 65535, 6, 8);
-        let result = decode(&png, &PngDecodeConfig::default(), None);
+        let result = decode(&png);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -711,9 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn limits_none_skips_checks() {
+    fn limits_unlimited_skips_checks() {
         let png = craft_ihdr_png(65535, 65535, 6, 8);
-        let result = decode(&png, &PngDecodeConfig::none(), None);
+        let result = PngDecoderConfig::unlimited().decode_request().decode(&png);
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(
@@ -725,8 +837,8 @@ mod tests {
     #[test]
     fn limits_custom_pixel_threshold() {
         let png = craft_ihdr_png(100, 100, 6, 8);
-        let config = PngDecodeConfig::none().with_max_pixels(5_000);
-        let result = decode(&png, &config, None);
+        let config = PngDecoderConfig::unlimited().with_max_pixels(5_000);
+        let result = config.decode_request().decode(&png);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err().error(),
@@ -737,8 +849,8 @@ mod tests {
     #[test]
     fn limits_custom_memory_threshold() {
         let png = craft_ihdr_png(100, 100, 6, 8);
-        let config = PngDecodeConfig::none().with_max_memory(20_000);
-        let result = decode(&png, &config, None);
+        let config = PngDecoderConfig::unlimited().with_max_memory(20_000);
+        let result = config.decode_request().decode(&png);
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err().error(),
@@ -748,38 +860,37 @@ mod tests {
 
     #[test]
     fn default_skips_checksums() {
-        let config = PngDecodeConfig::default();
-        assert_eq!(config.max_pixels, Some(120_000_000));
-        assert_eq!(config.max_memory_bytes, Some(4 * 1024 * 1024 * 1024));
-        assert!(config.skip_decompression_checksum);
-        assert!(config.skip_critical_chunk_crc);
+        let config = PngDecoderConfig::default();
+        assert_eq!(config.max_pixels(), Some(120_000_000));
+        assert_eq!(config.max_memory_bytes(), Some(4 * 1024 * 1024 * 1024));
+        assert!(config.skip_decompression_checksum());
+        assert!(config.skip_critical_chunk_crc());
+        assert!(!config.verify_checksums());
     }
 
     #[test]
-    fn none_has_no_limits_and_skips_checksums() {
-        let config = PngDecodeConfig::none();
-        assert!(config.max_pixels.is_none());
-        assert!(config.max_memory_bytes.is_none());
-        assert!(config.skip_decompression_checksum);
-        assert!(config.skip_critical_chunk_crc);
+    fn unlimited_has_no_limits_and_skips_checksums() {
+        let config = PngDecoderConfig::unlimited();
+        assert!(config.max_pixels().is_none());
+        assert!(config.max_memory_bytes().is_none());
+        assert!(config.skip_decompression_checksum());
+        assert!(config.skip_critical_chunk_crc());
     }
 
     #[test]
-    fn lenient_has_no_limits_and_skips_checksums() {
-        let config = PngDecodeConfig::lenient();
-        assert!(config.max_pixels.is_none());
-        assert!(config.max_memory_bytes.is_none());
-        assert!(config.skip_decompression_checksum);
-        assert!(config.skip_critical_chunk_crc);
-    }
-
-    #[test]
-    fn strict_verifies_checksums() {
-        let config = PngDecodeConfig::strict();
-        assert!(config.max_pixels.is_none());
-        assert!(config.max_memory_bytes.is_none());
-        assert!(!config.skip_decompression_checksum);
-        assert!(!config.skip_critical_chunk_crc);
+    fn strict_verifies_checksums_and_keeps_safe_limits() {
+        let config = PngDecoderConfig::strict();
+        assert_eq!(
+            config.max_pixels(),
+            Some(PngDecoderConfig::DEFAULT_MAX_PIXELS)
+        );
+        assert_eq!(
+            config.max_memory_bytes(),
+            Some(PngDecoderConfig::DEFAULT_MAX_MEMORY)
+        );
+        assert!(!config.skip_decompression_checksum());
+        assert!(!config.skip_critical_chunk_crc());
+        assert!(config.verify_checksums());
     }
 
     #[test]
@@ -832,18 +943,18 @@ mod tests {
 
     #[test]
     fn with_skip_decompression_checksum_builder() {
-        let config = PngDecodeConfig::strict().with_skip_decompression_checksum(true);
-        assert!(config.skip_decompression_checksum);
-        let config2 = PngDecodeConfig::none().with_skip_decompression_checksum(false);
-        assert!(!config2.skip_decompression_checksum);
+        let config = PngDecoderConfig::strict().with_skip_decompression_checksum(true);
+        assert!(config.skip_decompression_checksum());
+        let config2 = PngDecoderConfig::unlimited().with_skip_decompression_checksum(false);
+        assert!(!config2.skip_decompression_checksum());
     }
 
     #[test]
     fn with_skip_critical_chunk_crc_builder() {
-        let config = PngDecodeConfig::strict().with_skip_critical_chunk_crc(true);
-        assert!(config.skip_critical_chunk_crc);
-        let config2 = PngDecodeConfig::none().with_skip_critical_chunk_crc(false);
-        assert!(!config2.skip_critical_chunk_crc);
+        let config = PngDecoderConfig::strict().with_skip_critical_chunk_crc(true);
+        assert!(config.skip_critical_chunk_crc());
+        let config2 = PngDecoderConfig::unlimited().with_skip_critical_chunk_crc(false);
+        assert!(!config2.skip_critical_chunk_crc());
     }
 
     // ── Ancillary chunk integration tests via probe() ──────────────
@@ -1030,7 +1141,7 @@ mod tests {
             4,
             4,
         );
-        let config = crate::EncodeConfig::default()
+        let png_meta = crate::PngMetadata::new()
             .with_phys(3780, 3780, PhysUnit::Meter)
             .with_text("Author", "zenpng test")
             .with_text("Comment", "roundtrip")
@@ -1042,16 +1153,17 @@ mod tests {
                 minute: 0,
                 second: 0,
             });
-        let encoded = crate::encode_rgb8(
-            zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
-                .unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap();
+        let config = crate::PngEncoderConfig::default();
+        let encoded = config
+            .encode_request()
+            .with_png_metadata(&png_meta)
+            .encode(
+                zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
-        let info = probe(&encoded).unwrap();
+        let info = probe(encoded.data()).unwrap();
         assert_eq!(info.pixels_per_unit_x, Some(3780));
         assert_eq!(info.pixels_per_unit_y, Some(3780));
         assert_eq!(info.phys_unit, Some(PhysUnit::Meter));
@@ -1075,17 +1187,17 @@ mod tests {
         use rgb::Rgb;
 
         let pixels = ImgVec::new(vec![Rgb { r: 0u8, g: 0, b: 0 }; 4], 2, 2);
-        let config = crate::EncodeConfig::default().with_phys(1, 2, PhysUnit::Unknown);
-        let encoded = crate::encode_rgb8(
-            zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
-                .unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap();
+        let png_meta = crate::PngMetadata::new().with_phys(1, 2, PhysUnit::Unknown);
+        let encoded = crate::PngEncoderConfig::default()
+            .encode_request()
+            .with_png_metadata(&png_meta)
+            .encode(
+                zenpixels::PixelView::from_imgref(pixels.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
 
-        let info = probe(&encoded).unwrap();
+        let info = probe(encoded.data()).unwrap();
         assert_eq!(info.pixels_per_unit_x, Some(1));
         assert_eq!(info.pixels_per_unit_y, Some(2));
         assert_eq!(info.phys_unit, Some(PhysUnit::Unknown));

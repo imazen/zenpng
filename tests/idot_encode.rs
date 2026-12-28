@@ -6,7 +6,7 @@
 
 use imgref::ImgVec;
 use rgb::Rgba;
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgba8};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};
 
 /// Varied RGBA content: blocky gradients plus a noise band (not trivially
 /// compressible, exercises every filter).
@@ -74,30 +74,27 @@ fn rgba_bytes(img: &ImgVec<Rgba<u8>>) -> Vec<u8> {
         .collect()
 }
 
+fn encode_rgba_with(img: &ImgVec<Rgba<u8>>, cfg: &PngEncoderConfig) -> Vec<u8> {
+    cfg.encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+                .unwrap(),
+        )
+        .unwrap()
+        .into_vec()
+}
+
 #[test]
 fn segment_count_follows_size_rule() {
     // 600x400 RGBA ~= 0.96 MB filtered: under the 2 MiB floor, no iDOT.
     let small = image(600, 400);
-    let cfg = EncodeConfig::default().with_decode_segments(8);
-    let png = encode_rgba8(
-        zenpixels::PixelView::from_imgref(small.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-            .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+    let cfg = PngEncoderConfig::default().with_decode_segments(8);
+    let png = encode_rgba_with(&small, &cfg);
     assert!(idot_table(&png).is_none());
 
     // 1024x700 RGBA ~= 2.87 MB: two workers' worth, so 8 requested -> 2.
     let big = image(1024, 700);
-    let png = encode_rgba8(
-        zenpixels::PixelView::from_imgref(big.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+    let png = encode_rgba_with(&big, &cfg);
     let t = idot_table(&png).expect("iDOT expected");
     assert_eq!(t.len(), 2);
     assert_eq!((t[0].0, t[0].1, t[1].0, t[1].1), (0, 350, 350, 350));
@@ -111,24 +108,10 @@ fn segment_count_follows_size_rule() {
 fn zero_or_one_segment_leaves_output_unchanged() {
     let img = image(1024, 700);
     for effort in [1u32, 7] {
-        let base = EncodeConfig::default().with_compression(Compression::Effort(effort));
-        let a = encode_rgba8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                .unwrap(),
-            None,
-            &base,
-            None,
-        )
-        .unwrap();
+        let base = PngEncoderConfig::default().with_compression(Compression::Effort(effort));
+        let a = encode_rgba_with(&img, &base);
         for n in [0u32, 1] {
-            let b = encode_rgba8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                    .unwrap(),
-                None,
-                &base.clone().with_decode_segments(n),
-                None,
-            )
-            .unwrap();
+            let b = encode_rgba_with(&img, &base.clone().with_decode_segments(n));
             assert_eq!(a, b, "effort {effort}, segments {n}");
         }
     }
@@ -141,17 +124,10 @@ fn segmented_output_roundtrips_everywhere() {
     let src = rgba_bytes(&img);
     for effort in [1u32, 7, 13] {
         for n in [2u32, 3, 8] {
-            let cfg = EncodeConfig::default()
+            let cfg = PngEncoderConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(n);
-            let png = encode_rgba8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                    .unwrap(),
-                None,
-                &cfg,
-                None,
-            )
-            .unwrap();
+            let png = encode_rgba_with(&img, &cfg);
             let table = idot_table(&png).expect("iDOT expected");
             assert!(
                 table.len() >= 2 && table.len() <= n as usize,
@@ -170,9 +146,16 @@ fn segmented_output_roundtrips_everywhere() {
             // zenpng serial and parallel.
             #[cfg(feature = "_dev")]
             let before = zenpng::__idot_stats();
-            let serial =
-                decode(&png, &PngDecodeConfig::strict().with_max_threads(1), None).unwrap();
-            let par = decode(&png, &PngDecodeConfig::strict().with_max_threads(0), None).unwrap();
+            let serial = PngDecoderConfig::strict()
+                .with_max_threads(1)
+                .decode_request()
+                .decode(&png)
+                .unwrap();
+            let par = PngDecoderConfig::strict()
+                .with_max_threads(0)
+                .decode_request()
+                .decode(&png)
+                .unwrap();
             assert_eq!(
                 serial
                     .pixels
@@ -205,16 +188,10 @@ fn segmented_output_roundtrips_everywhere() {
 #[test]
 fn effort_zero_stays_unsegmented() {
     let img = image(1024, 700);
-    let cfg = EncodeConfig::default()
+    let cfg = PngEncoderConfig::default()
         .with_compression(Compression::None)
         .with_decode_segments(4);
-    let png = encode_rgba8(
-        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA).unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+    let png = encode_rgba_with(&img, &cfg);
     assert!(idot_table(&png).is_none());
 }
 
@@ -229,19 +206,12 @@ fn parallel_strip_segments_roundtrip_everywhere() {
     for effort in [1u32, 2, 7, 13] {
         let mut outs = Vec::new();
         for threads in [2usize, 8] {
-            let mut cfg = EncodeConfig::default()
+            let cfg = PngEncoderConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(3)
-                .with_parallel(true);
-            cfg.max_threads = threads;
-            let png = encode_rgba8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                    .unwrap(),
-                None,
-                &cfg,
-                None,
-            )
-            .unwrap();
+                .with_parallel(true)
+                .with_max_threads(threads);
+            let png = encode_rgba_with(&img, &cfg);
             let table = idot_table(&png).expect("iDOT expected");
             assert_eq!(table.len(), 3, "effort {effort}");
             assert_eq!(table.iter().map(|t| t.1).sum::<u32>(), 1400);
@@ -249,7 +219,11 @@ fn parallel_strip_segments_roundtrip_everywhere() {
             #[cfg(feature = "_dev")]
             let before = zenpng::__idot_stats();
             for t in [1, 0] {
-                let d = decode(&png, &PngDecodeConfig::strict().with_max_threads(t), None).unwrap();
+                let d = PngDecoderConfig::strict()
+                    .with_max_threads(t)
+                    .decode_request()
+                    .decode(&png)
+                    .unwrap();
                 assert_eq!(
                     d.pixels
                         .as_view()
@@ -272,16 +246,12 @@ fn parallel_strip_segments_roundtrip_everywhere() {
             outs.push(png);
         }
         assert_eq!(outs[0], outs[1], "effort {effort}: depends on thread count");
-        let serial = encode_rgba8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
-                .unwrap(),
-            None,
-            &EncodeConfig::default()
+        let serial = encode_rgba_with(
+            &img,
+            &PngEncoderConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(3),
-            None,
-        )
-        .unwrap();
+        );
         let growth = outs[0].len() as f64 / serial.len() as f64;
         assert!(
             growth < 1.02,

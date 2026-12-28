@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use zenpng::{PngDecodeConfig, decode};
+use zenpng::PngDecoderConfig;
 
 #[path = "../tests/common/imageio.rs"]
 mod imageio;
@@ -94,9 +94,15 @@ fn main() {
             continue;
         };
         let data = std::fs::read(&path).unwrap();
-        let serial = decode(&data, &PngDecodeConfig::default().with_max_threads(1), None);
+        let serial = PngDecoderConfig::default()
+            .with_max_threads(1)
+            .decode_request()
+            .decode(&data);
         zenpng::__set_idot_min_bytes(1);
-        let par = decode(&data, &PngDecodeConfig::default().with_max_threads(0), None);
+        let par = PngDecoderConfig::default()
+            .with_max_threads(0)
+            .decode_request()
+            .decode(&data);
         zenpng::__set_idot_min_bytes(0);
         let par_eq = match (&serial, &par) {
             (Ok(s), Ok(p)) => {

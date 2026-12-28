@@ -114,11 +114,11 @@ fn native_zero_denominator_means_centiseconds_without_rounding() {
             30000,
         ),
     ];
-    let config = zenpng::ApngEncodeConfig::default();
-    let encoded = zenpng::encode_apng(&frames, &config, None, None).unwrap();
+    let config = PngEncoderConfig::default();
+    let encoded = config.encode_request().encode_apng(&frames, 0).unwrap();
     let mut decoder = PngDecoderConfig::new()
         .job()
-        .animation_frame_decoder(Cow::Borrowed(&encoded), &[])
+        .animation_frame_decoder(Cow::Borrowed(encoded.data()), &[])
         .unwrap();
     assert_eq!(
         decoder.render_next_frame(None).unwrap().unwrap().duration(),

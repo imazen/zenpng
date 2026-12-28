@@ -21,7 +21,7 @@ fn main() {
     let source = std::fs::read(&path).expect("read");
     // DECODE_THREADS: decoder max_threads (default 1, single-threaded).
     let threads = std::env::var("DECODE_THREADS").map_or(1, |t| t.parse().unwrap());
-    let config = zenpng::PngDecodeConfig::none().with_max_threads(threads);
+    let config = zenpng::PngDecoderConfig::unlimited().with_max_threads(threads);
     let with = std::env::var("DECODE_WITH").unwrap_or_default();
     let with_png = with == "png";
     let decode = |data: &[u8]| -> usize {
@@ -57,7 +57,7 @@ fn main() {
             std::hint::black_box(&buf);
             info.buffer_size()
         } else {
-            let d = zenpng::decode(data, &config, None).unwrap();
+            let d = config.decode_request().decode(data).unwrap();
             std::hint::black_box(&d);
             d.pixels.format().layout().bytes_per_pixel()
                 * d.info.width as usize

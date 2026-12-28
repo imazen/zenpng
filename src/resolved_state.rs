@@ -2,7 +2,7 @@
 
 use core::hash::{Hash, Hasher};
 
-use crate::EncodeConfig;
+use crate::PngEncoderConfig;
 
 #[derive(Clone, Copy, Hash)]
 pub(crate) enum PaletteBackend {
@@ -18,7 +18,7 @@ impl PaletteBackend {
             Some(Self::Zenquant)
         } else if cfg!(feature = "imagequant") {
             Some(Self::Imagequant)
-        } else if cfg!(feature = "quantette") {
+        } else if cfg!(feature = "__quantette") {
             Some(Self::Quantette)
         } else {
             None
@@ -41,13 +41,13 @@ pub(crate) enum PaletteMode {
 }
 
 pub(crate) struct ResolvedState<'a> {
-    config: &'a EncodeConfig,
+    config: &'a PngEncoderConfig,
     effort: u32,
     palette: PaletteMode,
 }
 
 impl<'a> ResolvedState<'a> {
-    pub(crate) fn new(config: &'a EncodeConfig, effort: u32, palette: PaletteMode) -> Self {
+    pub(crate) fn new(config: &'a PngEncoderConfig, effort: u32, palette: PaletteMode) -> Self {
         Self {
             config,
             effort,
@@ -72,11 +72,14 @@ impl<'a> ResolvedState<'a> {
 
     /// An explicit experimental override may supply a domain-tagged suffix.
     pub(crate) fn fingerprint_with(&self, extension: impl Hash) -> u64 {
-        let EncodeConfig {
-            compression: _,
-            filter,
-            parallel: _,
+        let PngEncoderConfig {
             preserve_transparent_rgb,
+            near_lossless_bits,
+            downcast,
+            png_metadata,
+            ..
+        } = self.config;
+        let crate::PngMetadata {
             source_gamma,
             srgb_intent,
             chromaticities,
@@ -85,23 +88,17 @@ impl<'a> ResolvedState<'a> {
             content_light_level_raw,
             mastering_display,
             mastering_display_raw,
-            near_lossless_bits,
-            max_threads: _,
             pixels_per_unit_x,
             pixels_per_unit_y,
             phys_unit,
             text_chunks,
             last_modified,
-            decode_segments: _,
-            downcast,
             unknown_chunks,
-            ..
-        } = self.config;
+        } = png_metadata;
 
         let mut hash = Fnv64(0xcbf2_9ce4_8422_2325);
         self.effort.hash(&mut hash);
         crate::encoder::compress::uses_zopfli(self.effort).hash(&mut hash);
-        filter.hash(&mut hash);
         downcast.hash(&mut hash);
         preserve_transparent_rgb.hash(&mut hash);
         near_lossless_bits.hash(&mut hash);
@@ -139,12 +136,11 @@ impl<'a> ResolvedState<'a> {
         phys_unit.hash(&mut hash);
         last_modified.hash(&mut hash);
 
-        // The writer always emits uncompressed text. The `compressed` flag
-        // records the source chunk's representation.
         text_chunks.len().hash(&mut hash);
         for chunk in text_chunks {
             chunk.keyword.hash(&mut hash);
             chunk.text.hash(&mut hash);
+            chunk.compressed.hash(&mut hash);
         }
         unknown_chunks.len().hash(&mut hash);
         for chunk in unknown_chunks {

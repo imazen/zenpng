@@ -27,7 +27,10 @@ fn main() {
         )
     });
     let source = std::fs::read(&path).expect("read");
-    let decoded = zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).unwrap();
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .unwrap();
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
@@ -103,7 +106,7 @@ fn main() {
     ];
 
     for (name, comp) in &levels {
-        let config = zenpng::EncodeConfig::default().with_compression(*comp);
+        let config = zenpng::PngEncoderConfig::default().with_compression(*comp);
         let mut size = 0;
         let ms = bench_ms(1, 5, || {
             let result = match (desc.layout().order(), desc.layout().sample()) {
@@ -112,15 +115,12 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGBA8_SRGB,
                     );
-                    zenpng::encode_rgba8(
+                    config.encode_request().encode(
                         zenpixels::PixelView::from_imgref(
                             buf.as_ref(),
                             zenpixels::ColorSpace::SRGB_ALPHA,
                         )
                         .unwrap(),
-                        None,
-                        &config,
-                        None,
                     )
                 }
                 (ChannelOrder::Rgb, SampleType::U8) => {
@@ -128,20 +128,17 @@ fn main() {
                         &decoded.pixels,
                         zenpixels::PixelFormat::RGB8_SRGB,
                     );
-                    zenpng::encode_rgb8(
+                    config.encode_request().encode(
                         zenpixels::PixelView::from_imgref(
                             buf.as_ref(),
                             zenpixels::ColorSpace::SRGB,
                         )
                         .unwrap(),
-                        None,
-                        &config,
-                        None,
                     )
                 }
                 _ => panic!("unsupported format: {:?}", desc),
             };
-            size = result.unwrap().len();
+            size = result.unwrap().data().len();
         });
         println!(
             "{name:<14} {ms:>8.1}ms  {:.2}M  ({:.0} MB/s)",
@@ -153,35 +150,39 @@ fn main() {
     // ── Decode benchmarks ─────────────────────────────────────────────
 
     // Re-encode at None for stored-block decode test
-    let none_config = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::None);
+    let none_config =
+        zenpng::PngEncoderConfig::default().with_compression(zenpng::Compression::None);
     let none_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgba, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
-            zenpng::encode_rgba8(
-                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+            none_config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(
+                        buf.as_ref(),
+                        zenpixels::ColorSpace::SRGB_ALPHA,
+                    )
                     .unwrap(),
-                None,
-                &none_config,
-                None,
-            )
-            .unwrap()
+                )
+                .unwrap()
+                .into_vec()
         }
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
-            zenpng::encode_rgb8(
-                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
-                    .unwrap(),
-                None,
-                &none_config,
-                None,
-            )
-            .unwrap()
+            none_config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
+                        .unwrap(),
+                )
+                .unwrap()
+                .into_vec()
         }
         _ => panic!("unsupported format: {:?}", desc),
     };
@@ -192,9 +193,9 @@ fn main() {
     );
 
     {
-        let config = zenpng::PngDecodeConfig::none();
+        let config = zenpng::PngDecoderConfig::unlimited();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&none_png, &config, None).unwrap();
+            let d = config.decode_request().decode(&none_png).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -222,35 +223,39 @@ fn main() {
     }
 
     // Re-encode at Fast for a reasonably compressed test file
-    let fast_config = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::Fast);
+    let fast_config =
+        zenpng::PngEncoderConfig::default().with_compression(zenpng::Compression::Fast);
     let test_png = match (desc.layout().order(), desc.layout().sample()) {
         (ChannelOrder::Rgba, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgba<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGBA8_SRGB,
             );
-            zenpng::encode_rgba8(
-                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+            fast_config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(
+                        buf.as_ref(),
+                        zenpixels::ColorSpace::SRGB_ALPHA,
+                    )
                     .unwrap(),
-                None,
-                &fast_config,
-                None,
-            )
-            .unwrap()
+                )
+                .unwrap()
+                .into_vec()
         }
         (ChannelOrder::Rgb, SampleType::U8) => {
             let buf = pixel_conversion::to_pixels::<rgb::Rgb<u8>>(
                 &decoded.pixels,
                 zenpixels::PixelFormat::RGB8_SRGB,
             );
-            zenpng::encode_rgb8(
-                zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
-                    .unwrap(),
-                None,
-                &fast_config,
-                None,
-            )
-            .unwrap()
+            fast_config
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(buf.as_ref(), zenpixels::ColorSpace::SRGB)
+                        .unwrap(),
+                )
+                .unwrap()
+                .into_vec()
         }
         _ => panic!("unsupported format: {:?}", desc),
     };
@@ -262,9 +267,9 @@ fn main() {
 
     // --- zenpng default ---
     {
-        let config = zenpng::PngDecodeConfig::none();
+        let config = zenpng::PngDecoderConfig::unlimited();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&test_png, &config, None).unwrap();
+            let d = config.decode_request().decode(&test_png).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -275,16 +280,16 @@ fn main() {
         );
     }
 
-    // --- zenpng lenient (skip checksums) ---
+    // --- zenpng strict (verify checksums) ---
     {
-        let config = zenpng::PngDecodeConfig::lenient();
+        let config = zenpng::PngDecoderConfig::strict();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&test_png, &config, None).unwrap();
+            let d = config.decode_request().decode(&test_png).unwrap();
             std::hint::black_box(&d);
         });
         println!(
             "{:<14} {:>8.1}ms  ({:.0} MB/s)",
-            "zenpng-lenient",
+            "zenpng-strict",
             ms,
             raw as f64 / ms / 1000.0
         );
@@ -328,9 +333,9 @@ fn main() {
     );
 
     {
-        let config = zenpng::PngDecodeConfig::none();
+        let config = zenpng::PngDecoderConfig::unlimited();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&source, &config, None).unwrap();
+            let d = config.decode_request().decode(&source).unwrap();
             std::hint::black_box(&d);
         });
         println!(
@@ -342,14 +347,14 @@ fn main() {
     }
 
     {
-        let config = zenpng::PngDecodeConfig::lenient();
+        let config = zenpng::PngDecoderConfig::strict();
         let ms = bench_ms(1, 10, || {
-            let d = zenpng::decode(&source, &config, None).unwrap();
+            let d = config.decode_request().decode(&source).unwrap();
             std::hint::black_box(&d);
         });
         println!(
             "{:<14} {:>8.1}ms  ({:.0} MB/s)",
-            "zenpng-lenient",
+            "zenpng-strict",
             ms,
             raw as f64 / ms / 1000.0
         );

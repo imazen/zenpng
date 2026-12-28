@@ -1,9 +1,8 @@
 //! Quantizer backend abstraction for palette generation.
 //!
 //! Provides a [`Quantizer`] trait with implementations for multiple backends:
-//! - [`ZenquantQuantizer`] (feature `quantize`, default) — perceptual quality, metrics, joint optimization
-//! - [`ImagequantQuantizer`] (feature `imagequant`) — libimagequant
-//! - [`QuantetteQuantizer`] (feature `quantette`) — fast k-means / Wu
+//! - `ZenquantQuantizer` (feature `quantize`, default) — perceptual quality, metrics, joint optimization
+//! - `ImagequantQuantizer` (feature `imagequant`) — libimagequant
 //!
 //! # Runtime selection
 //!
@@ -12,14 +11,12 @@
 //! let quantizer: Box<dyn Quantizer> = match name {
 //!     "zenquant" => Box::new(ZenquantQuantizer::default()),
 //!     "imagequant" => Box::new(ImagequantQuantizer::default()),
-//!     "quantette" => Box::new(QuantetteQuantizer::default()),
 //!     _ => return Err(..),
 //! };
 //! let output = quantizer.quantize_rgba(pixels, None)?;
 //! ```
 
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -136,7 +133,7 @@ impl MultiFrameOutput {
         }
     }
 
-    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
     pub(crate) fn validate(
         &self,
         format: &PixelFormat,
@@ -172,12 +169,12 @@ fn validate_rgba(view: &PixelView<'_>) -> crate::error::Result<()> {
     Ok(())
 }
 
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 pub(crate) fn can_score(view: &PixelView<'_>) -> bool {
     view.format() == &PixelFormat::RGBA8_SRGB && view.hdr_ref().is_none()
 }
 
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 fn unsupported_palette_color() -> whereat::At<PngError> {
     at!(PngError::InvalidInput(
         "lossy palette quantization requires sRGB RGBA8 without HDR metadata".into()
@@ -207,9 +204,8 @@ fn validate_frames<'a>(frames: &'a [PixelView<'_>]) -> crate::error::Result<&'a 
 /// A color quantizer that reduces RGBA8 images to ≤256 indexed colors.
 ///
 /// Built-in implementations:
-/// - [`ZenquantQuantizer`] — perceptual median-cut, quality metrics, APNG temporal consistency
-/// - [`ImagequantQuantizer`] — libimagequant, high-quality dithering
-/// - [`QuantetteQuantizer`] — fast k-means or Wu quantization
+/// - `ZenquantQuantizer` (feature `quantize`, default) — perceptual median-cut, quality metrics, APNG temporal consistency
+/// - `ImagequantQuantizer` (feature `imagequant`) — libimagequant, high-quality dithering
 pub trait Quantizer: Send + Sync {
     /// Quantize RGBA8 pixels to a palette + index map.
     ///
@@ -291,7 +287,8 @@ pub trait Quantizer: Send + Sync {
 
     /// Return a version of this quantizer with quality metric computation enabled.
     ///
-    /// Called by [`encode_auto`](crate::encode_auto) and [`encode_apng_auto`](crate::encode_apng_auto)
+    /// Called by [`EncodeRequest::encode_auto`](crate::EncodeRequest::encode_auto)
+    /// and [`EncodeRequest::encode_apng_auto`](crate::EncodeRequest::encode_apng_auto)
     /// when the quality gate requires metrics (`MaxMpe`, `MinSsim2`).
     ///
     /// Backends that support quality metrics (zenquant) should return a copy
@@ -314,7 +311,7 @@ pub trait Quantizer: Send + Sync {
 /// Create a default quantizer (zenquant if available, else first enabled backend).
 ///
 /// Quality metrics are enabled for zenquant (needed for [`crate::QualityGate::MaxMpe`] / [`crate::QualityGate::MinSsim2`]).
-#[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+#[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
 pub fn default_quantizer() -> Box<dyn Quantizer> {
     #[cfg(feature = "quantize")]
     {
@@ -327,47 +324,32 @@ pub fn default_quantizer() -> Box<dyn Quantizer> {
     #[cfg(all(
         not(feature = "quantize"),
         not(feature = "imagequant"),
-        feature = "quantette"
+        feature = "__quantette"
     ))]
     {
         Box::new(QuantetteQuantizer::default())
     }
 }
 
-/// Create a quantizer by name at runtime.
-///
-/// Returns an error if the named backend is not enabled via feature flags.
-/// Valid names: `"zenquant"`, `"imagequant"`, `"quantette"`.
-pub fn quantizer_by_name(name: &str) -> crate::error::Result<Box<dyn Quantizer>> {
-    match name {
-        #[cfg(feature = "quantize")]
-        "zenquant" => Ok(Box::new(
-            ZenquantQuantizer::new().with_compute_quality_metric(true),
-        )),
-        #[cfg(feature = "imagequant")]
-        "imagequant" => Ok(Box::new(ImagequantQuantizer::default())),
-        #[cfg(feature = "quantette")]
-        "quantette" => Ok(Box::new(QuantetteQuantizer::default())),
-        _ => Err(at!(PngError::InvalidInput(format!(
-            "unknown or disabled quantizer backend: {name:?}. Available: {:?}",
-            available_backends()
-        )))),
+// ── Zenquant backend ──────────────────────────────────────────────
+
+#[cfg(feature = "quantize")]
+pub(crate) fn map_zenquant_error(e: zenquant::QuantizeError) -> PngError {
+    match e {
+        zenquant::QuantizeError::ZeroDimension | zenquant::QuantizeError::InvalidMaxColors(_) => {
+            PngError::InvalidInput(e.to_string())
+        }
+        zenquant::QuantizeError::DimensionMismatch { .. } => PngError::InvalidBuffer(e.to_string()),
+        zenquant::QuantizeError::Cancelled(reason) => PngError::Stopped(reason),
+        zenquant::QuantizeError::TooManyPixels { pixels, max } => {
+            PngError::LimitExceeded(zencodec::LimitExceeded::Pixels {
+                actual: pixels as u64,
+                max: max as u64,
+            })
+        }
+        other => PngError::Quantize(other.to_string()),
     }
 }
-
-/// List available quantizer backend names (based on enabled features).
-pub fn available_backends() -> &'static [&'static str] {
-    &[
-        #[cfg(feature = "quantize")]
-        "zenquant",
-        #[cfg(feature = "imagequant")]
-        "imagequant",
-        #[cfg(feature = "quantette")]
-        "quantette",
-    ]
-}
-
-// ── Zenquant backend ──────────────────────────────────────────────
 
 #[cfg(feature = "quantize")]
 pub use self::zenquant_backend::ZenquantQuantizer;
@@ -375,19 +357,20 @@ pub use self::zenquant_backend::ZenquantQuantizer;
 #[cfg(feature = "quantize")]
 mod zenquant_backend {
     use super::*;
+    use crate::types::QuantizeQuality;
 
     /// zenquant quantizer — perceptual median-cut with dithering and quality metrics.
-    ///
-    /// Wraps a [`zenquant::QuantizeConfig`] with builder methods for common settings.
-    /// For full control, use [`config_mut()`](Self::config_mut) to access the inner config.
     ///
     /// Supports joint optimization (feature `joint`) and native multi-frame APNG
     /// palette building with temporal consistency.
     #[derive(Debug, Clone)]
     pub struct ZenquantQuantizer {
-        config: zenquant::QuantizeConfig,
+        quality: QuantizeQuality,
+        max_colors: u16,
         compute_quality_metric: bool,
         temporal_tolerance: Option<f32>,
+        #[cfg(feature = "joint")]
+        joint_optimization: bool,
     }
 
     impl Default for ZenquantQuantizer {
@@ -399,52 +382,28 @@ mod zenquant_backend {
     impl ZenquantQuantizer {
         /// Create with default PNG-tuned settings.
         #[must_use]
-        pub fn new() -> Self {
+        pub const fn new() -> Self {
             Self {
-                config: zenquant::QuantizeConfig::new(zenquant::OutputFormat::Png),
+                quality: QuantizeQuality::Balanced,
+                max_colors: 256,
                 compute_quality_metric: false,
                 temporal_tolerance: None,
+                #[cfg(feature = "joint")]
+                joint_optimization: false,
             }
         }
 
-        /// Create for a specific output format (Png, Gif, PngJoint).
+        /// Set quality preset (`Fast`, `Balanced`, `Best`).
         #[must_use]
-        pub fn with_format(format: zenquant::OutputFormat) -> Self {
-            Self {
-                config: zenquant::QuantizeConfig::new(format),
-                compute_quality_metric: false,
-                temporal_tolerance: None,
-            }
-        }
-
-        /// Create from an existing zenquant config (for full control).
-        #[must_use]
-        pub fn from_config(config: zenquant::QuantizeConfig) -> Self {
-            Self {
-                config,
-                compute_quality_metric: false,
-                temporal_tolerance: None,
-            }
-        }
-
-        /// Set quality preset (Fast, Balanced, Best).
-        #[must_use]
-        pub fn with_quality(mut self, quality: zenquant::Quality) -> Self {
-            self.config = self.config.with_quality(quality);
+        pub const fn with_quality(mut self, quality: QuantizeQuality) -> Self {
+            self.quality = quality;
             self
         }
 
-        /// Set optimization target (`Balanced` or `Quality`).
+        /// Set maximum palette colors (`2..=256`).
         #[must_use]
-        pub fn with_optimize_for(mut self, target: zenquant::OptimizeFor) -> Self {
-            self.config = self.config.with_optimize_for(target);
-            self
-        }
-
-        /// Set maximum palette colors (2–256).
-        #[must_use]
-        pub fn with_max_colors(mut self, n: u16) -> Self {
-            self.config = self.config.with_max_colors(n.into());
+        pub const fn with_max_colors(mut self, max_colors: u16) -> Self {
+            self.max_colors = max_colors;
             self
         }
 
@@ -452,32 +411,85 @@ mod zenquant_backend {
         ///
         /// Required for [`crate::QualityGate::MaxMpe`] and [`crate::QualityGate::MinSsim2`].
         #[must_use]
-        pub fn with_compute_quality_metric(mut self, compute: bool) -> Self {
+        pub const fn with_compute_quality_metric(mut self, compute: bool) -> Self {
             self.compute_quality_metric = compute;
-            self.config = self.config.with_compute_quality_metric(compute);
             self
         }
 
         /// Set OKLab temporal-lock tolerance for multi-frame APNG remapping.
         ///
-        /// Default (`None`) uses `zenquant::TemporalRemapper`'s default (`0.005` OKLab),
-        /// locking static and near-static pixels to eliminate dither shimmer and maximize
-        /// `APNG_BLEND_OP_OVER` compression. Use `0.0` for exact-pixel-only locking or
-        /// `0.015–0.025` for stronger video-to-APNG compression.
+        /// Default (`None`) uses zenquant's default (`0.005` OKLab), locking static and
+        /// near-static pixels to eliminate dither shimmer and maximize `APNG_BLEND_OP_OVER`
+        /// compression.
         #[must_use]
-        pub fn with_temporal_tolerance(mut self, tolerance: f32) -> Self {
+        pub const fn with_temporal_tolerance(mut self, tolerance: f32) -> Self {
             self.temporal_tolerance = Some(tolerance);
             self
         }
 
-        /// Access the underlying zenquant config.
-        pub fn config(&self) -> &zenquant::QuantizeConfig {
-            &self.config
+        /// Enable or disable PNG joint palette/filter optimization (feature `joint`).
+        #[cfg(feature = "joint")]
+        #[must_use]
+        pub const fn with_joint_optimization(mut self, enabled: bool) -> Self {
+            self.joint_optimization = enabled;
+            self
         }
 
-        /// Mutably access the underlying zenquant config for fine-tuning.
-        pub fn config_mut(&mut self) -> &mut zenquant::QuantizeConfig {
-            &mut self.config
+        /// Configured quality preset.
+        #[inline]
+        #[must_use]
+        pub const fn quality(&self) -> QuantizeQuality {
+            self.quality
+        }
+
+        /// Configured maximum palette colors.
+        #[inline]
+        #[must_use]
+        pub const fn max_colors(&self) -> u16 {
+            self.max_colors
+        }
+
+        /// Whether quality metric computation is enabled.
+        #[inline]
+        #[must_use]
+        pub const fn compute_quality_metric(&self) -> bool {
+            self.compute_quality_metric
+        }
+
+        /// Configured temporal-lock tolerance, if explicitly set.
+        #[inline]
+        #[must_use]
+        pub const fn temporal_tolerance(&self) -> Option<f32> {
+            self.temporal_tolerance
+        }
+
+        /// Whether joint optimization is enabled.
+        #[cfg(feature = "joint")]
+        #[inline]
+        #[must_use]
+        pub const fn joint_optimization(&self) -> bool {
+            self.joint_optimization
+        }
+
+        fn build_config(&self) -> zenquant::QuantizeConfig {
+            #[cfg(feature = "joint")]
+            let format = if self.joint_optimization {
+                zenquant::OutputFormat::PngJoint
+            } else {
+                zenquant::OutputFormat::Png
+            };
+            #[cfg(not(feature = "joint"))]
+            let format = zenquant::OutputFormat::Png;
+
+            let q = match self.quality {
+                QuantizeQuality::Fast => zenquant::Quality::Fast,
+                QuantizeQuality::Balanced => zenquant::Quality::Balanced,
+                QuantizeQuality::Best => zenquant::Quality::Best,
+            };
+            zenquant::QuantizeConfig::new(format)
+                .with_quality(q)
+                .with_max_colors(self.max_colors.into())
+                .with_compute_quality_metric(self.compute_quality_metric)
         }
     }
 
@@ -494,13 +506,13 @@ mod zenquant_backend {
             let storage = crate::encode::packed_bytes(&view, active)?;
             let pixels: &[[u8; 4]] = bytemuck::cast_slice(&storage);
             let rgba: &[zenquant::RGBA<u8>] = bytemuck::cast_slice(pixels);
-            let result =
-                zenquant::quantize_rgba_with_stop(rgba, width, height, &self.config, active)
-                    .map_err(|e| {
-                        e.map_error(PngError::Quantize)
-                            .at()
-                            .at_crate(crate::at_crate_info())
-                    })?;
+            let config = self.build_config();
+            let result = zenquant::quantize_rgba_with_stop(rgba, width, height, &config, active)
+                .map_err(|e| {
+                    e.map_error(map_zenquant_error)
+                        .at()
+                        .at_crate(crate::at_crate_info())
+                })?;
             active.check().map_err(|e| at!(PngError::from(e)))?;
             // Keep exact non-sRGB palettes, including the configured color
             // and pixel limits enforced by zenquant. Never accept a lossy
@@ -571,10 +583,11 @@ mod zenquant_backend {
                 frame_refs.push(ImgRef::new(&transparent_marker, 1, 1));
             }
 
+            let config = self.build_config();
             let palette_result =
-                zenquant::build_palette_rgba_with_stop(&frame_refs, &self.config, active).map_err(
+                zenquant::build_palette_rgba_with_stop(&frame_refs, &config, active).map_err(
                     |e| {
-                        e.map_error(PngError::Quantize)
+                        e.map_error(map_zenquant_error)
                             .at()
                             .at_crate(crate::at_crate_info())
                     },
@@ -589,9 +602,9 @@ mod zenquant_backend {
             if self.compute_quality_metric {
                 for &pixels in &frames {
                     let remap_result = palette_result
-                        .remap_rgba_with_stop(pixels, width, height, &self.config, active)
+                        .remap_rgba_with_stop(pixels, width, height, &config, active)
                         .map_err(|e| {
-                            e.map_error(PngError::Quantize)
+                            e.map_error(map_zenquant_error)
                                 .at()
                                 .at_crate(crate::at_crate_info())
                         })?;
@@ -601,7 +614,7 @@ mod zenquant_backend {
                     frame_indices.push(remap_result.indices().to_vec());
                 }
             } else {
-                let mut remapper = palette_result.temporal_remapper(&self.config);
+                let mut remapper = palette_result.temporal_remapper(&config);
                 if let Some(tol) = self.temporal_tolerance {
                     remapper = remapper.with_tolerance(tol);
                 }
@@ -609,7 +622,7 @@ mod zenquant_backend {
                     let indices = remapper
                         .remap_rgba_with_stop(pixels, width, height, active)
                         .map_err(|e| {
-                            e.map_error(PngError::Quantize)
+                            e.map_error(map_zenquant_error)
                                 .at()
                                 .at_crate(crate::at_crate_info())
                         })?;
@@ -659,18 +672,22 @@ mod imagequant_backend {
     /// Pure Rust port of pngquant's quantization engine.
     #[derive(Debug, Clone)]
     pub struct ImagequantQuantizer {
-        /// Processing speed (1 = slowest/best, 10 = fastest). Default: 4.
-        pub speed: i32,
-        /// Maximum quality (0–100). Default: 100.
-        pub max_quality: u8,
-        /// Dithering level (0.0 = none, 1.0 = full). Default: 1.0.
-        pub dithering: f32,
-        /// Maximum palette colors (2–256). Default: 256.
-        pub max_colors: u16,
+        speed: i32,
+        max_quality: u8,
+        dithering: f32,
+        max_colors: u16,
     }
 
     impl Default for ImagequantQuantizer {
         fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl ImagequantQuantizer {
+        /// Create with default settings (`speed = 4`, `max_quality = 100`, `dithering = 1.0`, `max_colors = 256`).
+        #[must_use]
+        pub const fn new() -> Self {
             Self {
                 speed: 4,
                 max_quality: 100,
@@ -678,31 +695,61 @@ mod imagequant_backend {
                 max_colors: 256,
             }
         }
-    }
 
-    impl ImagequantQuantizer {
+        /// Set processing speed (`1` = slowest/best, `10` = fastest).
         #[must_use]
-        pub fn with_speed(mut self, speed: i32) -> Self {
+        pub const fn with_speed(mut self, speed: i32) -> Self {
             self.speed = speed;
             self
         }
 
+        /// Set maximum quality (`0..=100`).
         #[must_use]
-        pub fn with_max_quality(mut self, q: u8) -> Self {
+        pub const fn with_max_quality(mut self, q: u8) -> Self {
             self.max_quality = q;
             self
         }
 
+        /// Set dithering level (`0.0` = none, `1.0` = full).
         #[must_use]
-        pub fn with_dithering(mut self, d: f32) -> Self {
+        pub const fn with_dithering(mut self, d: f32) -> Self {
             self.dithering = d;
             self
         }
 
+        /// Set maximum palette colors (`2..=256`).
         #[must_use]
-        pub fn with_max_colors(mut self, n: u16) -> Self {
+        pub const fn with_max_colors(mut self, n: u16) -> Self {
             self.max_colors = n;
             self
+        }
+
+        /// Processing speed (`1..=10`).
+        #[inline]
+        #[must_use]
+        pub const fn speed(&self) -> i32 {
+            self.speed
+        }
+
+        /// Maximum quality (`0..=100`).
+        #[inline]
+        #[must_use]
+        pub const fn max_quality(&self) -> u8 {
+            self.max_quality
+        }
+
+        /// Dithering level (`0.0..=1.0`).
+        #[inline]
+        #[must_use]
+        pub const fn dithering(&self) -> f32 {
+            self.dithering
+        }
+
+        /// Maximum palette colors (`2..=256`).
+        #[inline]
+        #[must_use]
+        pub const fn max_colors(&self) -> u16 {
+            self.max_colors
         }
     }
 
@@ -836,34 +883,39 @@ mod imagequant_backend {
     }
 }
 
-// ── Quantette backend ─────────────────────────────────────────────
+// ── Quantette backend (hidden / experimental) ─────────────────────
 
-#[cfg(feature = "quantette")]
+#[cfg(feature = "__quantette")]
+#[doc(hidden)]
 pub use self::quantette_backend::QuantetteQuantizer;
 
-#[cfg(feature = "quantette")]
+#[cfg(feature = "__quantette")]
 mod quantette_backend {
     use super::*;
 
     /// quantette quantizer — fast k-means or Wu quantization.
     ///
-    /// Operates on sRGB colors only. Images with transparent pixels (alpha < 255)
-    /// will have transparency ignored — all palette entries get alpha = 255.
-    /// Use zenquant or imagequant for images requiring alpha transparency.
+    /// Operates on opaque sRGB colors only; images containing any pixel with
+    /// `alpha != 255` are rejected with an error.
+    #[doc(hidden)]
     #[derive(Debug, Clone)]
     pub struct QuantetteQuantizer {
-        /// Use k-means refinement (true) or Wu's method (false). Default: true.
-        pub kmeans: bool,
-        /// Enable Floyd-Steinberg dithering. Default: true.
-        pub dithering: bool,
-        /// Maximum palette colors (2–256). Default: 256.
-        pub max_colors: u16,
-        /// K-means sampling factor. Default: 1.0.
-        pub sampling_factor: f32,
+        kmeans: bool,
+        dithering: bool,
+        max_colors: u16,
+        sampling_factor: f32,
     }
 
     impl Default for QuantetteQuantizer {
         fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl QuantetteQuantizer {
+        /// Create with default settings.
+        #[must_use]
+        pub const fn new() -> Self {
             Self {
                 kmeans: true,
                 dithering: true,
@@ -871,31 +923,53 @@ mod quantette_backend {
                 sampling_factor: 1.0,
             }
         }
-    }
 
-    impl QuantetteQuantizer {
         #[must_use]
-        pub fn with_kmeans(mut self, kmeans: bool) -> Self {
+        pub const fn with_kmeans(mut self, kmeans: bool) -> Self {
             self.kmeans = kmeans;
             self
         }
 
         #[must_use]
-        pub fn with_dithering(mut self, dithering: bool) -> Self {
+        pub const fn with_dithering(mut self, dithering: bool) -> Self {
             self.dithering = dithering;
             self
         }
 
         #[must_use]
-        pub fn with_max_colors(mut self, n: u16) -> Self {
+        pub const fn with_max_colors(mut self, n: u16) -> Self {
             self.max_colors = n;
             self
         }
 
         #[must_use]
-        pub fn with_sampling_factor(mut self, f: f32) -> Self {
+        pub const fn with_sampling_factor(mut self, f: f32) -> Self {
             self.sampling_factor = f;
             self
+        }
+
+        #[inline]
+        #[must_use]
+        pub const fn kmeans(&self) -> bool {
+            self.kmeans
+        }
+
+        #[inline]
+        #[must_use]
+        pub const fn dithering(&self) -> bool {
+            self.dithering
+        }
+
+        #[inline]
+        #[must_use]
+        pub const fn max_colors(&self) -> u16 {
+            self.max_colors
+        }
+
+        #[inline]
+        #[must_use]
+        pub const fn sampling_factor(&self) -> f32 {
+            self.sampling_factor
         }
     }
 
@@ -992,39 +1066,9 @@ mod quantette_backend {
 mod tests {
     use super::*;
 
-    // ── available_backends / quantizer_by_name ──────────────────────
-
-    #[test]
-    #[cfg(feature = "quantize")]
-    fn available_backends_includes_zenquant() {
-        let backends = available_backends();
-        assert!(
-            backends.contains(&"zenquant"),
-            "zenquant should be available"
-        );
-    }
-
-    #[test]
-    #[cfg(feature = "quantize")]
-    fn quantizer_by_name_zenquant() {
-        let q = quantizer_by_name("zenquant").unwrap();
-        assert_eq!(q.name(), "zenquant");
-    }
-
-    #[test]
-    fn quantizer_by_name_unknown_fails() {
-        let result = quantizer_by_name("nonexistent");
-        assert!(result.is_err());
-        let err = match result {
-            Err(e) => e.to_string(),
-            Ok(_) => panic!("expected error"),
-        };
-        assert!(err.contains("unknown or disabled"), "got: {err}");
-    }
-
     // ── default_quantizer ──────────────────────────────────────────
 
-    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "quantette"))]
+    #[cfg(any(feature = "quantize", feature = "imagequant", feature = "__quantette"))]
     #[test]
     fn default_quantizer_works() {
         let q = default_quantizer();
@@ -1159,10 +1203,16 @@ mod tests {
 
     #[cfg(feature = "quantize")]
     #[test]
-    fn zenquant_config_access() {
-        let mut q = ZenquantQuantizer::new();
-        let _config = q.config();
-        let _config_mut = q.config_mut();
+    fn zenquant_builder_accessors() {
+        let q = ZenquantQuantizer::new()
+            .with_quality(crate::QuantizeQuality::Best)
+            .with_max_colors(128)
+            .with_compute_quality_metric(true)
+            .with_temporal_tolerance(0.01);
+        assert_eq!(q.quality(), crate::QuantizeQuality::Best);
+        assert_eq!(q.max_colors(), 128);
+        assert!(q.compute_quality_metric());
+        assert_eq!(q.temporal_tolerance(), Some(0.01));
     }
 
     #[cfg(feature = "quantize")]

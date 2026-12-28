@@ -36,7 +36,7 @@
 use imgref::Img;
 use rgb::{Rgb, Rgba};
 use std::hint::black_box;
-use zenpng::{Compression, EncodeConfig};
+use zenpng::{Compression, PngEncoderConfig};
 
 /// A `/proc/self/status` field in KiB (e.g. `VmRSS:`, `VmHWM:`).
 fn status_kb(field: &str) -> u64 {
@@ -125,12 +125,10 @@ fn main() {
         return;
     }
 
-    let mut cfg = EncodeConfig::default()
+    let mut cfg = PngEncoderConfig::default()
         .with_compression(Compression::Effort(effort))
-        .with_parallel(threads > 1);
-    // max_threads: 0 = no cap, 1 = fully serial, N>1 = cap. Drive it explicitly
-    // so the probe controls the strategy-parallelism that grows peak working set.
-    cfg.max_threads = threads;
+        .with_parallel(threads > 1)
+        .with_max_threads(threads);
 
     // Baseline RSS: process + libs + the input `data` we hold + the typed pixel
     // buffer we build below. Marginal = VmHWM − pre isolates the encode's own
@@ -153,15 +151,12 @@ fn main() {
                 })
                 .collect();
             let pre = status_kb("VmRSS:");
-            let out = zenpng::encode_rgba8(
+            let out = cfg.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     Img::new(px, w as usize, h as usize).as_ref(),
                     zenpixels::ColorSpace::SRGB_ALPHA,
                 )
                 .unwrap(),
-                None,
-                &cfg,
-                None,
             );
             (pre, out)
         }
@@ -185,15 +180,12 @@ fn main() {
                 .collect();
             cfg = cfg.with_downcast(zenpng::DowncastFlags::none());
             let pre = status_kb("VmRSS:");
-            let out = zenpng::encode_rgb16(
+            let out = cfg.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     Img::new(px, w as usize, h as usize).as_ref(),
                     zenpixels::ColorSpace::SRGB,
                 )
                 .unwrap(),
-                None,
-                &cfg,
-                None,
             );
             (pre, out)
         }
@@ -214,15 +206,12 @@ fn main() {
                 .collect();
             cfg = cfg.with_downcast(zenpng::DowncastFlags::none());
             let pre = status_kb("VmRSS:");
-            let out = zenpng::encode_rgba16(
+            let out = cfg.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     Img::new(px, w as usize, h as usize).as_ref(),
                     zenpixels::ColorSpace::SRGB_ALPHA,
                 )
                 .unwrap(),
-                None,
-                &cfg,
-                None,
             );
             (pre, out)
         }
@@ -238,15 +227,12 @@ fn main() {
                 })
                 .collect();
             let pre = status_kb("VmRSS:");
-            let out = zenpng::encode_rgb8(
+            let out = cfg.encode_request().encode(
                 zenpixels::PixelView::from_imgref(
                     Img::new(px, w as usize, h as usize).as_ref(),
                     zenpixels::ColorSpace::SRGB,
                 )
                 .unwrap(),
-                None,
-                &cfg,
-                None,
             );
             (pre, out)
         }
@@ -261,7 +247,7 @@ fn main() {
     let pixels = (w as u64) * (h as u64);
     println!(
         "{w}\t{h}\t{pixels}\t{mode}\t{effort}\t{quality}\t{}\t{pre}\t{peak}\t{}",
-        out.len(),
+        out.data().len(),
         peak.saturating_sub(pre)
     );
     black_box(&out);

@@ -54,8 +54,11 @@ fn png_main_decode(data: &[u8]) -> Vec<u8> {
 }
 
 fn zenpng_decode(data: &[u8]) -> zenpng::PngDecodeOutput {
-    let cfg = zenpng::PngDecodeConfig::default().with_max_threads(1);
-    zenpng::decode(data, &cfg, None).unwrap()
+    zenpng::PngDecoderConfig::default()
+        .with_max_threads(1)
+        .decode_request()
+        .decode(data)
+        .unwrap()
 }
 
 fn bench_decode(suite: &mut Suite) {
@@ -84,18 +87,18 @@ fn bench_decode(suite: &mut Suite) {
 }
 
 fn zenpng_encode(rgb: &[rgb::Rgb<u8>], w: usize, h: usize, effort: u32) -> Vec<u8> {
-    let cfg = zenpng::EncodeConfig::default().with_compression(zenpng::Compression::Effort(effort));
-    zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            imgref::ImgRef::new(rgb, w, h),
-            zenpixels::ColorSpace::SRGB,
+    let cfg =
+        zenpng::PngEncoderConfig::default().with_compression(zenpng::Compression::Effort(effort));
+    cfg.encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                imgref::ImgRef::new(rgb, w, h),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap()
+        .unwrap()
+        .into_vec()
 }
 
 fn png_main_encode(rgb: &[u8], w: u32, h: u32, c: png_main::Compression) -> Vec<u8> {

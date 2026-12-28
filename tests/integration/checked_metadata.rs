@@ -104,7 +104,9 @@ fn accepted_cll_survives_refused_replacement_and_can_be_cleared() {
 
 #[test]
 fn native_raw_override_cannot_replace_required_cll() {
-    let mut job = config().with_content_light_level_raw(Some([1, 2])).job();
+    let mut job = config()
+        .with_png_metadata(zenpng::PngMetadata::new().with_content_light_level_raw(Some([1, 2])))
+        .job();
     assert!(
         job.try_set_metadata_policy(
             Metadata::none().with_content_light_level(ContentLightLevel::new(1000, 400)),
@@ -347,7 +349,9 @@ fn unsupported_and_native_conflicts_refuse_atomically() {
     let record = Metadata::none()
         .with_cicp(zenpixels::Cicp::new(9, 16, 0, true))
         .with_mastering_display(mastering);
-    let mut conflict = config().with_mastering_display_raw(Some([0; 24])).job();
+    let mut conflict = config()
+        .with_png_metadata(zenpng::PngMetadata::new().with_mastering_display_raw(Some([0; 24])))
+        .job();
     assert!(
         conflict
             .try_set_metadata_policy(record, MetadataPolicy::PreserveExact)
@@ -398,7 +402,9 @@ fn field_orientation_and_float_color_cannot_be_silently_rewritten() {
 #[test]
 fn discarding_policy_cannot_leave_native_hdr_from_before_replacement() {
     let mut job = config()
-        .with_content_light_level_raw(Some([123, 456]))
+        .with_png_metadata(
+            zenpng::PngMetadata::new().with_content_light_level_raw(Some([123, 456])),
+        )
         .job();
     let discard = MetadataPolicy::Custom(zencodec::advanced::MetadataFields::DISCARD_ALL);
     let err = job

@@ -63,14 +63,8 @@ jobs:
       - name: Inventory disabled contract
         run: cargo test --no-default-features --test inventory_feature
 
-      - name: Test (cms feature)
-        run: cargo test --features cms
-
-      - name: Test (zopfli feature)
-        run: cargo test --features zopfli
-
-      - name: Test (quantette feature)
-        run: cargo test --features quantette
+      - name: Test (__quantette feature)
+        run: cargo test --features __quantette
 
       - name: Test (imagequant feature)
         run: cargo test --features imagequant
@@ -175,7 +169,7 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+simd128"
           CARGO_TARGET_WASM32_WASIP1_RUNNER: "wasmtime --dir ."
-        run: cargo test --lib --target wasm32-wasip1 --features "quantize,quantette"
+        run: cargo test --lib --target wasm32-wasip1 --features "quantize,__quantette"
 
       - name: Test (without SIMD128, scalar fallback)
         env:
@@ -199,20 +193,17 @@ jobs:
       - name: Test (quantize)
         run: cargo test --features quantize
 
-      - name: Test (zopfli)
-        run: cargo test --features zopfli
-
       - name: Test (joint)
         run: cargo test --features joint
 
       - name: Test (imagequant)
         run: cargo test --features imagequant
 
-      - name: Test (quantette)
-        run: cargo test --features quantette
+      - name: Test (__quantette)
+        run: cargo test --features __quantette
 
       - name: Test (all features except _dev)
-        run: cargo test --features "quantize,imagequant,quantette,joint,zopfli"
+        run: cargo test --features "quantize,imagequant,__quantette,joint"
 
   clippy:
     if: github.repository_owner == 'imazen'
@@ -226,7 +217,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy (all features)
-        run: cargo clippy --all-targets --features "quantize,imagequant,quantette,joint,zopfli,controlled-decode" -- -D warnings
+        run: cargo clippy --all-targets --features "quantize,imagequant,__quantette,joint,controlled-decode" -- -D warnings
 
       - name: Clippy (no default features)
         run: cargo clippy --all-targets --no-default-features -- -D warnings

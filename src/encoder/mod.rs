@@ -7,7 +7,6 @@ pub(crate) mod metadata;
 pub(crate) mod segments;
 
 use alloc::string::ToString;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use enough::Stop;
@@ -111,7 +110,19 @@ fn finish_idat(
     )
 }
 
-/// Encode palette-indexed pixel data into a complete PNG file.
+/// Options controlling palette-indexed PNG encoding.
+pub(crate) struct IndexedWriteOptions {
+    /// Row stride in bytes (`>= width`).
+    pub stride: usize,
+    /// Optional explicit PNG bit depth (`1`, `2`, `4`, or `8`); `None` selects minimum valid depth.
+    pub explicit_bit_depth: Option<u8>,
+    /// When `true`, emit caller `tRNS` verbatim (including trailing `255`s) when non-empty.
+    /// When `false`, strip trailing `255`s via `truncate_trns`.
+    pub verbatim_trns: bool,
+}
+
+/// Encode tightly-packed palette-indexed pixel data into a complete PNG file
+/// (used by quantizer and lossless exact-palette downcast paths).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_indexed_png(
     indices: &[u8],
@@ -123,25 +134,121 @@ pub(crate) fn write_indexed_png(
     effort: u32,
     opts: CompressOptions<'_>,
 ) -> crate::error::Result<Vec<u8>> {
+    write_indexed_png_with_options(
+        indices,
+        width,
+        height,
+        palette_rgb,
+        palette_alpha,
+        write_meta,
+        effort,
+        opts,
+        IndexedWriteOptions {
+            stride: width as usize,
+            explicit_bit_depth: None,
+            verbatim_trns: false,
+        },
+    )
+}
+
+/// Encode palette-indexed pixel data with explicit stride, bit depth, and `tRNS` handling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_indexed_png_with_options(
+    indices: &[u8],
+    width: u32,
+    height: u32,
+    palette_rgb: &[u8],
+    palette_alpha: Option<&[u8]>,
+    write_meta: &PngWriteMetadata<'_>,
+    effort: u32,
+    mut opts: CompressOptions<'_>,
+    idx_opts: IndexedWriteOptions,
+) -> crate::error::Result<Vec<u8>> {
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 || width > 0x7fff_ffff || height > 0x7fff_ffff {
+        return Err(at!(PngError::InvalidInput(
+            "invalid PNG dimensions".to_string()
+        )));
+    }
+    if !palette_rgb.len().is_multiple_of(3) {
+        return Err(at!(PngError::InvalidBuffer(
+            "palette RGB byte length must be a multiple of 3".to_string()
+        )));
+    }
     let n_colors = palette_rgb.len() / 3;
-
     if n_colors == 0 || n_colors > 256 {
         return Err(at!(PngError::InvalidBuffer(alloc::format!(
             "palette must have 1-256 entries, got {n_colors}"
         ))));
     }
-    if indices.len() < w * h {
-        return Err(at!(PngError::InvalidBuffer(
-            "index buffer too small for dimensions".to_string(),
+    if let Some(alpha) = palette_alpha
+        && alpha.len() > n_colors
+    {
+        return Err(at!(PngError::InvalidBuffer(alloc::format!(
+            "tRNS alpha length {} exceeds palette size {n_colors}",
+            alpha.len()
+        ))));
+    }
+
+    // PNG-3: indexed PNG (color type 3) uses RGB PLTE entries, so a grayscale
+    // ICC profile is incompatible with color type 3.
+    if let Some(icc) = write_meta.generic.and_then(|g| g.icc_profile.as_deref())
+        && zenpixels::IccColorSpace::from_icc(icc) == Some(zenpixels::IccColorSpace::Gray)
+    {
+        return Err(at!(PngError::InvalidInput(
+            "grayscale ICC profile cannot be embedded in an indexed-color PNG".to_string()
         )));
     }
-    validate_palette_indices(&indices[..w * h], n_colors)?;
 
-    let bit_depth = select_bit_depth(n_colors);
-    let packed_rows = pack_all_rows(indices, w, h, bit_depth);
+    let stride = idx_opts.stride;
+    if stride < w {
+        return Err(at!(PngError::InvalidBuffer(alloc::format!(
+            "indexed row stride {stride} is smaller than width {w}"
+        ))));
+    }
+    let min_len = (h - 1)
+        .checked_mul(stride)
+        .and_then(|v| v.checked_add(w))
+        .ok_or_else(|| {
+            at!(PngError::InvalidBuffer(
+                "index buffer size overflow".to_string()
+            ))
+        })?;
+    if indices.len() < min_len {
+        return Err(at!(PngError::InvalidBuffer(
+            "index buffer too small for dimensions and stride".to_string(),
+        )));
+    }
+
+    let bit_depth = match idx_opts.explicit_bit_depth {
+        Some(bd) => {
+            if !matches!(bd, 1 | 2 | 4 | 8) {
+                return Err(at!(PngError::InvalidInput(alloc::format!(
+                    "invalid indexed PNG bit depth {bd} (must be 1, 2, 4, or 8)"
+                ))));
+            }
+            let max_entries = 1usize << bd;
+            if n_colors > max_entries {
+                return Err(at!(PngError::InvalidInput(alloc::format!(
+                    "palette of {n_colors} entries exceeds {bd}-bit maximum ({max_entries})"
+                ))));
+            }
+            bd
+        }
+        None => select_bit_depth(n_colors),
+    };
+
+    validate_palette_indices_strided(indices, w, h, stride, n_colors, opts.cancel)?;
+
+    let packed_rows = pack_all_rows_strided(indices, w, h, stride, bit_depth, opts.cancel)?;
     let row_bytes = packed_row_bytes(w, bit_depth);
+
+    // Disable iDOT segmentation on sub-byte indexed PNGs (1/2/4-bit), matching
+    // sub-byte grayscale (Apple ImageIO's parallel path mis-decodes sub-byte iDOT).
+    if bit_depth < 8 {
+        opts.decode_segments = 0;
+    }
 
     // Compress with multi-strategy filter selection (bpp=1 for indexed)
     let idat = compress_idat(
@@ -155,15 +262,23 @@ pub(crate) fn write_indexed_png(
     )?;
 
     // Assemble PNG
-    let trns_data = truncate_trns(palette_alpha);
-    let est = 8
-        + 25
-        + (12 + n_colors * 3)
-        + trns_data.as_ref().map_or(0, |t| 12 + t.len())
-        + idat.file_len()
-        + 12
-        + metadata_size_estimate(write_meta);
-    let mut out = Vec::with_capacity(est);
+    let trns_data: Option<alloc::borrow::Cow<'_, [u8]>> = if idx_opts.verbatim_trns {
+        palette_alpha
+            .filter(|a| !a.is_empty())
+            .map(alloc::borrow::Cow::Borrowed)
+    } else {
+        truncate_trns(palette_alpha).map(alloc::borrow::Cow::Owned)
+    };
+    let est = 8usize
+        .saturating_add(25)
+        .saturating_add(12 + n_colors * 3)
+        .saturating_add(trns_data.as_ref().map_or(0, |t| 12 + t.len()))
+        .saturating_add(idat.file_len())
+        .saturating_add(12)
+        .saturating_add(metadata_size_estimate(write_meta));
+    let mut out = Vec::new();
+    out.try_reserve(est)
+        .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
 
     out.extend_from_slice(&PNG_SIGNATURE);
 
@@ -173,25 +288,25 @@ pub(crate) fn write_indexed_png(
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8] = bit_depth;
     ihdr[9] = 3; // indexed color
-    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IHDR", &ihdr)?;
 
     // Color metadata and generic metadata (before PLTE per PNG spec)
     write_all_metadata(&mut out, write_meta)?;
 
     // PLTE
-    write_chunk(&mut out, b"PLTE", &palette_rgb[..n_colors * 3]);
+    write_chunk(&mut out, b"PLTE", &palette_rgb[..n_colors * 3])?;
 
     // tRNS
     if let Some(trns) = &trns_data {
-        write_chunk(&mut out, b"tRNS", trns);
+        write_chunk(&mut out, b"tRNS", trns)?;
     }
 
     // IDAT
-    segments::write_idat(&mut out, &idat);
+    segments::write_idat(&mut out, &idat)?;
 
     // IEND
-    write_tail_ancillary(&mut out, write_meta);
-    write_chunk(&mut out, b"IEND", &[]);
+    write_tail_ancillary(&mut out, write_meta)?;
+    write_chunk(&mut out, b"IEND", &[])?;
 
     Ok(out)
 }
@@ -230,7 +345,7 @@ pub(crate) fn write_truecolor_png(
                 pixel_bytes.len()
             ))));
         }
-        let packed = pack_all_rows(pixel_bytes, w, h, bit_depth);
+        let packed = pack_all_rows_strided(pixel_bytes, w, h, w, bit_depth, opts.cancel)?;
         let row_bytes = packed_row_bytes(w, bit_depth);
 
         // No iDOT for sub-byte grayscale: Apple ImageIO's parallel path
@@ -266,16 +381,16 @@ pub(crate) fn write_truecolor_png(
         ihdr[4..8].copy_from_slice(&height.to_be_bytes());
         ihdr[8] = bit_depth;
         ihdr[9] = color_type;
-        write_chunk(&mut out, b"IHDR", &ihdr);
+        write_chunk(&mut out, b"IHDR", &ihdr)?;
         write_all_metadata(&mut out, write_meta)?;
 
         if let Some(trns_data) = trns {
-            write_chunk(&mut out, b"tRNS", trns_data);
+            write_chunk(&mut out, b"tRNS", trns_data)?;
         }
 
-        segments::write_idat(&mut out, &idat);
-        write_tail_ancillary(&mut out, write_meta);
-        write_chunk(&mut out, b"IEND", &[]);
+        segments::write_idat(&mut out, &idat)?;
+        write_tail_ancillary(&mut out, write_meta)?;
+        write_chunk(&mut out, b"IEND", &[])?;
 
         return Ok(out);
     }
@@ -333,11 +448,11 @@ pub(crate) fn write_truecolor_png(
         ihdr[4..8].copy_from_slice(&height.to_be_bytes());
         ihdr[8] = bit_depth;
         ihdr[9] = color_type;
-        write_chunk(&mut out, b"IHDR", &ihdr);
+        write_chunk(&mut out, b"IHDR", &ihdr)?;
         write_all_metadata(&mut out, write_meta)?;
 
         if let Some(trns_data) = trns {
-            write_chunk(&mut out, b"tRNS", trns_data);
+            write_chunk(&mut out, b"tRNS", trns_data)?;
         }
 
         // Write IDAT chunk directly: length + type + inline zlib data + CRC
@@ -351,8 +466,8 @@ pub(crate) fn write_truecolor_png(
         let crc = zenflate::crc32(zenflate::crc32(0, b"IDAT"), &out[idat_start..]);
         out.extend_from_slice(&crc.to_be_bytes());
 
-        write_tail_ancillary(&mut out, write_meta);
-        write_chunk(&mut out, b"IEND", &[]);
+        write_tail_ancillary(&mut out, write_meta)?;
+        write_chunk(&mut out, b"IEND", &[])?;
         return Ok(out);
     }
 
@@ -383,22 +498,22 @@ pub(crate) fn write_truecolor_png(
     // ihdr[10] = 0 compression method
     // ihdr[11] = 0 filter method
     // ihdr[12] = 0 interlace method
-    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IHDR", &ihdr)?;
 
     // Color metadata and generic metadata (before IDAT)
     write_all_metadata(&mut out, write_meta)?;
 
     // tRNS chunk (after metadata, before IDAT)
     if let Some(trns_data) = trns {
-        write_chunk(&mut out, b"tRNS", trns_data);
+        write_chunk(&mut out, b"tRNS", trns_data)?;
     }
 
     // IDAT
-    segments::write_idat(&mut out, &idat);
+    segments::write_idat(&mut out, &idat)?;
 
     // IEND
-    write_tail_ancillary(&mut out, write_meta);
-    write_chunk(&mut out, b"IEND", &[]);
+    write_tail_ancillary(&mut out, write_meta)?;
+    write_chunk(&mut out, b"IEND", &[])?;
 
     Ok(out)
 }
@@ -430,7 +545,7 @@ pub(crate) fn write_truecolor_png_with_stats(
                 pixel_bytes.len()
             ))));
         }
-        let packed = pack_all_rows(pixel_bytes, w, h, bit_depth);
+        let packed = pack_all_rows_strided(pixel_bytes, w, h, w, bit_depth, opts.cancel)?;
         let row_bytes = packed_row_bytes(w, bit_depth);
 
         // No iDOT for sub-byte grayscale: Apple ImageIO's parallel path
@@ -466,14 +581,14 @@ pub(crate) fn write_truecolor_png_with_stats(
         ihdr[4..8].copy_from_slice(&height.to_be_bytes());
         ihdr[8] = bit_depth;
         ihdr[9] = color_type;
-        write_chunk(&mut out, b"IHDR", &ihdr);
+        write_chunk(&mut out, b"IHDR", &ihdr)?;
         write_all_metadata(&mut out, write_meta)?;
         if let Some(trns_data) = trns {
-            write_chunk(&mut out, b"tRNS", trns_data);
+            write_chunk(&mut out, b"tRNS", trns_data)?;
         }
-        segments::write_idat(&mut out, &idat);
-        write_tail_ancillary(&mut out, write_meta);
-        write_chunk(&mut out, b"IEND", &[]);
+        segments::write_idat(&mut out, &idat)?;
+        write_tail_ancillary(&mut out, write_meta)?;
+        write_chunk(&mut out, b"IEND", &[])?;
 
         return Ok(out);
     }
@@ -527,15 +642,15 @@ pub(crate) fn write_truecolor_png_with_stats(
     ihdr[4..8].copy_from_slice(&height.to_be_bytes());
     ihdr[8] = bit_depth;
     ihdr[9] = color_type;
-    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IHDR", &ihdr)?;
 
     write_all_metadata(&mut out, write_meta)?;
     if let Some(trns_data) = trns {
-        write_chunk(&mut out, b"tRNS", trns_data);
+        write_chunk(&mut out, b"tRNS", trns_data)?;
     }
-    segments::write_idat(&mut out, &idat);
-    write_tail_ancillary(&mut out, write_meta);
-    write_chunk(&mut out, b"IEND", &[]);
+    segments::write_idat(&mut out, &idat)?;
+    write_tail_ancillary(&mut out, write_meta)?;
+    write_chunk(&mut out, b"IEND", &[])?;
 
     Ok(out)
 }
@@ -564,48 +679,121 @@ pub(crate) fn packed_row_bytes(width: usize, bit_depth: u8) -> usize {
     }
 }
 
-/// Every emitted index must reference an existing palette entry. The packer
-/// below masks sub-byte indices to the bit depth and emits 8-bit indices
-/// verbatim, so an out-of-range index would otherwise be SILENTLY remapped
-/// onto an arbitrary palette color (sub-byte) or produce a spec-invalid PNG
-/// whose IDAT references entries beyond PLTE (8-bit) — decoder-dependent
-/// garbage returned as success (sweep issue #20; the zenjpeg #196
-/// missing-table-entry mechanism).
-pub(crate) fn validate_palette_indices(
+/// Validate that every active pixel index in a strided buffer is `< n_colors`,
+/// checking cooperative cancellation every 65,536 pixels.
+pub(crate) fn validate_palette_indices_strided(
     indices: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
     n_colors: usize,
+    cancel: &dyn Stop,
 ) -> crate::error::Result<()> {
-    if let Some(&bad) = indices.iter().find(|&&i| usize::from(i) >= n_colors) {
-        return Err(at!(PngError::InvalidBuffer(alloc::format!(
-            "palette index {bad} out of range for {n_colors}-entry palette"
-        ))));
+    if n_colors >= 256 {
+        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+        return Ok(());
+    }
+    let mut checked = 0usize;
+    for y in 0..height {
+        let row = &indices[y * stride..y * stride + width];
+        for chunk in row.chunks(65536) {
+            if checked >= 65536 {
+                cancel.check().map_err(|e| at!(PngError::from(e)))?;
+                checked = 0;
+            }
+            if let Some(&bad) = chunk.iter().find(|&&i| usize::from(i) >= n_colors) {
+                return Err(at!(PngError::InvalidBuffer(alloc::format!(
+                    "palette index {bad} out of range for {n_colors}-entry palette"
+                ))));
+            }
+            checked += chunk.len();
+        }
     }
     Ok(())
 }
 
-pub(crate) fn pack_all_rows(indices: &[u8], width: usize, height: usize, bit_depth: u8) -> Vec<u8> {
+/// Pack strided row-major index/gray samples into PNG row bytes with fallible
+/// allocation and cooperative cancellation checks.
+pub(crate) fn pack_all_rows_strided(
+    indices: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    bit_depth: u8,
+    cancel: &dyn Stop,
+) -> crate::error::Result<Vec<u8>> {
+    let row_bytes = packed_row_bytes(width, bit_depth);
+    let total_bytes = row_bytes.checked_mul(height).ok_or_else(|| {
+        at!(PngError::OutOfMemory(
+            "packed image size overflow".to_string()
+        ))
+    })?;
+
     if bit_depth == 8 {
-        return indices[..width * height].to_vec();
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(total_bytes)
+            .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
+        if stride == width {
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            packed.extend_from_slice(&indices[..total_bytes]);
+        } else {
+            let mut copied = 0usize;
+            for y in 0..height {
+                if copied >= 65536 {
+                    cancel.check().map_err(|e| at!(PngError::from(e)))?;
+                    copied = 0;
+                }
+                let src_row = &indices[y * stride..y * stride + width];
+                packed.extend_from_slice(src_row);
+                copied += width;
+            }
+        }
+        return Ok(packed);
     }
 
-    let row_bytes = packed_row_bytes(width, bit_depth);
-    let mut packed = vec![0u8; row_bytes * height];
+    let mut packed = Vec::new();
+    packed
+        .try_reserve_exact(total_bytes)
+        .map_err(|e| at!(PngError::OutOfMemory(e.to_string())))?;
+    packed.resize(total_bytes, 0u8);
     let ppb = 8 / bit_depth as usize;
     let mask = (1u8 << bit_depth) - 1;
 
+    let mut processed = 0usize;
     for y in 0..height {
-        let src_row = &indices[y * width..y * width + width];
+        if processed >= 65536 {
+            cancel.check().map_err(|e| at!(PngError::from(e)))?;
+            processed = 0;
+        }
+        let src_row = &indices[y * stride..y * stride + width];
         let dst_row = &mut packed[y * row_bytes..y * row_bytes + row_bytes];
         for (x, &idx) in src_row.iter().enumerate() {
             let byte_pos = x / ppb;
             let bit_offset = (ppb - 1 - x % ppb) * bit_depth as usize;
-            // Callers validate range (validate_palette_indices / gray value
-            // contracts); the mask must never actually truncate.
             debug_assert!(idx <= mask, "index {idx} exceeds bit depth {bit_depth}");
             dst_row[byte_pos] |= (idx & mask) << bit_offset;
         }
+        processed += width;
     }
-    packed
+    Ok(packed)
+}
+
+#[cfg(test)]
+pub(crate) fn pack_all_rows(
+    indices: &[u8],
+    width: usize,
+    height: usize,
+    bit_depth: u8,
+) -> crate::error::Result<Vec<u8>> {
+    pack_all_rows_strided(
+        indices,
+        width,
+        height,
+        width,
+        bit_depth,
+        &enough::Unstoppable,
+    )
 }
 
 pub(crate) fn truncate_trns(palette_alpha: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -679,8 +867,10 @@ mod tests {
             default_opts(),
         )
         .expect("in-range indices must encode");
-        let decoded =
-            crate::decode(&ok, &crate::PngDecodeConfig::none(), None).expect("must decode");
+        let decoded = crate::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode(&ok)
+            .expect("must decode");
         assert_eq!((decoded.info.width, decoded.info.height), (2, 2));
     }
 
@@ -717,7 +907,7 @@ mod tests {
     #[test]
     fn pack_8bit_is_identity() {
         let indices = vec![0u8, 1, 2, 3, 4, 5];
-        let packed = pack_all_rows(&indices, 3, 2, 8);
+        let packed = pack_all_rows(&indices, 3, 2, 8).unwrap();
         assert_eq!(packed, indices);
     }
 
@@ -725,7 +915,7 @@ mod tests {
     fn pack_4bit() {
         // 4 pixels: 0, 15, 3, 12
         let indices = vec![0, 15, 3, 12];
-        let packed = pack_all_rows(&indices, 4, 1, 4);
+        let packed = pack_all_rows(&indices, 4, 1, 4).unwrap();
         // MSB first: [0<<4|15, 3<<4|12] = [0x0F, 0x3C]
         assert_eq!(packed, vec![0x0F, 0x3C]);
     }
@@ -734,7 +924,7 @@ mod tests {
     fn pack_2bit() {
         // 4 pixels: 0, 1, 2, 3
         let indices = vec![0, 1, 2, 3];
-        let packed = pack_all_rows(&indices, 4, 1, 2);
+        let packed = pack_all_rows(&indices, 4, 1, 2).unwrap();
         // MSB first: 0<<6 | 1<<4 | 2<<2 | 3<<0 = 0b00011011 = 0x1B
         assert_eq!(packed, vec![0x1B]);
     }
@@ -743,7 +933,7 @@ mod tests {
     fn pack_1bit() {
         // 8 pixels: alternating 0,1
         let indices = vec![0, 1, 0, 1, 0, 1, 0, 1];
-        let packed = pack_all_rows(&indices, 8, 1, 1);
+        let packed = pack_all_rows(&indices, 8, 1, 1).unwrap();
         // MSB first: 01010101 = 0x55
         assert_eq!(packed, vec![0x55]);
     }
@@ -899,7 +1089,10 @@ mod tests {
         // Verify valid PNG signature
         assert!(png[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
         // Verify it decodes
-        let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
+        let decoded = crate::PngDecoderConfig::strict()
+            .decode_request()
+            .decode(&png)
+            .unwrap();
         assert_eq!(decoded.info.width, 2);
     }
 
@@ -982,7 +1175,10 @@ mod tests {
                 default_opts(),
             )
             .unwrap();
-            let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
+            let decoded = crate::PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&png)
+                .unwrap();
             assert_eq!(decoded.info.width, 8);
             let raw = decoded
                 .pixels
@@ -1033,7 +1229,10 @@ mod tests {
                 default_opts(),
             )
             .unwrap();
-            let decoded = crate::decode(&png, &crate::PngDecodeConfig::strict(), None).unwrap();
+            let decoded = crate::PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&png)
+                .unwrap();
             let raw = decoded
                 .pixels
                 .as_view()

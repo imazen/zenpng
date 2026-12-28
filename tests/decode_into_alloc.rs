@@ -11,7 +11,7 @@ use enough::Unstoppable;
 use imgref::{Img, ImgVec};
 use rgb::{Gray, Rgb, Rgba};
 use zencodec::ThreadingPolicy;
-use zenpng::{Compression, EncodeConfig, PngDecoderConfig};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};
 
 struct CountingAlloc;
 
@@ -121,18 +121,18 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
             )
         })
         .collect();
-    let cfg = EncodeConfig::default().with_compression(Compression::Fast);
-    let rgb_png = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(src_rgb.as_slice(), w, h),
-            zenpixels::ColorSpace::SRGB,
+    let cfg = PngEncoderConfig::default().with_compression(Compression::Fast);
+    let rgb_png = cfg
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(src_rgb.as_slice(), w, h),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     // 1024x1024 Palette8 -> 3 MiB RGB8 output, 1 MiB filtered.
     let mut plte = Vec::with_capacity(256 * 3);
@@ -157,31 +157,31 @@ fn reused_decode_into_has_zero_full_frame_allocations() {
         .enumerate()
         .map(|(i, p)| Rgba::new(p.r, p.g, p.b, ((i % 255) + 1) as u8))
         .collect();
-    let rgba_png = zenpng::encode_rgba8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(src_rgba.as_slice(), w, h),
-            zenpixels::ColorSpace::SRGB_ALPHA,
+    let rgba_png = cfg
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(src_rgba.as_slice(), w, h),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     // 1024x1024 Gray8 -> 3 MiB RGB8 target.
     let src_gray: Vec<Gray<u8>> = (0..w * h).map(|i| Gray::new((i * 13) as u8)).collect();
-    let gray_png = zenpng::encode_gray8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(src_gray.as_slice(), w, h),
-            zenpixels::ColorSpace::GRAY_SRGB,
+    let gray_png = cfg
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(src_gray.as_slice(), w, h),
+                zenpixels::ColorSpace::GRAY_SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg,
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     let mut dst = ImgVec::new(vec![Rgb::new(0u8, 0, 0); w * h], w, h);
 

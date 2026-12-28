@@ -42,7 +42,10 @@ fn main() {
             continue;
         }
 
-        let decoded = match zenpng::decode(&source_data, &zenpng::PngDecodeConfig::none(), None) {
+        let decoded = match zenpng::PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode(&source_data)
+        {
             Ok(d) => d,
             Err(_) => continue,
         };
@@ -53,11 +56,14 @@ fn main() {
             continue;
         }
 
-        let config = zenpng::EncodeConfig::default()
+        let config = zenpng::PngEncoderConfig::default()
             .with_compression(zenpng::Compression::Effort(effort))
-            .with_source_gamma(decoded.info.source_gamma)
-            .with_srgb_intent(decoded.info.srgb_intent)
-            .with_chromaticities(decoded.info.chromaticities);
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_source_gamma(decoded.info.source_gamma)
+                    .with_srgb_intent(decoded.info.srgb_intent)
+                    .with_chromaticities(decoded.info.chromaticities),
+            );
 
         let desc = decoded.pixels.format();
         let start = std::time::Instant::now();
@@ -67,15 +73,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGB8_SRGB,
                 );
-                zenpng::encode_rgb8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             (ChannelOrder::Rgba, SampleType::U8) => {
@@ -83,15 +86,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::RGBA8_SRGB,
                 );
-                zenpng::encode_rgba8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             (ChannelOrder::Gray, SampleType::U8) => {
@@ -99,15 +99,12 @@ fn main() {
                     &decoded.pixels,
                     zenpixels::PixelFormat::GRAY8_SRGB,
                 );
-                zenpng::encode_gray8(
+                config.encode_request().encode(
                     zenpixels::PixelView::from_imgref(
                         buf.as_ref(),
                         zenpixels::ColorSpace::untagged(1, zenpixels::AlphaMode::None),
                     )
                     .unwrap(),
-                    None,
-                    &config,
-                    None,
                 )
             }
             _ => continue,
@@ -115,7 +112,7 @@ fn main() {
         let elapsed_ms = start.elapsed().as_millis();
 
         match result {
-            Ok(data) => println!("{fname},{},{elapsed_ms}", data.len()),
+            Ok(data) => println!("{fname},{},{elapsed_ms}", data.data().len()),
             Err(e) => eprintln!("  WARN: {fname} e{effort} failed: {e}"),
         }
     }

@@ -30,49 +30,20 @@ fn main() {
     let threads: usize = std::env::var("ROUNDTRIP_THREADS").map_or(1, |t| t.parse().unwrap());
     for f in &files {
         let data = std::fs::read(f).unwrap();
-        let d = zenpng::decode(&data, &zenpng::PngDecodeConfig::default(), None).unwrap();
+        let d = zenpng::decode(&data).unwrap();
         let src = rgba16(&d.pixels);
         for &e in &efforts {
-            let mut cfg = zenpng::EncodeConfig::default()
+            let cfg = zenpng::PngEncoderConfig::default()
                 .with_compression(zenpng::Compression::Effort(e))
-                .with_parallel(threads != 1);
-            cfg.max_threads = threads;
+                .with_parallel(threads != 1)
+                .with_max_threads(threads);
             let px = &d.pixels;
             let t = std::time::Instant::now();
-            let r = if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u8>>() {
-                zenpng::encode_rgb8(
-                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
-                    None,
-                    &cfg,
-                    None,
-                )
-            } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgba<u8>>() {
-                zenpng::encode_rgba8(
-                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB_ALPHA)
-                        .unwrap(),
-                    None,
-                    &cfg,
-                    None,
-                )
-            } else if let Ok(i) = px.as_view().as_imgref::<rgb::Gray<u8>>() {
-                zenpng::encode_gray8(
-                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::GRAY_SRGB).unwrap(),
-                    None,
-                    &cfg,
-                    None,
-                )
-            } else if let Ok(i) = px.as_view().as_imgref::<rgb::Rgb<u16>>() {
-                zenpng::encode_rgb16(
-                    zenpixels::PixelView::from_imgref(i, zenpixels::ColorSpace::SRGB).unwrap(),
-                    None,
-                    &cfg,
-                    None,
-                )
-            } else {
-                println!("skip {} {:?}", f.display(), px.format());
-                break;
-            };
-            let png = r.unwrap_or_else(|err| panic!("{}: e{e}: {err}", f.display()));
+            let png = cfg
+                .encode_request()
+                .encode(px.as_view())
+                .unwrap_or_else(|err| panic!("{}: e{e}: {err}", f.display()))
+                .into_vec();
             if let Some(dir) = std::env::var_os("ROUNDTRIP_SAVE") {
                 let stem = f.file_stem().unwrap().to_string_lossy();
                 std::fs::write(
@@ -89,7 +60,10 @@ fn main() {
                     t.elapsed().as_secs_f64() * 1e3
                 );
             }
-            let back = zenpng::decode(&png, &zenpng::PngDecodeConfig::strict(), None).unwrap();
+            let back = zenpng::PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&png)
+                .unwrap();
             if rgba16(&back.pixels) != src {
                 panic!(
                     "{} e{e}: pixel mismatch ({:?} -> {:?})",

@@ -270,9 +270,9 @@ pub(crate) fn refilter_none_or_sub(raw: &[u8], bpp: usize, dst: &mut [u8]) {
 /// Write the IDAT payload: one chunk, or `iDOT` followed by one IDAT per
 /// segment. Falls back to plain IDAT chunks (no `iDOT`) if an offset would
 /// not fit the chunk's 32-bit fields.
-pub(crate) fn write_idat(out: &mut Vec<u8>, idat: &Idat) {
+pub(crate) fn write_idat(out: &mut Vec<u8>, idat: &Idat) -> crate::error::Result<()> {
     match idat {
-        Idat::Single(z) => write_chunk(out, b"IDAT", z),
+        Idat::Single(z) => write_chunk(out, b"IDAT", z)?,
         Idat::Segmented { rows, parts } => {
             let n = parts.len();
             let idot_chunk_len = 12 + 4 + 12 * n;
@@ -290,11 +290,12 @@ pub(crate) fn write_idat(out: &mut Vec<u8>, idat: &Idat) {
                 offset += 12 + p.len() as u64;
             }
             if fits {
-                write_chunk(out, b"iDOT", &table);
+                write_chunk(out, b"iDOT", &table)?;
             }
             for p in parts {
-                write_chunk(out, b"IDAT", p);
+                write_chunk(out, b"IDAT", p)?;
             }
         }
     }
+    Ok(())
 }

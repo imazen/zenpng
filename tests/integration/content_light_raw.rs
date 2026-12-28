@@ -1,6 +1,6 @@
 //! Preserve PNG's full cLLI range through the native API and check it independently.
 use imgref::ImgRef;
-use zenpng::{ApngEncodeConfig, ApngFrameInput, Compression, EncodeConfig, PngDecodeConfig};
+use zenpng::{ApngFrameInput, Compression, PngDecoderConfig, PngEncoderConfig};
 
 #[test]
 fn exact_content_light_static_and_animation() {
@@ -12,65 +12,75 @@ fn exact_content_light_static_and_animation() {
         [10_000_000, 2_500_000],
         [u32::MAX, 655_350_001],
     ] {
-        let config = EncodeConfig::default()
+        let config = PngEncoderConfig::default()
             .with_compression(Compression::None)
-            .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(42, 7)))
-            .with_content_light_level_raw(Some(raw));
-        let still = zenpng::encode_rgb8(
-            zenpixels::PixelView::from_imgref(
-                ImgRef::new(&pixels, 2, 2),
-                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(42, 7)))
+                    .with_content_light_level_raw(Some(raw)),
+            );
+        let still = config
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(
+                    ImgRef::new(&pixels, 2, 2),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap();
-        let anim = zenpng::encode_apng(
-            &[
-                ApngFrameInput::new(
-                    zenpixels::PixelView::from_bytes(
-                        &rgba,
-                        2,
-                        2,
-                        zenpixels::PixelFormat::new(
-                            zenpixels::SampleLayout::RGBA8,
-                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+            .unwrap()
+            .into_vec();
+        let anim = config
+            .encode_request()
+            .encode_apng(
+                &[
+                    ApngFrameInput::new(
+                        zenpixels::PixelView::from_bytes(
+                            &rgba,
+                            2,
+                            2,
+                            zenpixels::PixelFormat::new(
+                                zenpixels::SampleLayout::RGBA8,
+                                zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                            )
+                            .unwrap(),
                         )
                         .unwrap(),
-                    )
-                    .unwrap(),
-                    1,
-                    10,
-                ),
-                ApngFrameInput::new(
-                    zenpixels::PixelView::from_bytes(
-                        &rgba,
-                        2,
-                        2,
-                        zenpixels::PixelFormat::new(
-                            zenpixels::SampleLayout::RGBA8,
-                            zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                        1,
+                        10,
+                    ),
+                    ApngFrameInput::new(
+                        zenpixels::PixelView::from_bytes(
+                            &rgba,
+                            2,
+                            2,
+                            zenpixels::PixelFormat::new(
+                                zenpixels::SampleLayout::RGBA8,
+                                zenpixels::ColorSpace::untagged(4, zenpixels::AlphaMode::Straight),
+                            )
+                            .unwrap(),
                         )
                         .unwrap(),
-                    )
-                    .unwrap(),
-                    2,
-                    10,
-                ),
-            ],
-            &ApngEncodeConfig::default().with_encode(config.clone()),
-            None,
-            None,
-        )
-        .unwrap();
+                        2,
+                        10,
+                    ),
+                ],
+                0,
+            )
+            .unwrap()
+            .into_vec();
         for bytes in [&still, &anim] {
             let info = zenpng::probe(bytes).unwrap();
             assert_eq!(info.content_light_level_raw, Some(raw));
-            let decoded = zenpng::decode(bytes, &PngDecodeConfig::strict(), None).unwrap();
+            let decoded = PngDecoderConfig::strict()
+                .decode_request()
+                .decode(bytes)
+                .unwrap();
             assert_eq!(decoded.info.content_light_level_raw, Some(raw));
-            let decoded = zenpng::decode_apng(bytes, &PngDecodeConfig::strict(), None).unwrap();
+            let decoded = PngDecoderConfig::strict()
+                .decode_request()
+                .decode_apng(bytes)
+                .unwrap();
             assert_eq!(decoded.info.content_light_level_raw, Some(raw));
             let mut oracle = png::Decoder::new(std::io::Cursor::new(bytes))
                 .read_info()
@@ -95,21 +105,28 @@ fn exact_content_light_static_and_animation() {
             Some(expected)
         );
         // Existing setter explicitly returns to whole-nit input.
-        let reset = config
-            .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(1000, 250)));
-        let bytes = zenpng::encode_rgb8(
-            zenpixels::PixelView::from_imgref(
-                ImgRef::new(&pixels, 2, 2),
-                zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+        let reset = PngEncoderConfig::default()
+            .with_compression(Compression::None)
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(42, 7)))
+                    .with_content_light_level_raw(Some(raw))
+                    .with_content_light_level(Some(zenpixels::hdr::ContentLightLevel::new(
+                        1000, 250,
+                    ))),
+            );
+        let bytes = reset
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(
+                    ImgRef::new(&pixels, 2, 2),
+                    zenpixels::ColorSpace::untagged(3, zenpixels::AlphaMode::None),
+                )
+                .unwrap(),
             )
-            .unwrap(),
-            None,
-            &reset,
-            None,
-        )
-        .unwrap();
+            .unwrap();
         assert_eq!(
-            zenpng::probe(&bytes).unwrap().content_light_level_raw,
+            zenpng::probe(bytes.data()).unwrap().content_light_level_raw,
             Some([10_000_000, 2_500_000])
         );
     }

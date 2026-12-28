@@ -6,14 +6,13 @@
 /// 2. Full decode pipeline throughput
 use std::time::Instant;
 
-use zenpng::{PngDecodeConfig, decode};
+use zenpng::decode;
 
 fn bench_decode(png_data: &[u8], iterations: u32, raw_bytes: usize) -> f64 {
-    let config = PngDecodeConfig::default();
-    let _ = decode(png_data, &config, None).unwrap();
+    let _ = decode(png_data).unwrap();
     let start = Instant::now();
     for _ in 0..iterations {
-        let _ = decode(png_data, &config, None).unwrap();
+        let _ = decode(png_data).unwrap();
     }
     let elapsed = start.elapsed().as_secs_f64();
     (raw_bytes as f64 * iterations as f64) / elapsed / 1_000_000.0

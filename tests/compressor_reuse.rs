@@ -3,7 +3,7 @@
 
 use imgref::ImgVec;
 use rgb::Rgb;
-use zenpng::{Compression, EncodeConfig, encode_rgb8};
+use zenpng::{Compression, PngEncoderConfig};
 
 fn image(w: usize, h: usize, seed: u32) -> ImgVec<Rgb<u8>> {
     let mut s = seed | 1;
@@ -27,16 +27,15 @@ fn reused_compressors_give_the_same_bytes() {
     let a = image(64, 48, 1);
     let b = image(200, 150, 2);
     for effort in [1u32, 2, 3, 5, 7, 9, 13] {
-        let cfg = EncodeConfig::default().with_compression(Compression::Effort(effort));
+        let cfg = PngEncoderConfig::default().with_compression(Compression::Effort(effort));
         let enc = |img: &ImgVec<Rgb<u8>>| {
-            encode_rgb8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
-                    .unwrap(),
-                None,
-                &cfg,
-                None,
-            )
-            .unwrap()
+            cfg.encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                        .unwrap(),
+                )
+                .unwrap()
+                .into_vec()
         };
         let fresh = std::thread::scope(|s| s.spawn(|| enc(&a)).join().unwrap());
         let first = enc(&a);

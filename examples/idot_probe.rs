@@ -174,12 +174,11 @@ fn main() {
         println!("   iDOT N={n} segments (first_row,row_count,abs_offset)={segs:?}");
 
         // ── Serial reference: production decoder ──
-        let cfg = zenpng::PngDecodeConfig::default();
-        let reference = zenpng::decode(&b, &cfg, None).unwrap();
+        let reference = zenpng::decode(&b).unwrap();
         let mut t_full = Vec::new();
         for _ in 0..iters {
             let t = Instant::now();
-            let o = zenpng::decode(&b, &cfg, None).unwrap();
+            let o = zenpng::decode(&b).unwrap();
             t_full.push(t.elapsed());
             std::hint::black_box(o);
         }

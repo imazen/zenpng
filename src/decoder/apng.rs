@@ -11,7 +11,7 @@ use zenpixels::{ChannelOrder, PixelBuf, SampleType};
 use crate::chunk::PNG_SIGNATURE;
 use crate::chunk::ancillary::{FrameControl, PngAncillary};
 use crate::chunk::ihdr::Ihdr;
-use crate::decode::{PngDecodeConfig, PngWarning};
+use crate::decode::{PngDecoderConfig, PngWarning};
 use crate::error::PngError;
 #[allow(unused_imports)]
 use whereat::at;
@@ -66,7 +66,7 @@ fn check_sequence(sequence: u32, expected: &mut u64) -> crate::error::Result<()>
 pub(crate) struct ApngDecoderState {
     ihdr: Ihdr,
     ancillary: PngAncillary,
-    config: PngDecodeConfig,
+    config: PngDecoderConfig,
     pub num_frames: u32,
     pub num_plays: u32,
     pub current_frame: u32,
@@ -82,7 +82,7 @@ pub(crate) struct ApngDecoder<'a> {
     file_data: &'a [u8],
     ihdr: Ihdr,
     ancillary: PngAncillary,
-    config: PngDecodeConfig,
+    config: PngDecoderConfig,
     pub num_frames: u32,
     pub num_plays: u32,
     current_frame: u32,
@@ -99,7 +99,7 @@ pub(crate) struct ApngDecoder<'a> {
 
 impl<'a> ApngDecoder<'a> {
     /// Create a new APNG decoder from PNG file bytes.
-    pub fn new(data: &'a [u8], config: &PngDecodeConfig) -> crate::error::Result<Self> {
+    pub fn new(data: &'a [u8], config: &PngDecoderConfig) -> crate::error::Result<Self> {
         if data.len() < 8 || data[..8] != PNG_SIGNATURE {
             return Err(at!(PngError::NotPng("missing PNG signature".into())));
         }
@@ -407,7 +407,7 @@ impl<'a> ApngDecoder<'a> {
         let out_row_bytes = w.checked_mul(pixel_bytes).ok_or_else(too_large)?;
         let out_total = out_row_bytes.checked_mul(h).ok_or_else(too_large)?;
         let mut all_pixels =
-            crate::alloc_util::alloc_zeroed(self.config.alloc_pref, true, out_total)?;
+            crate::alloc_util::alloc_zeroed(self.config.alloc_pref(), true, out_total)?;
         let expander = RowExpander::new(&frame_ihdr, &self.ancillary)?;
 
         let observe = pulse.may_report() || pulse.may_stop();
@@ -451,9 +451,9 @@ impl<'a> ApngDecoder<'a> {
             }
         } else {
             let mut prev_row =
-                crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
+                crate::alloc_util::alloc_zeroed(self.config.alloc_pref(), false, raw_row_bytes)?;
             let mut current_row =
-                crate::alloc_util::alloc_zeroed(self.config.alloc_pref, false, raw_row_bytes)?;
+                crate::alloc_util::alloc_zeroed(self.config.alloc_pref(), false, raw_row_bytes)?;
             if h > 0 {
                 super::row::fill_row(&mut decompressor, stride, 0, pulse)?;
                 let peeked = decompressor.peek();
@@ -532,7 +532,7 @@ pub(crate) struct ApngCompositor {
 }
 
 impl ApngCompositor {
-    pub(crate) fn new(ihdr: &Ihdr, config: &PngDecodeConfig) -> crate::error::Result<Self> {
+    pub(crate) fn new(ihdr: &Ihdr, config: &PngDecoderConfig) -> crate::error::Result<Self> {
         let is_16bit = ihdr.bit_depth == 16;
         config.validate(ihdr.width, ihdr.height, if is_16bit { 8 } else { 4 })?;
         let descriptor = if is_16bit {
@@ -550,7 +550,7 @@ impl ApngCompositor {
             saved_region: None,
             previous: None,
             is_16bit,
-            alloc_pref: config.alloc_pref,
+            alloc_pref: config.alloc_pref(),
         })
     }
 
@@ -627,7 +627,7 @@ pub(crate) struct ComposedApng {
 /// Builds `PixelBuf` directly from the canvas to avoid double-copying.
 pub(crate) fn decode_apng_composed_with_pulse(
     data: &[u8],
-    config: &PngDecodeConfig,
+    config: &PngDecoderConfig,
     pulse: &dyn how_far::Pulse,
 ) -> crate::error::Result<ComposedApng> {
     use how_far::{PhaseSpec, Total};
@@ -656,7 +656,7 @@ pub(crate) fn decode_apng_composed_with_pulse(
 
                 // Enforce cumulative-frame memory budget BEFORE allocating the next
                 // frame's canvas-sized pixel copy.
-                if let Some(max_mem) = config.max_memory_bytes {
+                if let Some(max_mem) = config.max_memory_bytes() {
                     total_frame_bytes = total_frame_bytes.saturating_add(per_frame_bytes);
                     if total_frame_bytes > max_mem {
                         return Err(at!(PngError::LimitExceeded(
@@ -1116,16 +1116,16 @@ mod tests {
             2,
             2,
         );
-        let encoded = crate::encode::encode_rgba8(
+        let encoded = crate::encode::encode(
             zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
                 .unwrap(),
-            None,
-            &crate::encode::EncodeConfig::default(),
-            None,
         )
         .unwrap();
 
-        let result = crate::decode::decode_apng(&encoded, &PngDecodeConfig::none(), None).unwrap();
+        let result = PngDecoderConfig::unlimited()
+            .decode_request()
+            .decode_apng(encoded.data())
+            .unwrap();
 
         assert_eq!(result.frames.len(), 1);
         assert_eq!(result.info.width, 2);
@@ -1170,7 +1170,10 @@ mod tests {
             let expected_frames = probe.sequence.count().unwrap_or(0);
 
             // Decode via decode_apng
-            match crate::decode::decode_apng(&data, &PngDecodeConfig::none(), None) {
+            match PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode_apng(&data)
+            {
                 Ok(result) => {
                     if result.frames.len() as u32 != expected_frames {
                         failures.push(alloc::format!(
@@ -1216,7 +1219,9 @@ mod tests {
         let dir = apng_corpus_dir();
         let bad_sequence = std::fs::read(dir.join("invalid/bad_sequence.png"))
             .expect("read invalid APNG sequence case");
-        let error = crate::decode::decode_apng(&bad_sequence, &PngDecodeConfig::strict(), None)
+        let error = PngDecoderConfig::strict()
+            .decode_request()
+            .decode_apng(&bad_sequence)
             .expect_err("bad APNG sequence accepted");
         assert!(error.to_string().contains("sequence"), "{error}");
         let mut tested = 0;
@@ -1265,7 +1270,7 @@ mod tests {
             reader.next_frame(&mut raw).expect("excluded default image");
         }
 
-        let config = PngDecodeConfig::strict();
+        let config = PngDecoderConfig::strict();
         let mut native = ApngDecoder::new(data, &config).expect("native APNG header");
         let mut compositor = ApngCompositor::new(native.ihdr(), &config).expect("native canvas");
         assert_eq!(native.num_frames, frame_count, "{path:?}");

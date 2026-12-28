@@ -50,7 +50,7 @@ fn adam7_pass_size(width: u32, height: u32, pass: usize) -> (u32, u32) {
 #[allow(clippy::type_complexity)]
 pub(crate) fn decode_interlaced(
     data: &'_ [u8],
-    config: &crate::decode::PngDecodeConfig,
+    config: &crate::decode::PngDecoderConfig,
     pulse: &dyn Pulse,
 ) -> Result<
     (
@@ -132,7 +132,7 @@ pub(crate) fn decode_interlaced(
     let final_total = out_row_bytes
         .checked_mul(height as usize)
         .ok_or_else(too_large)?;
-    let mut final_pixels = crate::alloc_util::alloc_zeroed(config.alloc_pref, true, final_total)?;
+    let mut final_pixels = crate::alloc_util::alloc_zeroed(config.alloc_pref(), true, final_total)?;
 
     // Create IDAT source and decompressor.
     // The capacity must be at least as large as the widest pass stride,

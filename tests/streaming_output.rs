@@ -12,7 +12,7 @@ use zencodec::encode::{
 };
 use zencodec::{ResourceLimits, ThreadingPolicy};
 use zenpixels::{PixelFormat, PixelView};
-use zenpng::{Compression, DowncastFlags, PngDecodeConfig, PngDecoderConfig, PngEncoderConfig};
+use zenpng::{Compression, DowncastFlags, PngDecoderConfig, PngEncoderConfig};
 
 /// RGB8 noise over gradients: compresses, but not to nothing.
 fn image(w: u32, h: u32) -> Vec<u8> {
@@ -98,7 +98,9 @@ fn rows(
 }
 
 fn decode(png: &[u8]) -> Vec<u8> {
-    zenpng::decode(png, &PngDecodeConfig::strict(), None)
+    PngDecoderConfig::strict()
+        .decode_request()
+        .decode(png)
         .unwrap()
         .pixels
         .as_view()

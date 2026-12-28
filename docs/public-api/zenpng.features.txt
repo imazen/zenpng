@@ -1,5 +1,5 @@
 # zenpng public API — additions from non-default features
-# features: avx512,cms,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantette,quantize,zencodec,zopfli
+# features: avx512,controlled-decode,imagequant,inventory,joint,metadata-rewrite,quantize
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,47 +10,40 @@
 ## summary
 #
 #   pub modules                                 1
-#   pub types (struct/enum/trait/alias)         2
+#   pub types (struct/enum/trait/alias)         1
+#   pub consts/statics                         11
 #   free functions                              1
-#   inherent methods                           10
-#   struct fields                               8
-#   trait roster entries (type × trait)        12
-#   auto-trait-complete types                   2
+#   inherent methods                            2
+#   trait roster entries (type × trait)         4
+#   auto-trait-complete types                   1
 #
 # per-module pub lines:
-#   (root)                           21
+#   (root)                           15
 #   metadata                          1
 
-## items (22 lines)
+## items (16 lines)
 
 pub mod metadata
 pub fn metadata::rewrite<'a>(&zencodec::metadata_rewrite::RewriteRequest<'a>) -> core::result::Result<zencodec::metadata_rewrite::Plan<'a>, zencodec::metadata_rewrite::Error>
 pub struct ImagequantQuantizer
-pub ImagequantQuantizer::dithering: f32
-pub ImagequantQuantizer::max_colors: u16
-pub ImagequantQuantizer::max_quality: u8
-pub ImagequantQuantizer::speed: i32
-pub fn ImagequantQuantizer::with_dithering(self, f32) -> Self
-pub fn ImagequantQuantizer::with_max_colors(self, u16) -> Self
-pub fn ImagequantQuantizer::with_max_quality(self, u8) -> Self
-pub fn ImagequantQuantizer::with_speed(self, i32) -> Self
+pub const fn ImagequantQuantizer::dithering(&self) -> f32
+pub const fn ImagequantQuantizer::max_colors(&self) -> u16
+pub const fn ImagequantQuantizer::max_quality(&self) -> u8
+pub const fn ImagequantQuantizer::new() -> Self
+pub const fn ImagequantQuantizer::speed(&self) -> i32
+pub const fn ImagequantQuantizer::with_dithering(self, f32) -> Self
+pub const fn ImagequantQuantizer::with_max_colors(self, u16) -> Self
+pub const fn ImagequantQuantizer::with_max_quality(self, u8) -> Self
+pub const fn ImagequantQuantizer::with_speed(self, i32) -> Self
 pub fn PngDecodeJob::dyn_controlled_decoder(self, &[zenpixels::color::PixelFormat], zencodec::storage::StorageBudget) -> core::result::Result<alloc::boxed::Box<zencodec::traits::control::DynControlledDecoder>, zencodec::traits::BoxedError>
 pub fn PngDecodeJob::inventory(&self, &[u8]) -> core::result::Result<zencodec::inventory::Inventory, whereat::at::At<zencodec::error::CodecError>>
-pub struct QuantetteQuantizer
-pub QuantetteQuantizer::dithering: bool
-pub QuantetteQuantizer::kmeans: bool
-pub QuantetteQuantizer::max_colors: u16
-pub QuantetteQuantizer::sampling_factor: f32
-pub fn QuantetteQuantizer::with_dithering(self, bool) -> Self
-pub fn QuantetteQuantizer::with_kmeans(self, bool) -> Self
-pub fn QuantetteQuantizer::with_max_colors(self, u16) -> Self
-pub fn QuantetteQuantizer::with_sampling_factor(self, f32) -> Self
+pub const fn ZenquantQuantizer::joint_optimization(&self) -> bool
+pub const fn ZenquantQuantizer::with_joint_optimization(self, bool) -> Self
 
-## trait impls (2 types)
+## trait impls (1 types)
 
-ImagequantQuantizer: Clone, Debug, Default, Forget, Move, Quantizer
-QuantetteQuantizer: Clone, Debug, Default, Forget, Move, Quantizer
+ImagequantQuantizer: Clone, Debug, Default, Quantizer
 
 ## auto traits
 
-2 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+1 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

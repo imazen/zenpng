@@ -97,7 +97,7 @@ fn encode_with(
     let pixels = || PixelView::new(&data, W, H, W as usize * 4, &spec).unwrap();
     let mut job = PngEncoderConfig::new()
         .with_downcast(DowncastFlags::none())
-        .with_cicp(native)
+        .with_png_metadata(zenpng::PngMetadata::new().with_cicp(native))
         .job()
         .with_unfiltered_metadata(zenmeta::metadata::filter(
             &meta,

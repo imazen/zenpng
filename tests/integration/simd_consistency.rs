@@ -9,7 +9,7 @@
 use archmage::testing::{CompileTimePolicy, for_each_token_permutation};
 use imgref::ImgVec;
 use rgb::Rgb;
-use zenpng::{EncodeConfig, PngDecodeConfig, decode, encode_rgb8};
+use zenpng::{PngEncoderConfig, decode};
 
 /// FNV-1a hash of a byte slice.
 fn hash_bytes(data: &[u8]) -> u64 {
@@ -38,18 +38,18 @@ fn generate_test_image(width: usize, height: usize) -> ImgVec<Rgb<u8>> {
 #[test]
 fn png_encode_all_tiers_match() {
     let img = generate_test_image(64, 64);
-    let config = EncodeConfig::default();
+    let config = PngEncoderConfig::default();
     let mut reference_hash: Option<u64> = None;
 
     let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let encoded = encode_rgb8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &config,
-            None,
-        )
-        .unwrap();
-        let h = hash_bytes(&encoded);
+        let encoded = config
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap();
+        let h = hash_bytes(encoded.data());
 
         if let Some(ref_h) = reference_hash {
             assert_eq!(
@@ -57,14 +57,16 @@ fn png_encode_all_tiers_match() {
                 ref_h,
                 "PNG encode output differs under '{}' ({} bytes)",
                 perm.label,
-                encoded.len(),
+                encoded.data().len(),
             );
         } else {
             // Byte-identity across tiers passes even when every tier is
             // corrupt — the reference bytes must also DECODE and roundtrip
             // (the zenjpeg locked-values lesson: hash locks without a decode
             // blessed undecodable streams for months).
-            let decoded = zenpng::decode(&encoded, &zenpng::PngDecodeConfig::none(), None)
+            let decoded = zenpng::PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode(encoded.data())
                 .expect("tier-parity reference bytes must decode");
             assert_eq!(
                 (decoded.info.width, decoded.info.height),
@@ -80,19 +82,18 @@ fn png_encode_all_tiers_match() {
 fn png_roundtrip_all_tiers_match() {
     // Encode once with default tier to get a reference PNG.
     let img = generate_test_image(48, 48);
-    let config = EncodeConfig::default();
-    let encoded = encode_rgb8(
-        zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-        None,
-        &config,
-        None,
-    )
-    .unwrap();
+    let config = PngEncoderConfig::default();
+    let encoded = config
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
+        )
+        .unwrap();
 
     let mut reference_hash: Option<u64> = None;
 
     let _ = for_each_token_permutation(CompileTimePolicy::Warn, |perm| {
-        let decoded = decode(&encoded, &PngDecodeConfig::default(), None).unwrap();
+        let decoded = decode(encoded.data()).unwrap();
         let pixel_bytes = decoded
             .pixels
             .as_view()

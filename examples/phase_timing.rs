@@ -31,8 +31,10 @@ fn main() {
 
 fn run_single(path: &Path) {
     let source = std::fs::read(path).expect("failed to read image");
-    let decoded =
-        zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None).expect("failed to decode");
+    let decoded = zenpng::PngDecoderConfig::unlimited()
+        .decode_request()
+        .decode(&source)
+        .expect("failed to decode");
 
     let (w, h) = (decoded.info.width, decoded.info.height);
     let desc = decoded.pixels.format();
@@ -74,12 +76,15 @@ fn run_single(path: &Path) {
     }
 
     for (name, comp) in &levels {
-        let config = zenpng::EncodeConfig::default()
+        let config = zenpng::PngEncoderConfig::default()
             .with_compression(*comp)
             .with_parallel(parallel)
-            .with_source_gamma(decoded.info.source_gamma)
-            .with_srgb_intent(decoded.info.srgb_intent)
-            .with_chromaticities(decoded.info.chromaticities);
+            .with_png_metadata(
+                zenpng::PngMetadata::new()
+                    .with_source_gamma(decoded.info.source_gamma)
+                    .with_srgb_intent(decoded.info.srgb_intent)
+                    .with_chromaticities(decoded.info.chromaticities),
+            );
 
         let total_start = Instant::now();
         let result = match (desc.layout().order(), desc.layout().sample()) {
@@ -212,16 +217,22 @@ fn run_corpus(dir: &Path) {
                 Ok(s) => s,
                 Err(_) => continue,
             };
-            let decoded = match zenpng::decode(&source, &zenpng::PngDecodeConfig::none(), None) {
+            let decoded = match zenpng::PngDecoderConfig::unlimited()
+                .decode_request()
+                .decode(&source)
+            {
                 Ok(d) => d,
                 Err(_) => continue,
             };
 
-            let config = zenpng::EncodeConfig::default()
+            let config = zenpng::PngEncoderConfig::default()
                 .with_compression(*comp)
-                .with_source_gamma(decoded.info.source_gamma)
-                .with_srgb_intent(decoded.info.srgb_intent)
-                .with_chromaticities(decoded.info.chromaticities);
+                .with_png_metadata(
+                    zenpng::PngMetadata::new()
+                        .with_source_gamma(decoded.info.source_gamma)
+                        .with_srgb_intent(decoded.info.srgb_intent)
+                        .with_chromaticities(decoded.info.chromaticities),
+                );
 
             let desc = decoded.pixels.format();
             let start = Instant::now();

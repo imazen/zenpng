@@ -667,7 +667,9 @@ pub(crate) fn split_palette_rgba(palette: &[[u8; 4]]) -> (Vec<u8>, Vec<u8>) {
     (rgb, alpha)
 }
 
-/// Sort palette entries by luminance and remap indices.
+/// Sort palette entries by luminance and remap indices, placing transparent /
+/// translucent entries (`alpha < 255`) before opaque entries (`alpha == 255`)
+/// so `truncate_trns` emits the shortest possible `tRNS` chunk.
 ///
 /// Similar colors get adjacent indices, which produces smaller filter residuals
 /// and better DEFLATE compression. Uses the standard BT.601 luminance formula
@@ -678,23 +680,25 @@ pub(crate) fn sort_palette_luminance(palette: &mut Vec<[u8; 4]>, indices: &mut [
         return;
     }
 
-    // Build (old_index, luminance_key) for sorting
-    let mut order: Vec<(u8, u32)> = palette
+    // Build (old_index, (is_opaque, luminance_key)) for sorting.
+    // Putting `alpha < 255` entries first lets `truncate_trns` drop all
+    // trailing opaque entries from the `tRNS` chunk.
+    let mut order: Vec<(u8, u8, u32)> = palette
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            // luminance * 1000 + hue tiebreaker to keep sort stable and grouped
+            let is_opaque = u8::from(c[3] == 255);
             let lum = 299u32 * c[0] as u32 + 587 * c[1] as u32 + 114 * c[2] as u32;
-            let hue = c[0] as u32 * 256 + c[2] as u32; // R-B secondary sort
-            (i as u8, lum * 256 + hue)
+            let hue = c[0] as u32 * 256 + c[2] as u32;
+            (i as u8, is_opaque, lum * 256 + hue)
         })
         .collect();
-    order.sort_by_key(|&(_, key)| key);
+    order.sort_by_key(|&(_, is_opaque, key)| (is_opaque, key));
 
     // Build old→new index mapping
     let mut old_to_new = vec![0u8; n];
     let mut new_palette = Vec::with_capacity(n);
-    for (new_idx, &(old_idx, _)) in order.iter().enumerate() {
+    for (new_idx, &(old_idx, _, _)) in order.iter().enumerate() {
         old_to_new[old_idx as usize] = new_idx as u8;
         new_palette.push(palette[old_idx as usize]);
     }
@@ -1014,6 +1018,143 @@ pub(crate) fn optimize_rgb8(
     OptimalEncoding::Original
 }
 
+/// Determine the optimal lossless encoding for GrayscaleAlpha8 pixel data.
+///
+/// Opportunities:
+/// 1. All opaque (`alpha == 255`): downcast to Gray (1/2/4-bit sub-byte if eligible, else Gray8).
+/// 2. Binary alpha + single exclusive transparent gray value: downcast to Gray (1/2/4/8-bit) + 2-byte `tRNS`.
+/// 3. Otherwise keep original GrayscaleAlpha8.
+pub(crate) fn optimize_graya8(
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+    flags: &DowncastFlags,
+) -> OptimalEncoding {
+    let want_strip_alpha = flags.rgba_to_rgb;
+    let want_trns = flags.alpha_to_trns;
+    if !want_strip_alpha && !want_trns {
+        return OptimalEncoding::Original;
+    }
+
+    let npixels = width * height;
+    let active = &bytes[..npixels * 2];
+
+    let mut is_opaque = want_strip_alpha;
+    let mut is_binary_alpha = want_trns;
+    let mut transparent_gray: Option<u8> = None;
+    let mut multi_transparent = !want_trns;
+    let mut can_1bit = flags.sub_byte_gray;
+    let mut can_2bit = flags.sub_byte_gray;
+    let mut can_4bit = flags.sub_byte_gray;
+
+    for pair in active.as_chunks::<2>().0 {
+        let g = pair[0];
+        let a = pair[1];
+        if a != 255 {
+            is_opaque = false;
+            if a != 0 {
+                is_binary_alpha = false;
+            } else if !multi_transparent {
+                match transparent_gray {
+                    None => transparent_gray = Some(g),
+                    Some(prev) if prev != g => {
+                        multi_transparent = true;
+                        transparent_gray = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if can_4bit {
+            if !g.is_multiple_of(17) {
+                can_4bit = false;
+                can_2bit = false;
+                can_1bit = false;
+            } else if can_2bit && !g.is_multiple_of(85) {
+                can_2bit = false;
+                can_1bit = false;
+            } else if can_1bit && g != 0 && g != 255 {
+                can_1bit = false;
+            }
+        }
+        if !is_opaque && (!is_binary_alpha || multi_transparent) {
+            return OptimalEncoding::Original;
+        }
+    }
+
+    let bd = if can_1bit {
+        1
+    } else if can_2bit {
+        2
+    } else if can_4bit {
+        4
+    } else {
+        8
+    };
+
+    if is_opaque {
+        let mut gray8 = Vec::with_capacity(npixels);
+        for pair in active.as_chunks::<2>().0 {
+            gray8.push(pair[0]);
+        }
+        if bd < 8 {
+            return OptimalEncoding::Truecolor {
+                bytes: gray8_to_subbyte(&gray8, bd),
+                color_type: 0,
+                bit_depth: bd,
+                trns: None,
+            };
+        }
+        return OptimalEncoding::Truecolor {
+            bytes: gray8,
+            color_type: 0,
+            bit_depth: 8,
+            trns: None,
+        };
+    }
+
+    if want_trns
+        && is_binary_alpha
+        && let Some(tg) = transparent_gray
+    {
+        // Check exclusivity: transparent gray value must never appear opaque.
+        let exclusive = active
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|pair| !(pair[1] == 255 && pair[0] == tg));
+        if exclusive {
+            let mut gray8 = Vec::with_capacity(npixels);
+            for pair in active.as_chunks::<2>().0 {
+                gray8.push(pair[0]);
+            }
+            if bd < 8 {
+                let scaled_tg = tg
+                    / match bd {
+                        1 => 255,
+                        2 => 85,
+                        4 => 17,
+                        _ => 1,
+                    };
+                return OptimalEncoding::Truecolor {
+                    bytes: gray8_to_subbyte(&gray8, bd),
+                    color_type: 0,
+                    bit_depth: bd,
+                    trns: Some(vec![0, scaled_tg]),
+                };
+            }
+            return OptimalEncoding::Truecolor {
+                bytes: gray8,
+                color_type: 0,
+                bit_depth: 8,
+                trns: Some(vec![0, tg]),
+            };
+        }
+    }
+
+    OptimalEncoding::Original
+}
+
 /// Determine the optimal encoding for 16-bit pixel data (already big-endian).
 /// `channels` is the number of channels (1=Gray, 2=GrayAlpha, 3=RGB, 4=RGBA).
 pub(crate) fn optimize_16bit(
@@ -1069,8 +1210,20 @@ pub(crate) fn optimize_16bit(
                 other => other,
             }
         }
+        2 => {
+            let opt = optimize_graya8(&reduced, width, height, flags);
+            match opt {
+                OptimalEncoding::Original => OptimalEncoding::Truecolor {
+                    bytes: reduced,
+                    color_type,
+                    bit_depth: 8,
+                    trns: None,
+                },
+                other => other,
+            }
+        }
         _ => {
-            // Grayscale/GrayscaleAlpha: just reduce bit depth
+            // Grayscale: just reduce bit depth
             OptimalEncoding::Truecolor {
                 bytes: reduced,
                 color_type,

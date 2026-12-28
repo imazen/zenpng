@@ -19,9 +19,7 @@ use zencodec::encode::{DecodeComplexity, EncodeParams, EncoderConfig};
 use zencodec::estimate::ImageCharacteristics;
 use zenpixels::PixelFormat;
 use zenpng::sweep::{QuantBackend, SweepAxes, fingerprint, plan};
-use zenpng::{
-    DowncastFlags, PngCustomParams, PngDecodeConfig, PngEncoderConfig, decode, encode_rgb8,
-};
+use zenpng::{DowncastFlags, PngCustomParams, PngEncoderConfig, decode};
 
 struct Image {
     name: &'static str,
@@ -175,16 +173,16 @@ fn sweep_cells_decode_exactly_and_steps_are_live() {
                 // comparison stays byte-shaped. The identity check above
                 // uses the variant's original downcast settings.
                 let cfg = cell.variant.build().with_downcast(DowncastFlags::none());
-                encode_rgb8(
-                    zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB).unwrap(),
-                    None,
-                    &cfg,
-                    None,
-                )
-                .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
+                cfg.encode_request()
+                    .encode(
+                        zenpixels::PixelView::from_imgref(imgr, zenpixels::ColorSpace::SRGB)
+                            .unwrap(),
+                    )
+                    .unwrap_or_else(|e| panic!("encode {} on {}: {e:?}", cell.id, img.name))
+                    .into_vec()
             };
             // Pattern 14: every cell must decode…
-            let out = decode(&png, &PngDecodeConfig::default(), None)
+            let out = decode(&png)
                 .unwrap_or_else(|e| panic!("UNDECODABLE {} on {}: {e:?}", cell.id, img.name));
             // …and the LOSSLESS cells must roundtrip EXACTLY (zero-
             // tolerance rule as a gate). Quantize cells are lossy by

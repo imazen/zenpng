@@ -7,7 +7,7 @@
 use std::time::Instant;
 
 use imgref::ImgVec;
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgba8};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig, decode};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,7 +17,11 @@ fn main() {
     println!("file\teffort\tsegments\tbytes\tdelta_vs_1\tencode_ms\tidot_written\troundtrip_ok");
     for path in &args[2..] {
         let data = std::fs::read(path).unwrap();
-        let dec = decode(&data, &PngDecodeConfig::default().with_max_threads(1), None).unwrap();
+        let dec = PngDecoderConfig::default()
+            .with_max_threads(1)
+            .decode_request()
+            .decode(&data)
+            .unwrap();
         let w = dec.info.width as usize;
         let h = dec.info.height as usize;
         let bytes = dec
@@ -55,24 +59,27 @@ fn main() {
         let mut base = 0usize;
         let mut base_pixels = Vec::new();
         for n in [1u32, 2, 4, 8, 16] {
-            let cfg = EncodeConfig::default()
+            let cfg = PngEncoderConfig::default()
                 .with_compression(Compression::Effort(effort))
                 .with_decode_segments(n);
             let t = Instant::now();
-            let png = encode_rgba8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB_ALPHA)
+            let png = cfg
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(
+                        img.as_ref(),
+                        zenpixels::ColorSpace::SRGB_ALPHA,
+                    )
                     .unwrap(),
-                None,
-                &cfg,
-                None,
-            )
-            .unwrap();
+                )
+                .unwrap()
+                .into_vec();
             let ms = t.elapsed().as_secs_f64() * 1e3;
             if n == 1 {
                 base = png.len();
             }
             let has_idot = png.windows(4).any(|w| w == b"iDOT");
-            let back = decode(&png, &PngDecodeConfig::default(), None).unwrap();
+            let back = decode(&png).unwrap();
             // The encoder may downcast (e.g. opaque RGBA -> RGB), so compare
             // every segment count against the unsegmented encode's decode.
             let px = back

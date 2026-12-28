@@ -104,9 +104,9 @@ impl AncillaryChunk<'_> {
     }
 }
 
-/// An owned ancillary chunk for [`EncodeConfig::unknown_chunks`].
+/// An owned ancillary chunk for [`PngMetadata::with_unknown_chunks`].
 ///
-/// [`EncodeConfig::unknown_chunks`]: crate::EncodeConfig::unknown_chunks
+/// [`PngMetadata::with_unknown_chunks`]: crate::PngMetadata::with_unknown_chunks
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedAncillaryChunk {
     /// Four-byte chunk name: ancillary (lowercase first letter), ASCII
@@ -150,29 +150,28 @@ pub struct AncillaryChunks<'a> {
 
 /// Validate the PNG signature and iterate ancillary chunks (zero-copy).
 ///
-/// `skip_critical_chunk_crc` selects the same CRC policy as decoding: pass
-/// [`PngDecodeConfig::skip_critical_chunk_crc`] so iteration matches the
-/// decode it accompanies. With verification on, ancillary chunks with a bad
-/// CRC are skipped (never yielded) and a critical-chunk CRC error is
-/// returned, exactly as the decoder treats them.
-///
-/// [`PngDecodeConfig::skip_critical_chunk_crc`]: crate::PngDecodeConfig::skip_critical_chunk_crc
+/// `verify_crc` selects the CRC verification policy: when `true`, CRCs are
+/// verified — ancillary chunks with a bad CRC are skipped (never yielded) and
+/// a critical-chunk CRC mismatch returns an error; when `false`, CRCs are not
+/// verified (matching [`crate::PngDecoderConfig::default`]).
 pub fn ancillary_chunks(
     data: &[u8],
-    skip_critical_chunk_crc: bool,
-) -> Result<AncillaryChunks<'_>, PngError> {
+    verify_crc: bool,
+) -> crate::error::Result<AncillaryChunks<'_>> {
     if !data.starts_with(&PNG_SIGNATURE) {
-        return Err(PngError::NotPng("missing 8-byte PNG signature".into()));
+        return Err(whereat::at!(PngError::NotPng(
+            "missing 8-byte PNG signature".into()
+        )));
     }
     Ok(AncillaryChunks {
-        inner: ChunkIter::new_with_config(data, skip_critical_chunk_crc),
+        inner: ChunkIter::new_with_config(data, !verify_crc),
         after_idat: false,
         finished: false,
     })
 }
 
 impl<'a> Iterator for AncillaryChunks<'a> {
-    type Item = Result<AncillaryChunk<'a>, PngError>;
+    type Item = crate::error::Result<AncillaryChunk<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.finished {
@@ -186,7 +185,7 @@ impl<'a> Iterator for AncillaryChunks<'a> {
                 }
                 Some(Err(e)) => {
                     self.finished = true;
-                    return Some(Err(e));
+                    return Some(Err(whereat::at!(e)));
                 }
                 Some(Ok(chunk)) => match &chunk.chunk_type {
                     b"IDAT" => self.after_idat = true,
@@ -425,7 +424,7 @@ mod tests {
         let idat = make_chunk(b"IDAT", b"\x78\x9c");
         let post = make_chunk(b"prVa", b"after");
         let data = minimal_png(&[pre, idat, post]);
-        let chunks: Vec<_> = ancillary_chunks(&data, false)
+        let chunks: Vec<_> = ancillary_chunks(&data, true)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -444,7 +443,7 @@ mod tests {
         let mid = make_chunk(b"vpAg", b"m");
         let idat2 = make_chunk(b"IDAT", b"b");
         let data = minimal_png(&[idat, mid, idat2]);
-        let chunks: Vec<_> = ancillary_chunks(&data, false)
+        let chunks: Vec<_> = ancillary_chunks(&data, true)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -455,7 +454,7 @@ mod tests {
     #[test]
     fn ancillary_iter_safe_to_copy_bit() {
         let data = minimal_png(&[make_chunk(b"vpAg", b""), make_chunk(b"vpAG", b"")]);
-        let chunks: Vec<_> = ancillary_chunks(&data, false)
+        let chunks: Vec<_> = ancillary_chunks(&data, true)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -470,7 +469,7 @@ mod tests {
     fn ancillary_iter_known_chunks_included() {
         // Handled chunks are yielded too: the caller owns the keep/drop policy.
         let data = minimal_png(&[make_chunk(b"tEXt", b"k\0v")]);
-        let chunks: Vec<_> = ancillary_chunks(&data, false)
+        let chunks: Vec<_> = ancillary_chunks(&data, true)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -480,14 +479,14 @@ mod tests {
 
     #[test]
     fn ancillary_iter_rejects_non_png() {
-        assert!(ancillary_chunks(b"not a png", false).is_err());
+        assert!(ancillary_chunks(b"not a png", true).is_err());
     }
 
     #[test]
     fn ancillary_iter_surfaces_truncation() {
         let mut data = minimal_png(&[]);
         data.truncate(data.len() - 2); // clip IEND's CRC
-        let mut iter = ancillary_chunks(&data, false).unwrap();
+        let mut iter = ancillary_chunks(&data, true).unwrap();
         assert!(iter.next().unwrap().is_err());
     }
 
@@ -498,7 +497,7 @@ mod tests {
         // same error forever if the caller kept polling.
         let mut data = minimal_png(&[]);
         data.truncate(data.len() - 2); // clip IEND's CRC
-        let mut iter = ancillary_chunks(&data, false).unwrap();
+        let mut iter = ancillary_chunks(&data, true).unwrap();
         assert!(iter.next().unwrap().is_err());
         assert!(iter.next().is_none());
         assert!(iter.next().is_none());
@@ -512,14 +511,14 @@ mod tests {
         let good = make_chunk(b"vpAi", b"y");
         let data = minimal_png(&[bad, good]);
         // Verifying: bad-CRC ancillary is skipped exactly like the decoder.
-        let strict: Vec<_> = ancillary_chunks(&data, false)
+        let strict: Vec<_> = ancillary_chunks(&data, true)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(strict.len(), 1);
         assert_eq!(&strict[0].tag, b"vpAi");
         // Skipping: both are yielded unchecked.
-        let lenient: Vec<_> = ancillary_chunks(&data, true)
+        let lenient: Vec<_> = ancillary_chunks(&data, false)
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
@@ -531,7 +530,7 @@ mod tests {
         let after_iend = make_chunk(b"vpAg", b"late");
         let mut data = minimal_png(&[]);
         data.extend_from_slice(&after_iend);
-        let mut iter = ancillary_chunks(&data, false).unwrap();
+        let mut iter = ancillary_chunks(&data, true).unwrap();
         assert!(iter.next().is_none());
     }
 

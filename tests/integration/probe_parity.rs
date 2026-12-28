@@ -10,8 +10,8 @@
 
 use std::path::Path;
 
+use zenpng::PngDecoderConfig;
 use zenpng::detect::{CompressionAssessment, PngProbe, probe};
-use zenpng::{PngDecodeConfig, decode};
 
 fn assert_probes_equal(path: &str, a: &PngProbe, b: &PngProbe) {
     assert_eq!(a.width, b.width, "{path}: width");
@@ -77,7 +77,7 @@ fn check_dir(dir: &Path, checked: &mut u32) {
 
         // Decoder may legitimately reject some adversarial corpus files; skip
         // those — the parity claim is about successfully-decoded inputs.
-        let Ok(decoded) = decode(&data, &PngDecodeConfig::none(), None) else {
+        let Ok(decoded) = PngDecoderConfig::unlimited().decode_request().decode(&data) else {
             continue;
         };
         let Ok(from_scan) = probe(&data) else {

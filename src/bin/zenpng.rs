@@ -23,7 +23,7 @@
 
 use rgb::Rgba;
 
-use zenpng::{EncodeConfig, PngDecodeConfig, decode};
+use zenpng::{PngDecoderConfig, PngEncoderConfig, PngMetadata};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -54,10 +54,12 @@ fn main() {
 /// decoder consistently on both sides. 16-bit is rejected loudly so a 16->8
 /// downconvert can never fake an EXACT verdict.
 fn compare(a_path: &str, b_path: &str) -> Result<(), String> {
-    let cfg = PngDecodeConfig::default().with_max_pixels(1_000_000_000);
+    let cfg = PngDecoderConfig::default().with_max_pixels(1_000_000_000);
     let read = |p: &str| -> Result<zenpng::PngDecodeOutput, String> {
         let bytes = std::fs::read(p).map_err(|e| format!("read {p}: {e}"))?;
-        decode(&bytes, &cfg, None).map_err(|e| format!("decode {p}: {e:?}"))
+        cfg.decode_request()
+            .decode(&bytes)
+            .map_err(|e| format!("decode {p}: {e:?}"))
     };
     let a = read(a_path)?;
     let b = read(b_path)?;
@@ -101,9 +103,12 @@ fn run(input: &str, output: &str, side: Option<u32>) -> Result<(), String> {
     let bytes = std::fs::read(input).map_err(|e| format!("read {input}: {e}"))?;
     // No pixel cap: the scoreboard feeds trusted local corpus images that can
     // exceed the 120 MP default.
-    let cfg_dec = PngDecodeConfig::default().with_max_pixels(1_000_000_000);
-    let out = decode(&bytes, &cfg_dec, None).map_err(|e| format!("decode {input}: {e:?}"))?;
-    let enc = EncodeConfig::default();
+    let cfg_dec = PngDecoderConfig::default().with_max_pixels(1_000_000_000);
+    let out = cfg_dec
+        .decode_request()
+        .decode(&bytes)
+        .map_err(|e| format!("decode {input}: {e:?}"))?;
+    let enc = PngEncoderConfig::default();
 
     if out.info.bit_depth > 8 {
         return Err(format!(
@@ -129,10 +134,14 @@ fn run(input: &str, output: &str, side: Option<u32>) -> Result<(), String> {
             x as u32, y as u32, w as u32, h as u32,
         ))
         .map_err(|e| format!("{e:?}"))?;
-    let png = zenpng::encode(img, None, &enc.with_source_color(&out.info), None)
+    let png_meta = PngMetadata::from_info(&out.info);
+    let png = enc
+        .encode_request()
+        .with_png_metadata(&png_meta)
+        .encode(img)
         .map_err(|e| format!("encode {output}: {e:?}"))?;
 
-    std::fs::write(output, png).map_err(|e| format!("write {output}: {e}"))?;
+    std::fs::write(output, png.data()).map_err(|e| format!("write {output}: {e}"))?;
     Ok(())
 }
 

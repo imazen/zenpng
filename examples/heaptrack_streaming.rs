@@ -196,8 +196,8 @@ fn main() {
         let n = match mode {
             "dec_whole" | "dec_whole_mt" => {
                 let threads = usize::from(mode == "dec_whole");
-                let cfg = zenpng::PngDecodeConfig::default().with_max_threads(threads);
-                let d = zenpng::decode(file, &cfg, None).unwrap();
+                let cfg = PngDecoderConfig::default().with_max_threads(threads);
+                let d = cfg.decode_request().decode(file).unwrap();
                 d.pixels.format().layout().bytes_per_pixel()
                     * d.info.width as usize
                     * d.info.height as usize

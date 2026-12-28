@@ -6,7 +6,7 @@
 
 use imgref::ImgVec;
 use rgb::Rgb;
-use zenpng::{Compression, EncodeConfig, PngDecodeConfig, decode, encode_rgb8};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};
 
 /// ~3.1 MB of filtered RGB data: six strips of 512 KiB.
 fn image() -> ImgVec<Rgb<u8>> {
@@ -44,19 +44,22 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
     for effort in [1u32, 2, 5, 7, 9, 13] {
         let mut outs = Vec::new();
         for threads in [2usize, 3, 8] {
-            let mut cfg = EncodeConfig::default()
+            let cfg = PngEncoderConfig::default()
                 .with_compression(Compression::Effort(effort))
-                .with_parallel(true);
-            cfg.max_threads = threads;
-            let png = encode_rgb8(
-                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
-                    .unwrap(),
-                None,
-                &cfg,
-                None,
-            )
-            .unwrap();
-            let back = decode(&png, &PngDecodeConfig::strict(), None).unwrap();
+                .with_parallel(true)
+                .with_max_threads(threads);
+            let png = cfg
+                .encode_request()
+                .encode(
+                    zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                        .unwrap(),
+                )
+                .unwrap()
+                .into_vec();
+            let back = PngDecoderConfig::strict()
+                .decode_request()
+                .decode(&png)
+                .unwrap();
             assert_eq!(
                 back.pixels
                     .as_view()
@@ -72,13 +75,15 @@ fn strip_encode_is_thread_count_independent_and_lossless() {
             outs.windows(2).all(|w| w[0] == w[1]),
             "effort {effort}: output depends on thread count"
         );
-        let serial = encode_rgb8(
-            zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB).unwrap(),
-            None,
-            &EncodeConfig::default().with_compression(Compression::Effort(effort)),
-            None,
-        )
-        .unwrap();
+        let serial = PngEncoderConfig::default()
+            .with_compression(Compression::Effort(effort))
+            .encode_request()
+            .encode(
+                zenpixels::PixelView::from_imgref(img.as_ref(), zenpixels::ColorSpace::SRGB)
+                    .unwrap(),
+            )
+            .unwrap()
+            .into_vec();
         // Strips reset the match history; the cost is small.
         let growth = outs[0].len() as f64 / serial.len() as f64;
         assert!(

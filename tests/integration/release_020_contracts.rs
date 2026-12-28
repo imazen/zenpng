@@ -23,9 +23,7 @@ use zencodec::encode::{
 use zencodec::{Metadata, SharedPulse};
 use zenpixels::{Cicp, ColorSpace, OriginKind, PixelFormat, PixelView, PixelViewMut, Transfer};
 use zenpixels_convert::icc_profiles::DISPLAY_P3_V4;
-use zenpng::{
-    Compression, EncodeConfig, PngDecodeConfig, PngDecoderConfig, PngEncoderConfig, PngWarning,
-};
+use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig, PngWarning};
 
 // ── Reporting-capable Pulse test double (#49) ───────────────────────
 
@@ -467,29 +465,31 @@ fn stop_reason_of(err: &zencodec::CodecError) -> Option<StopReason> {
 #[test]
 fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
     let rgb = sample_rgb8_image(97, 65);
-    let rgb_png = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(rgb.as_slice(), 97, 65),
-            zenpixels::ColorSpace::SRGB,
+    let rgb_png = PngEncoderConfig::default()
+        .with_compression(Compression::Fastest)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(rgb.as_slice(), 97, 65),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &EncodeConfig::default().with_compression(Compression::Fastest),
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
     let rgba = sample_rgba8_image(97, 65, false);
-    let rgba_png = zenpng::encode_rgba8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(rgba.as_slice(), 97, 65),
-            zenpixels::ColorSpace::SRGB_ALPHA,
+    let rgba_png = PngEncoderConfig::default()
+        .with_compression(Compression::Fastest)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(rgba.as_slice(), 97, 65),
+                zenpixels::ColorSpace::SRGB_ALPHA,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &EncodeConfig::default().with_compression(Compression::Fastest),
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
     let pal_png = make_palette_png(97, 65);
     let adam7_png = make_interlaced_rgb8_png(64, 48);
 
@@ -569,17 +569,18 @@ fn pulse_retained_job_decode_reports_progress_and_stop_reasons() {
 #[test]
 fn pulse_push_decode_and_streaming_decode_report_progress() {
     let rgb = sample_rgb8_image(97, 65);
-    let rgb_png = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(rgb.as_slice(), 97, 65),
-            zenpixels::ColorSpace::SRGB,
+    let rgb_png = PngEncoderConfig::default()
+        .with_compression(Compression::Fastest)
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(rgb.as_slice(), 97, 65),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &EncodeConfig::default().with_compression(Compression::Fastest),
-        None,
-    )
-    .unwrap();
+        .unwrap()
+        .into_vec();
 
     // Direct full-buffer push_decoder + chunked 8-row push_decoder.
     for (label, max_rows) in [("push_direct", 128u32), ("push_chunked_8", 8u32)] {
@@ -844,8 +845,13 @@ fn apng_rejects_non_fdat_chunk_after_fctl() {
     png.extend(chunk(b"zzZz", &bogus_payload));
     png.extend(chunk(b"IEND", &[]));
 
-    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::default(), None).is_err());
-    assert!(zenpng::decode_apng(&png, &PngDecodeConfig::strict(), None).is_err());
+    assert!(zenpng::decode_apng(&png).is_err());
+    assert!(
+        PngDecoderConfig::strict()
+            .decode_request()
+            .decode_apng(&png)
+            .is_err()
+    );
 
     let mut dec = PngDecoderConfig::new()
         .job()
@@ -878,7 +884,10 @@ fn apng_rejects_invalid_sequence_numbers() {
 
     // Valid 0, 1, 2 succeeds.
     let valid = build_apng(0, 1, 2);
-    let ok = zenpng::decode_apng(&valid, &PngDecodeConfig::strict(), None).unwrap();
+    let ok = PngDecoderConfig::strict()
+        .decode_request()
+        .decode_apng(&valid)
+        .unwrap();
     assert_eq!(ok.frames.len(), 2);
 
     // Invalid sequences: non-zero start (7, 100, 3) and gap (0, 2, 3) both fail.
@@ -887,9 +896,9 @@ fn apng_rejects_invalid_sequence_numbers() {
         ("gap_in_sequence", build_apng(0, 2, 3)),
         ("duplicate_sequence", build_apng(0, 1, 1)),
     ] {
-        for cfg in [PngDecodeConfig::default(), PngDecodeConfig::strict()] {
+        for cfg in [PngDecoderConfig::default(), PngDecoderConfig::strict()] {
             assert!(
-                zenpng::decode_apng(&bad, &cfg, None).is_err(),
+                cfg.decode_request().decode_apng(&bad).is_err(),
                 "{label} must be rejected by native decode_apng"
             );
         }
@@ -928,7 +937,10 @@ fn bad_crc_ancillary_chunk_warns_and_is_observable() {
         })
     };
 
-    let native = zenpng::decode(&png, &PngDecodeConfig::strict(), None).unwrap();
+    let native = PngDecoderConfig::strict()
+        .decode_request()
+        .decode(&png)
+        .unwrap();
     assert!(native.info.exif.is_none(), "corrupt eXIf must be skipped");
     assert!(
         has_exif_crc_warning(&native.warnings),
@@ -1005,18 +1017,15 @@ fn gama_chrm_display_p3_zencodec_decode_matches_icc_conversion() {
         decoded_gc.pixels().format().color()
     );
 
-    let srgb_from_gc = PngDecodeConfig::default()
-        .decode_rgba8(&gama_chrm_png, None)
+    let srgb_from_gc = zenpng::decode_rgba8(&gama_chrm_png)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
-    let srgb_from_icc = PngDecodeConfig::default()
-        .decode_rgba8(&icc_png, None)
+    let srgb_from_icc = zenpng::decode_rgba8(&icc_png)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
-    let srgb_untagged = PngDecodeConfig::default()
-        .decode_rgba8(&srgb_png, None)
+    let srgb_untagged = zenpng::decode_rgba8(&srgb_png)
         .unwrap()
         .into_imgvec::<rgb::Rgba<u8>>()
         .unwrap();
@@ -1053,41 +1062,43 @@ fn gama_chrm_display_p3_zencodec_decode_matches_icc_conversion() {
 #[test]
 fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
     // 1. Small-image effort floor via time budget.
-    let cfg_budget = EncodeConfig::default()
+    let cfg_budget = PngEncoderConfig::default()
         .with_compression(Compression::Effort(1))
         .with_min_effort_time_budget_ms(10);
     assert_eq!(cfg_budget.min_effort_time_budget_ms(), 10);
 
     let img_32 = sample_rgb8_image(32, 32);
-    let baseline = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(img_32.as_slice(), 32, 32),
-            zenpixels::ColorSpace::SRGB,
+    let baseline = PngEncoderConfig::default()
+        .with_compression(Compression::Effort(1))
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(img_32.as_slice(), 32, 32),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &EncodeConfig::default().with_compression(Compression::Effort(1)),
-        None,
-    )
-    .unwrap();
-    let boosted = zenpng::encode_rgb8(
-        zenpixels::PixelView::from_imgref(
-            Img::new(img_32.as_slice(), 32, 32),
-            zenpixels::ColorSpace::SRGB,
+        .unwrap();
+    let boosted = cfg_budget
+        .encode_request()
+        .encode(
+            zenpixels::PixelView::from_imgref(
+                Img::new(img_32.as_slice(), 32, 32),
+                zenpixels::ColorSpace::SRGB,
+            )
+            .unwrap(),
         )
-        .unwrap(),
-        None,
-        &cfg_budget,
-        None,
-    )
-    .unwrap();
+        .unwrap();
     assert!(
-        boosted.len() <= baseline.len(),
+        boosted.data().len() <= baseline.data().len(),
         "budget-boosted small encode ({}) should not exceed e1 ({})",
-        boosted.len(),
-        baseline.len()
+        boosted.data().len(),
+        baseline.data().len()
     );
-    let decoded = zenpng::decode(&boosted, &PngDecodeConfig::strict(), None).unwrap();
+    let decoded = PngDecoderConfig::strict()
+        .decode_request()
+        .decode(boosted.data())
+        .unwrap();
     assert_eq!(decoded.pixels.as_view().row(0).len(), 32 * 3);
 
     // Effort 0 stays uncompressed even with a time budget, and high effort is never lowered.
@@ -1116,8 +1127,9 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
     let e1_png = e1_rows.finish().unwrap().into_vec();
     let e1_info = zenpng::probe(&e1_png).unwrap();
     assert_ne!(
-        e1_info.color_type, 6,
-        "small e1 row encode must downcast opaque RGBA8 (color_type=6), got {}",
+        e1_info.color_type,
+        zenpng::ColorType::Rgba,
+        "small e1 row encode must downcast opaque RGBA8, got {:?}",
         e1_info.color_type
     );
 
@@ -1143,8 +1155,9 @@ fn small_image_effort_floor_and_e0_e1_row_buffering_downcasts() {
     let e0_png = e0_buffered.finish().unwrap().into_vec();
     let e0_info = zenpng::probe(&e0_png).unwrap();
     assert_ne!(
-        e0_info.color_type, 6,
-        "opted-in small e0 row encode must downcast opaque RGBA8 (color_type=6), got {}",
+        e0_info.color_type,
+        zenpng::ColorType::Rgba,
+        "opted-in small e0 row encode must downcast opaque RGBA8, got {:?}",
         e0_info.color_type
     );
 }
@@ -1169,7 +1182,7 @@ fn zencodec_154_apng_job_color_and_contradictory_cicp() {
     )
     .unwrap();
     let err = PngEncoderConfig::new()
-        .with_cicp(Some(Cicp::BT2100_PQ_RGB))
+        .with_png_metadata(zenpng::PngMetadata::new().with_cicp(Some(Cicp::BT2100_PQ_RGB)))
         .job()
         .encoder()
         .unwrap()
