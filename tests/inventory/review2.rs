@@ -1,5 +1,3 @@
-#![cfg(feature = "inventory")]
-
 //! Round-2 review probes for the PNG inventory (adopted): each asserts that no consumed
 //! leaf part covers bytes the decoder never reads (the reviewer's probes asserted the defect).
 

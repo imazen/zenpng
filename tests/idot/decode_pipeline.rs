@@ -4,8 +4,6 @@
 //! so with the `_dev` feature the tests lower the threshold to 512 KiB and
 //! check that the pipeline ran (CI runs this file with `_dev`).
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use zenpng::PngDecoderConfig;
 
 /// Make every image here pipeline when threads are allowed (`_dev` only).

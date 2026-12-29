@@ -5,8 +5,6 @@
 //! SHA-256) match goldens captured from the build this file was added on.
 //! Any change to APNG output bytes fails here; optimizations must not.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use sha2::Digest;
 use zencodec::encode::{DynAnimationFrameEncoder, EncodeJob, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView};

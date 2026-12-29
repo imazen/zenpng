@@ -77,8 +77,8 @@ test-content-light-raw:
 
 # Exact animation, native color and strip-config API integration.
 test-api-integration:
-    cargo test --release --lib --test integration --test animation_color_negotiation
-    cargo test --release --no-default-features --test integration --test animation_color_negotiation
+    cargo test --release --lib --test integration
+    cargo test --release --no-default-features --test integration
     cargo test --doc
     cargo clippy --all-targets --all-features -- -D warnings
     RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
@@ -104,14 +104,15 @@ test-exact-transcode: test-api-integration
 
 # Reused inventory suites plus the always-callable generic/dynamic contract.
 metadata-inventory-check:
-    cargo test --no-default-features --features inventory --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_cost
+    cargo test --no-default-features --features inventory --test inventory
 
 metadata-inventory-oracle:
-    INVENTORY_ORACLE_EXIFTOOL=exiftool cargo test --no-default-features --features inventory --test inventory oracle_exiftool_chunk_offsets -- --nocapture
+    INVENTORY_ORACLE_EXIFTOOL=exiftool cargo test --no-default-features --features inventory --test inventory conformance::oracle_exiftool_chunk_offsets -- --nocapture
 
 metadata-feature-check:
-    cargo test --no-default-features --test inventory_feature
-    cargo test --no-default-features --features inventory --test inventory_feature --test fuzz_regression
+    cargo test --no-default-features --test inventory feature::
+    cargo test --no-default-features --features inventory --test inventory feature::
+    cargo test --no-default-features --features inventory --test fuzz_regression
     cargo clippy --all-targets --no-default-features --features inventory -- -D warnings
     cargo check --manifest-path fuzz/Cargo.toml --bin inventory
 
@@ -124,25 +125,25 @@ metadata-api-check:
     cargo semver-checks check-release -p zenpng --current-rustdoc target/doc/zenpng.json --baseline-rustdoc target/published-api/0.1.4/doc/zenpng.json --release-type patch
 
 metadata-i686-check:
-    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test --no-default-features --features inventory --target i686-unknown-linux-gnu --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_feature --test fuzz_regression
+    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test --no-default-features --features inventory --target i686-unknown-linux-gnu --test inventory --test fuzz_regression
 
 # Existing decode/encode behavior with inventory compiled in, plus public snapshots.
 metadata-existing-check:
-    cargo test --no-default-features --features inventory --lib --test integration --test animation_color_negotiation
+    cargo test --no-default-features --features inventory --lib --test integration
     cargo test --doc --features inventory
     just api-doc
 
 metadata-rewrite-check:
-    cargo test -p zenpng --no-default-features --features metadata-rewrite --test metadata_rewrite
-    cargo clippy -p zenpng --no-default-features --features metadata-rewrite --lib --test metadata_rewrite -- -D warnings
-    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test -p zenpng --no-default-features --features metadata-rewrite --test metadata_rewrite --target i686-unknown-linux-gnu
+    cargo test -p zenpng --no-default-features --features metadata-rewrite --test inventory metadata_rewrite::
+    cargo clippy -p zenpng --no-default-features --features metadata-rewrite --lib --test inventory -- -D warnings
+    CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_RUNNER=env cargo test -p zenpng --no-default-features --features metadata-rewrite --test inventory metadata_rewrite:: --target i686-unknown-linux-gnu
 
 # Coordinated shared-contract migration, including the existing timing oracle.
 shared-contract-check:
-    cargo clippy -p zenpng --no-default-features --test shared_contracts -- -D warnings
-    cargo test -p zenpng --no-default-features --features inventory,metadata-rewrite --test shared_contracts
-    cargo test -p zenpng --no-default-features --features metadata-rewrite --test shared_contracts
-    cargo clippy -p zenpng --no-default-features --features inventory,metadata-rewrite --test shared_contracts -- -D warnings
+    cargo clippy -p zenpng --no-default-features --test inventory -- -D warnings
+    cargo test -p zenpng --no-default-features --features inventory,metadata-rewrite --test inventory shared_contracts::
+    cargo test -p zenpng --no-default-features --features metadata-rewrite --test inventory shared_contracts::
+    cargo clippy -p zenpng --no-default-features --features inventory,metadata-rewrite --test inventory -- -D warnings
     just metadata-rewrite-check
     cargo test -p zenpng --no-default-features --test integration animation_timing
 
@@ -209,9 +210,9 @@ controlled-integration:
 
 # Required pHYs density through generic, dynamic, registered, row and APNG paths.
 resolution-check:
-    cargo test --locked --no-default-features --test required_resolution
-    cargo test --locked --test required_resolution
-    cargo clippy --locked --no-default-features --lib --test required_resolution -- -D warnings
+    cargo test --locked --no-default-features --test integration required_resolution::
+    cargo test --locked --test integration required_resolution::
+    cargo clippy --locked --no-default-features --lib --test integration -- -D warnings
 
 # Shared sibling cohort, with all existing PNG behavioral tests and compile targets.
 sibling-cohort-resolve:
@@ -257,7 +258,7 @@ zeroed-alloc-check:
 
 # Native sBIT claims and measured current-sample depth remain distinct.
 significant-bits-check:
-    cargo test --locked --test significant_bits_details
+    cargo test --locked --test integration significant_bits_details::
 
 # Current codec/pixel main API compatibility, including existing ICC controls.
 current-icc-check:

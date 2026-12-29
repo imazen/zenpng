@@ -1,5 +1,3 @@
-#![cfg(feature = "inventory")]
-
 //! Adversarial probes from the independent review of the PNG inventory (round 1),
 //! adopted as regression tests. Each asserts the corrected behaviour: no consumed
 //! part holds bytes the decoder never reads, and policy-dependent dispositions

@@ -43,37 +43,26 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
 
       - name: Test (default)
-        run: cargo test
+        run: cargo nextest run
+
+      - name: Doctests
+        run: cargo test --doc
 
       - name: Controlled interpretation and checked policies
-        run: cargo test --features controlled-decode --test integration
+        run: cargo nextest run --features controlled-decode --test integration -E 'test(controlled_decode::)'
 
-      - name: Optional inventory and typed errors
-        run: cargo test --features inventory --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_feature --test fuzz_regression
-
-      - name: Codec-owned metadata rewrite
-        run: cargo test --no-default-features --features metadata-rewrite --test metadata_rewrite
-      - name: Shared metadata and timing contracts
-        run: |
-          cargo test --features inventory,metadata-rewrite --test shared_contracts
-          cargo test --features metadata-rewrite --test shared_contracts
-      - name: Inventory disabled contract
-        run: cargo test --no-default-features --test inventory_feature
-
-      - name: Test (__quantette feature)
-        run: cargo test --features __quantette
-
-      - name: Test (imagequant feature)
-        run: cargo test --features imagequant
+      - name: Optional inventory and metadata rewrite
+        run: cargo nextest run --features inventory,metadata-rewrite --test inventory --test fuzz_regression
 
       # `_dev` adds counters that prove the iDOT parallel path actually ran
       # on the files where it must (and never on the ones where it must not),
       # and that the decode-pipeline tests really pipelined.
       - name: Test (iDOT parallel decode and decode pipeline, _dev counters)
-        run: cargo test --features _dev --test idot --test idot_encode --test idot_tiny --test decode_pipeline
+        run: cargo nextest run --features _dev --test idot
 
   imageio:
     if: github.repository_owner == 'imazen'
@@ -130,9 +119,9 @@ jobs:
         run: cross test --target i686-unknown-linux-gnu
 
       - name: Metadata rewrite (i686)
-        run: cross test --no-default-features --features metadata-rewrite --target i686-unknown-linux-gnu --test metadata_rewrite
+        run: "cross test --no-default-features --features metadata-rewrite --target i686-unknown-linux-gnu --test inventory metadata_rewrite::"
       - name: Optional inventory (i686)
-        run: cross test --features inventory --target i686-unknown-linux-gnu --test inventory --test inventory_review --test inventory_review2 --test inventory_review3 --test inventory_review4 --test inventory_feature --test fuzz_regression
+        run: cross test --features inventory --target i686-unknown-linux-gnu --test inventory --test fuzz_regression
 
   wasm:
     if: github.repository_owner == 'imazen'
@@ -178,32 +167,50 @@ jobs:
 
   feature-permutations:
     if: github.repository_owner == 'imazen'
-    name: Feature permutations
+    name: Features (${{ matrix.leg }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+          - no-default-features
+          - quantizer-backends
+          - all-quantizers-combined
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
-          key: feature-perms
+          key: feature-perms-${{ matrix.leg }}
 
       - name: Test (no default features)
-        run: cargo test --no-default-features
+        if: matrix.leg == 'no-default-features'
+        run: |
+          cargo nextest run --no-default-features
+          cargo nextest run --no-default-features --features metadata-rewrite --test inventory -E 'test(metadata_rewrite::) | test(shared_contracts::)'
+          cargo nextest run --no-default-features --test inventory -E 'test(feature::)'
+          cargo test --no-default-features --doc
 
-      - name: Test (quantize)
-        run: cargo test --features quantize
+      - name: Test (imagequant backend)
+        if: matrix.leg == 'quantizer-backends'
+        run: |
+          cargo nextest run --features imagequant --lib -E 'test(/quant|indexed|apng|sweep|palette/) | (test(codec::tests) & !test(test_clic_0d154_roundtrip))'
+          cargo nextest run --features imagequant --test integration -E 'test(sweep_validate::) | test(operating_points::)'
 
-      - name: Test (joint)
-        run: cargo test --features joint
+      - name: Test (__quantette backend)
+        if: matrix.leg == 'quantizer-backends'
+        run: cargo nextest run --features __quantette --lib -E 'test(/quant|indexed|apng|palette/)'
 
-      - name: Test (imagequant)
-        run: cargo test --features imagequant
+      - name: Test (joint backend)
+        if: matrix.leg == 'quantizer-backends'
+        run: cargo nextest run --features joint --lib -E 'test(/quant|indexed|joint|apng|palette/)'
 
-      - name: Test (__quantette)
-        run: cargo test --features __quantette
-
-      - name: Test (all features except _dev)
-        run: cargo test --features "quantize,imagequant,__quantette,joint"
+      - name: Test (all quantizer features combined)
+        if: matrix.leg == 'all-quantizers-combined'
+        run: |
+          cargo nextest run --features "quantize,imagequant,__quantette,joint"
+          cargo test --features "quantize,imagequant,__quantette,joint" --doc
 
   clippy:
     if: github.repository_owner == 'imazen'

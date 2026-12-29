@@ -8,8 +8,6 @@
 //! 2026-10-15 APNG performance work). It also asserts the matrix reaches the
 //! OVER blend and a non-NONE dispose, so it cannot silently go vacuous.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use sha2::Digest;
 use zencodec::encode::{DynAnimationFrameEncoder, EncodeJob, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView};

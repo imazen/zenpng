@@ -1,5 +1,3 @@
-#![cfg(feature = "inventory")]
-
 //! Worst-case cost of the zlib-end placement (`just inventory-cost`). Opt-in by
 //! `INVENTORY_COST_CASE=<name>` (one case per process, so `/usr/bin/time -v` reports that
 //! case's peak RSS); unset means "not requested".

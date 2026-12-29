@@ -75,3 +75,66 @@ mod release_020_contracts;
 
 #[path = "integration/native_pixels.rs"]
 mod native_pixels;
+
+#[path = "integration/animation_color_negotiation.rs"]
+mod animation_color_negotiation;
+
+#[path = "integration/compressor_reuse.rs"]
+mod compressor_reuse;
+
+#[path = "integration/decode_into.rs"]
+mod decode_into;
+
+#[path = "integration/operating_points.rs"]
+mod operating_points;
+
+#[path = "integration/orientation_carriage.rs"]
+mod orientation_carriage;
+
+#[path = "integration/push_parity.rs"]
+mod push_parity;
+
+#[path = "integration/required_resolution.rs"]
+mod required_resolution;
+
+#[path = "integration/row_planning.rs"]
+mod row_planning;
+
+#[path = "integration/sansio.rs"]
+mod sansio;
+
+#[path = "integration/significant_bits_details.rs"]
+mod significant_bits_details;
+
+#[path = "integration/source_color_binding.rs"]
+mod source_color_binding;
+
+#[path = "integration/sweep_validate.rs"]
+mod sweep_validate;
+
+#[path = "integration/text_chunks.rs"]
+mod text_chunks;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/animation_streaming.rs"]
+mod animation_streaming;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/apng_byte_identity.rs"]
+mod apng_byte_identity;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/apng_byte_identity_partial.rs"]
+mod apng_byte_identity_partial;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/streaming_output.rs"]
+mod streaming_output;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/strip_encode.rs"]
+mod strip_encode;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "integration/thread_determinism.rs"]
+mod thread_determinism;

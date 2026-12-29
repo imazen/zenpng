@@ -3,8 +3,6 @@
 //! that cannot depend on later frames, each frame is written as it is
 //! pushed: lag 0, byte-identical to the same encode without `begin`.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use zencodec::encode::{AnimationFrameEncoder, AnimationOutputTiming, EncodeJob, EncoderConfig};
 use zenpixels::{PixelFormat, PixelView};
 use zenpng::{Compression, DowncastFlags, PngDecoderConfig, PngEncoderConfig};

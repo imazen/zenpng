@@ -3,8 +3,6 @@
 //! encoder never segments those. Separate test binary: it lowers the
 //! process-wide iDOT size threshold so a small image qualifies.
 
-#![cfg(all(feature = "_dev", not(target_arch = "wasm32")))]
-
 use imgref::ImgVec;
 use rgb::Rgba;
 use zenpng::{DowncastFlags, IndexedBitDepth, IndexedImage, PaletteRef, PngEncoderConfig};

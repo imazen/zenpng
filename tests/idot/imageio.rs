@@ -9,14 +9,12 @@
 //! some fixtures (boundary rows using Up/Average/Paeth, gapped tables, 1/2/4
 //! bit gray); those are ImageIO bugs, recorded but not asserted here.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 use zenpng::PngDecoderConfig;
 
-mod common;
+use crate::common;
 use common::imageio::{expand_indexed, to_imageio};
 
 fn dir() -> PathBuf {

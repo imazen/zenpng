@@ -2,8 +2,6 @@
 //! screening and refine only):
 //! output is the same for any thread count and decodes to the exact input.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use imgref::ImgVec;
 use rgb::Rgb;
 use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};
