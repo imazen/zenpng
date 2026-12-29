@@ -5,8 +5,6 @@
 //! non-streamed strip encode's, only split into one chunk per strip.
 //! Configurations that need the whole image report `AT_FINISH`.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use zencodec::encode::{
     EncodeDeclaration, EncodeJob, Encoder, EncoderConfig, OutputTiming, RowEncoder,
 };

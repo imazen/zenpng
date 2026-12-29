@@ -13,8 +13,6 @@
 //!   manifest marks `parallel_usable` (the size threshold is lowered so these
 //!   tiny images qualify).
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};

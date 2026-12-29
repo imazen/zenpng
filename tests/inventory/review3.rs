@@ -1,10 +1,6 @@
-#![cfg(feature = "inventory")]
-
 //! Round-3 review probes for the PNG inventory (adopted, assertions flipped to the fixed
 //! outcome): no consumed leaf part covers bytes the decoder never reads, and a chunk the
 //! animation decoder reads as frame data is reported as read.
-
-#![allow(dead_code, unused_imports)] // helpers shared by the round-3 probes
 
 use zencodec::decode::{Decode, DecodeJob, DecodePolicy, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, PartTag};

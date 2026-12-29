@@ -2,8 +2,6 @@
 //! standard PNG for every decoder, decode identically serially and in
 //! parallel, and leave unsegmented output untouched.
 
-#![cfg(not(target_arch = "wasm32"))]
-
 use imgref::ImgVec;
 use rgb::Rgba;
 use zenpng::{Compression, PngDecoderConfig, PngEncoderConfig};

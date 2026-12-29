@@ -1,10 +1,6 @@
-#![cfg(feature = "inventory")]
-
 //! Round-4 review probes for the PNG inventory (adopted, assertions flipped to the fixed
 //! outcome), plus the two round-3 edge cases. The mutation sweep and the corpus-file report are
 //! opt-in (`INVENTORY_MUTATION_SWEEP`, `ZENPNG_CODEC_CORPUS`; `just inventory-sweep`).
-
-#![allow(dead_code, unused_imports)] // helpers shared by the probes
 
 use zencodec::decode::{Decode, DecodeJob, DecodePolicy, DecoderConfig};
 use zencodec::inventory::{Disposition as D, Inventory, MetadataKind as M, PartTag};
