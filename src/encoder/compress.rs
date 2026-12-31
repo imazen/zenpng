@@ -1661,6 +1661,9 @@ struct StripPool {
     jobs: Option<std::sync::mpsc::Sender<StripJob>>,
     results: std::sync::mpsc::Receiver<(usize, StripResult)>,
     handles: Vec<std::thread::JoinHandle<()>>,
+    /// Set by `Drop` so workers skip remaining queued strips and cancel
+    /// in-flight compression promptly before `Drop` joins them.
+    aborted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Strips sent and not yet written.
     in_flight: usize,
     /// At most this many strips in flight (bounds memory).
@@ -2012,29 +2015,58 @@ impl StripPool {
         row_bytes: usize,
         cancel: Option<zencodec::SharedPulse>,
     ) -> Self {
-        use std::sync::{Arc, Mutex, mpsc};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        struct PoolStop<'a> {
+            inner: &'a dyn Stop,
+            aborted: &'a AtomicBool,
+        }
+        impl Stop for PoolStop<'_> {
+            fn check(&self) -> core::result::Result<(), enough::StopReason> {
+                if self.aborted.load(Ordering::Acquire) {
+                    return Err(enough::StopReason::Cancelled);
+                }
+                self.inner.check()
+            }
+        }
         let (jobs, job_rx) = mpsc::channel::<StripJob>();
         let (res_tx, results) = mpsc::channel();
         let job_rx = Arc::new(Mutex::new(job_rx));
+        let aborted = Arc::new(AtomicBool::new(false));
         let handles = (0..threads)
             .map(|_| {
                 let job_rx = Arc::clone(&job_rx);
                 let res_tx = res_tx.clone();
                 let cancel = cancel.clone();
+                let aborted = Arc::clone(&aborted);
                 std::thread::spawn(move || {
                     let params = EffortParams::from_effort_and_bpp(effort, format.bpp);
                     let mut w = StripWorker::new(&params);
                     loop {
+                        if aborted.load(Ordering::Acquire) {
+                            return;
+                        }
                         // A poisoned lock means another worker panicked; stop.
                         let Ok(rx) = job_rx.lock() else { return };
                         let Ok(job) = rx.recv() else { return };
                         drop(rx);
-                        let stop: &dyn Stop = match &cancel {
+                        if aborted.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let inner_stop: &dyn Stop = match &cancel {
                             Some(t) => t,
                             None => &enough::Unstoppable,
                         };
+                        let stop = PoolStop {
+                            inner: inner_stop,
+                            aborted: &aborted,
+                        };
                         let r = w.compress(
-                            &job.rows, row_bytes, format.bpp, job.lead, false, job.last, None, stop,
+                            &job.rows, row_bytes, format.bpp, job.lead, false, job.last, None,
+                            &stop,
                         );
                         if res_tx.send((job.k, r)).is_err() {
                             return;
@@ -2047,6 +2079,7 @@ impl StripPool {
             jobs: Some(jobs),
             results,
             handles,
+            aborted,
             in_flight: 0,
             max_in_flight: 2 * threads,
             done: alloc::collections::BTreeMap::new(),
@@ -2116,9 +2149,15 @@ impl StripPool {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for StripPool {
     fn drop(&mut self) {
-        // Close the queue so idle workers exit; a dropped encoder doesn't
-        // wait for strips in flight.
+        // Signal workers to abort in-flight/queued strips, close the channel so
+        // parked workers wake up, and join every worker handle so early drops
+        // (error, cancellation, or panic unwind) never leave detached threads.
+        self.aborted
+            .store(true, std::sync::atomic::Ordering::Release);
         self.jobs = None;
+        for h in self.handles.drain(..) {
+            let _ = h.join();
+        }
     }
 }
 
@@ -5125,5 +5164,36 @@ mod full_optimal_recompress_tests {
                 miniz_oxide::inflate::decompress_to_vec_zlib(better).expect("invalid zlib");
             assert!(patterns.contains(&decompressed));
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn strip_pool_early_drop_joins_all_worker_threads() {
+        let format = RowFormat::truecolor8(4);
+        let row_bytes = 64 * 4;
+        let strip_rows = vec![0x5Au8; row_bytes * 16];
+
+        // Dropping a StripPool with queued work (without calling collect(all=true))
+        // must cancel and join every worker thread before drop returns.
+        let mut pool = StripPool::new(4, 15, format, row_bytes, None);
+        for k in 0..8 {
+            pool.send(StripJob {
+                k,
+                rows: strip_rows.clone(),
+                lead: k > 0,
+                last: k == 7,
+            });
+        }
+        assert_eq!(pool.handles.len(), 4);
+        let aborted = std::sync::Arc::clone(&pool.aborted);
+        drop(pool);
+        assert!(aborted.load(std::sync::atomic::Ordering::Acquire));
+        // Strong count == 1 proves every worker thread dropped its Arc clone
+        // and exited before `drop(pool)` returned.
+        assert_eq!(
+            std::sync::Arc::strong_count(&aborted),
+            1,
+            "worker threads must be joined before StripPool::drop returns"
+        );
     }
 }
