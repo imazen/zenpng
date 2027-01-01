@@ -66,8 +66,8 @@ zencodec-testkit = ">=0.2.0, <0.3.0"
 codec-corpus = "1.0.2"
 # Freeze the comparison oracle and its bundled C library together. Newer sys
 # releases require C11 on MSVC and reject the current cross i686 GCC target.
-libdeflater = "=1.25.2"
-libdeflate-sys = "=1.25.2"
+libdeflater = "=1.27.1"
+libdeflate-sys = "=1.27.1"
 zenbench = "0.1.12"
 # Pareto-bench competitors (benches/pareto.rs only).
 zune-png = "0.5.2"
