@@ -2167,7 +2167,9 @@ impl PngEncoder {
             self.config.png_metadata.cicp,
         )?;
         crate::encode::png_write_meta(effective_meta.as_ref(), &self.config)?;
-        let row_bytes = width as usize * bpp;
+        let row_bytes = (width as usize)
+            .checked_mul(bpp)
+            .ok_or_else(|| at!(PngError::OutOfMemory("row size overflow".into())))?;
         Ok(if self.requires_buffered_rows() {
             OutputTiming::AT_FINISH
         } else if self.config.compression.effort() == 0 {
