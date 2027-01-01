@@ -1318,9 +1318,10 @@ fn thread_rules() -> bool {
 /// count and 1.4-2.1x at 2048 px (18 strips) with 2-4 threads, so it gets a
 /// thread per 6 strips, at most 4. Efforts 2-4 on 1024 px RGB8 (4 strips)
 /// with 2 threads: 1.51x x86, 1.40x ARM; on RGBA8 (6 strips) 1.44-1.52x at 2
-/// and 1.90-1.96x at 4: a thread per 2 strips from 6 strips. Efforts 5-15: a
-/// thread per strip (1024 px RGB8 2.1-3.2x at 4 threads, 4096 px 5.7-7.3x
-/// at 8).
+/// and 1.90-1.96x at 4: a thread per 2 strips from 6 strips, capped at 8.
+/// Efforts 5-15: a thread per strip, capped at 8 (matching
+/// `heuristics::encode_threading_info` and preventing high-core hosts from
+/// allocating dozens of parallel `StripWorker` compressor states).
 ///
 /// With [`thread_rules`] off, a thread per strip up to `allowed`.
 pub(crate) fn strip_threads(strips: usize, effort: u32, allowed: usize) -> usize {
@@ -1329,8 +1330,8 @@ pub(crate) fn strip_threads(strips: usize, effort: u32, allowed: usize) -> usize
     }
     let (per_thread, min_strips, cap) = match effort {
         1 => (6, 12, 4),
-        2..=4 => (2, 6, usize::MAX),
-        _ => (1, 2, usize::MAX),
+        2..=4 => (2, 6, 8),
+        _ => (1, 2, 8),
     };
     if strips < min_strips {
         return 1;
@@ -4393,6 +4394,9 @@ mod tests {
         assert_eq!(strip_threads(4, 5, 8), 4);
         assert_eq!(strip_threads(72, 15, 8), 8);
         assert_eq!(strip_threads(72, 15, 1), 1);
+        // High-core hosts stay capped at 8 (matching encode_threading_info).
+        assert_eq!(strip_threads(72, 3, 32), 8);
+        assert_eq!(strip_threads(72, 13, 32), 8);
     }
 
     #[test]
