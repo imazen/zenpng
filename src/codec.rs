@@ -1903,35 +1903,14 @@ impl PngEncoder {
                 self.do_encode(&srgb, w, h, crate::encode::ColorType::Grayscale)
             }
             SampleLayout::BGRA8 => {
-                let raw = contiguous_bytes(&pixels)?;
-                let rgba: Vec<u8> = raw
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|c| [c[2], c[1], c[0], c[3]])
-                    .collect();
+                self.check_encode_limits(w, h, 4)?;
+                let rgba = convert_4bpp_frame(&pixels, 4)?;
                 self.do_encode(&rgba, w, h, crate::encode::ColorType::Rgba)
             }
-            SampleLayout::RGBX8 => {
-                // Padding byte 3 is undefined — strip to RGB.
-                let raw = contiguous_bytes(&pixels)?;
-                let rgb: Vec<u8> = raw
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|c| [c[0], c[1], c[2]])
-                    .collect();
-                self.do_encode(&rgb, w, h, crate::encode::ColorType::Rgb)
-            }
-            SampleLayout::BGRX8 => {
-                // BGRA layout with padding byte 3 — strip to RGB via swap.
-                let raw = contiguous_bytes(&pixels)?;
-                let rgb: Vec<u8> = raw
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|c| [c[2], c[1], c[0]])
-                    .collect();
+            SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
+                // Padding byte 3 is undefined — strip (and swap B↔R for BGRX8) to RGB in one pass.
+                self.check_encode_limits(w, h, 3)?;
+                let rgb = convert_4bpp_frame(&pixels, 3)?;
                 self.do_encode(&rgb, w, h, crate::encode::ColorType::Rgb)
             }
             _ => Err(at!(PngError::from(
@@ -2415,12 +2394,7 @@ impl PngEncoder {
             StreamingMode::Buffered(state) => {
                 // Reserve all needed capacity in one shot — no per-row reallocs.
                 state.pixel_data.reserve(state.row_bytes * h as usize);
-                append_png_rows(
-                    &rows,
-                    state.row_bytes,
-                    self.canvas_width,
-                    &mut state.pixel_data,
-                )?;
+                append_png_rows(&rows, state.row_bytes, &mut state.pixel_data)?;
                 state.rows_pushed += h;
             }
             StreamingMode::Strips(state) => {
@@ -2429,12 +2403,7 @@ impl PngEncoder {
                     None => &how_far::NoPulse,
                 };
                 state.pending.clear();
-                append_png_rows(
-                    &rows,
-                    state.row_bytes,
-                    self.canvas_width,
-                    &mut state.pending,
-                )?;
+                append_png_rows(&rows, state.row_bytes, &mut state.pending)?;
                 for row in state.pending.chunks_exact(state.row_bytes) {
                     state.stream.push_row(row, &mut state.output, cancel)?;
                 }
@@ -2474,33 +2443,13 @@ impl PngEncoder {
                             linear_to_srgb_u8_rgba_slice(floats, &mut state.convert_buf);
                             state.push_converted_row();
                         }
-                        SampleLayout::BGRA8 => {
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate() {
-                                state.convert_buf[i * 4] = c[2];
-                                state.convert_buf[i * 4 + 1] = c[1];
-                                state.convert_buf[i * 4 + 2] = c[0];
-                                state.convert_buf[i * 4 + 3] = c[3];
-                            }
-                            state.push_converted_row();
-                        }
-                        SampleLayout::RGBX8 => {
-                            let row_pixels = self.canvas_width as usize;
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate().take(row_pixels)
-                            {
-                                state.convert_buf[i * 3] = c[0];
-                                state.convert_buf[i * 3 + 1] = c[1];
-                                state.convert_buf[i * 3 + 2] = c[2];
-                            }
-                            state.push_converted_row();
-                        }
-                        SampleLayout::BGRX8 => {
-                            let row_pixels = self.canvas_width as usize;
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate().take(row_pixels)
-                            {
-                                state.convert_buf[i * 3] = c[2];
-                                state.convert_buf[i * 3 + 1] = c[1];
-                                state.convert_buf[i * 3 + 2] = c[0];
-                            }
+                        SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
+                            convert_4bpp_row(
+                                format,
+                                src,
+                                &mut state.convert_buf,
+                                self.canvas_width as usize,
+                            )?;
                             state.push_converted_row();
                         }
                         _ => {
@@ -2543,33 +2492,13 @@ impl PngEncoder {
                             linear_to_srgb_u8_rgba_slice(floats, &mut state.convert_buf);
                             state.push_converted_row();
                         }
-                        SampleLayout::BGRA8 => {
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate() {
-                                state.convert_buf[i * 4] = c[2];
-                                state.convert_buf[i * 4 + 1] = c[1];
-                                state.convert_buf[i * 4 + 2] = c[0];
-                                state.convert_buf[i * 4 + 3] = c[3];
-                            }
-                            state.push_converted_row();
-                        }
-                        SampleLayout::RGBX8 => {
-                            let row_pixels = self.canvas_width as usize;
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate().take(row_pixels)
-                            {
-                                state.convert_buf[i * 3] = c[0];
-                                state.convert_buf[i * 3 + 1] = c[1];
-                                state.convert_buf[i * 3 + 2] = c[2];
-                            }
-                            state.push_converted_row();
-                        }
-                        SampleLayout::BGRX8 => {
-                            let row_pixels = self.canvas_width as usize;
-                            for (i, c) in src.as_chunks::<4>().0.iter().enumerate().take(row_pixels)
-                            {
-                                state.convert_buf[i * 3] = c[2];
-                                state.convert_buf[i * 3 + 1] = c[1];
-                                state.convert_buf[i * 3 + 2] = c[0];
-                            }
+                        SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
+                            convert_4bpp_row(
+                                format,
+                                src,
+                                &mut state.convert_buf,
+                                self.canvas_width as usize,
+                            )?;
                             state.push_converted_row();
                         }
                         _ => {
@@ -3152,19 +3081,10 @@ impl PngAnimationFrameEncoder {
                             garb::bytes::gray_alpha_to_rgba(row, dst).map_err(size_err)?;
                         }
                         (ChannelOrder::Gray, FrameLayout::Rgb8) => {
-                            for (o, &g) in dst.as_chunks_mut::<3>().0.iter_mut().zip(row.iter()) {
-                                o.copy_from_slice(&[g, g, g]);
-                            }
+                            garb::bytes::gray_to_rgb(row, dst).map_err(size_err)?;
                         }
                         (ChannelOrder::GrayAlpha, FrameLayout::Rgb8) => {
-                            for (o, ga) in dst
-                                .as_chunks_mut::<3>()
-                                .0
-                                .iter_mut()
-                                .zip(row.as_chunks::<2>().0.iter())
-                            {
-                                o.copy_from_slice(&[ga[0], ga[0], ga[0]]);
-                            }
+                            garb::bytes::gray_alpha_to_rgb(row, dst).map_err(size_err)?;
                         }
                         // Remaining (Bgra, Rgb8)-shaped cases were rejected
                         // by the descriptor check; only these pairs exist.
@@ -5988,18 +5908,133 @@ pub(crate) fn pixel_format_to_png(
     }
 }
 
+/// Convert a single 4bpp row (`BGRA8`, `RGBX8`, or `BGRX8`) into tight PNG
+/// byte order (`RGBA8` or `RGB8`) via `garb`.
+fn convert_4bpp_row(
+    format: zenpixels::SampleLayout,
+    src: &[u8],
+    dst: &mut [u8],
+    width: usize,
+) -> Result<(), At<PngError>> {
+    use zenpixels::SampleLayout;
+    let src_bytes = width
+        .checked_mul(4)
+        .ok_or_else(|| at!(PngError::OutOfMemory("4bpp row size overflow".into())))?;
+    let map_err = |e: garb::SizeError| at!(PngError::InvalidBuffer(alloc::format!("{e:?}")));
+    match format {
+        SampleLayout::BGRA8 => {
+            garb::bytes::bgra_to_rgba(&src[..src_bytes], &mut dst[..src_bytes]).map_err(map_err)
+        }
+        SampleLayout::RGBX8 => {
+            let dst_bytes = width * 3;
+            garb::bytes::rgba_to_rgb(&src[..src_bytes], &mut dst[..dst_bytes]).map_err(map_err)
+        }
+        SampleLayout::BGRX8 => {
+            let dst_bytes = width * 3;
+            garb::bytes::bgra_to_rgb(&src[..src_bytes], &mut dst[..dst_bytes]).map_err(map_err)
+        }
+        _ => Err(at!(PngError::from(
+            zencodec::UnsupportedOperation::PixelFormat
+        ))),
+    }
+}
+
+/// Convert a 4bpp `PixelView` (`BGRA8`, `RGBX8`, or `BGRX8`) into a tightly
+/// packed destination slice (`RGBA8` for `BGRA8`, `RGB8` for `RGBX8`/`BGRX8`)
+/// using single-dispatch strided `garb` SIMD when contiguous/strided, with a
+/// row-by-row `garb` fallback for multi-band views.
+fn convert_4bpp_frame_into(
+    format: zenpixels::SampleLayout,
+    pixels: &PixelView<'_>,
+    dst: &mut [u8],
+) -> Result<(), At<PngError>> {
+    use zenpixels::SampleLayout;
+    let w_usize = pixels.width() as usize;
+    let h_usize = pixels.height() as usize;
+    let dst_bpp = match format {
+        SampleLayout::BGRA8 => 4usize,
+        SampleLayout::RGBX8 | SampleLayout::BGRX8 => 3usize,
+        _ => {
+            return Err(at!(PngError::from(
+                zencodec::UnsupportedOperation::PixelFormat
+            )));
+        }
+    };
+    let dst_stride = w_usize
+        .checked_mul(dst_bpp)
+        .ok_or_else(|| at!(PngError::OutOfMemory("4bpp output row overflow".into())))?;
+    let map_err = |e: garb::SizeError| at!(PngError::InvalidBuffer(alloc::format!("{e:?}")));
+    if let Some((src, src_stride)) = pixels.as_strided() {
+        match format {
+            SampleLayout::BGRA8 => garb::bytes::bgra_to_rgba_strided(
+                src, dst, w_usize, h_usize, src_stride, dst_stride,
+            )
+            .map_err(map_err),
+            SampleLayout::RGBX8 => {
+                garb::bytes::rgba_to_rgb_strided(src, dst, w_usize, h_usize, src_stride, dst_stride)
+                    .map_err(map_err)
+            }
+            SampleLayout::BGRX8 => {
+                garb::bytes::bgra_to_rgb_strided(src, dst, w_usize, h_usize, src_stride, dst_stride)
+                    .map_err(map_err)
+            }
+            _ => unreachable!(),
+        }
+    } else {
+        for y in 0..h_usize {
+            let dst_row = &mut dst[y * dst_stride..(y + 1) * dst_stride];
+            convert_4bpp_row(format, pixels.row(y as u32), dst_row, w_usize)?;
+        }
+        Ok(())
+    }
+}
+
+/// Fallibly allocate and convert a 4bpp `PixelView` (`BGRA8`, `RGBX8`, or
+/// `BGRX8`) into tight PNG byte order in a single SIMD pass.
+fn convert_4bpp_frame(pixels: &PixelView<'_>, dst_bpp: usize) -> Result<Vec<u8>, At<PngError>> {
+    let w_usize = pixels.width() as usize;
+    let h_usize = pixels.height() as usize;
+    let dst_stride = w_usize
+        .checked_mul(dst_bpp)
+        .ok_or_else(|| at!(PngError::OutOfMemory("4bpp output row overflow".into())))?;
+    let total = dst_stride
+        .checked_mul(h_usize)
+        .ok_or_else(|| at!(PngError::OutOfMemory("4bpp buffer size overflow".into())))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total).map_err(|_| {
+        at!(PngError::OutOfMemory(
+            "4bpp conversion allocation failed".into()
+        ))
+    })?;
+    out.resize(total, 0);
+    convert_4bpp_frame_into(pixels.format().layout(), pixels, &mut out)?;
+    Ok(out)
+}
+
 /// Append `rows` to `out` in PNG byte order (big-endian 16-bit, sRGB 8-bit
 /// from linear f32, BGRA → RGBA, padding dropped), `row_bytes` per row.
 fn append_png_rows(
     rows: &PixelView<'_>,
     row_bytes: usize,
-    canvas_width: u32,
     out: &mut Vec<u8>,
 ) -> Result<(), At<PngError>> {
     use linear_srgb::default::{linear_to_srgb_u8_rgba_slice, linear_to_srgb_u8_slice};
     use zenpixels::SampleLayout;
     let format = rows.format().layout();
     let h = rows.height();
+    if matches!(
+        format,
+        SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8
+    ) {
+        let total = row_bytes
+            .checked_mul(h as usize)
+            .ok_or_else(|| at!(PngError::OutOfMemory("row buffer size overflow".into())))?;
+        let start = out.len();
+        out.try_reserve(total)
+            .map_err(|_| at!(PngError::OutOfMemory("row buffer allocation failed".into())))?;
+        out.resize(start + total, 0);
+        return convert_4bpp_frame_into(format, rows, &mut out[start..start + total]);
+    }
     for y in 0..h {
         let src = rows.row(y);
         match format {
@@ -6029,23 +6064,6 @@ fn append_png_rows(
                 let start = out.len();
                 out.resize(start + floats.len(), 0);
                 linear_to_srgb_u8_rgba_slice(floats, &mut out[start..]);
-            }
-            SampleLayout::BGRA8 => {
-                for c in src.as_chunks::<4>().0 {
-                    out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
-                }
-            }
-            SampleLayout::RGBX8 => {
-                let row_pixels = canvas_width as usize;
-                for c in src.as_chunks::<4>().0.iter().take(row_pixels) {
-                    out.extend_from_slice(&[c[0], c[1], c[2]]);
-                }
-            }
-            SampleLayout::BGRX8 => {
-                let row_pixels = canvas_width as usize;
-                for c in src.as_chunks::<4>().0.iter().take(row_pixels) {
-                    out.extend_from_slice(&[c[2], c[1], c[0]]);
-                }
             }
             _ => {
                 return Err(at!(PngError::from(
@@ -7135,6 +7153,162 @@ mod tests {
             rgb_out.data().len(),
             "RGBX8 should encode as 3-channel RGB, matching RGB8 output size"
         );
+    }
+
+    #[test]
+    fn encode_strided_and_streaming_all_byte_layouts_dirty_padding() {
+        use zencodec::encode::{EncodeJob, Encoder, EncoderConfig, RowEncoder};
+
+        // Cover 1px, small odd, SIMD-tail, and multi-strip widths.
+        for &(w, h) in &[(1u32, 1u32), (3, 2), (17, 5), (35, 19)] {
+            let wu = w as usize;
+            let hu = h as usize;
+            let stride3 = wu * 3 + 7;
+            let stride4 = (wu + 3) * 4 + 3;
+            let stride1 = wu + 5;
+
+            let mut rgb = vec![0xA5u8; stride3 * hu];
+            let mut rgba = vec![0x5Au8; stride4 * hu];
+            let mut rgbx = vec![0xC3u8; stride4 * hu];
+            let mut bgra = vec![0x3Cu8; stride4 * hu];
+            let mut bgrx = vec![0x99u8; stride4 * hu];
+            let mut gray = vec![0x77u8; stride1 * hu];
+
+            for y in 0..hu {
+                for x in 0..wu {
+                    let r = ((x * 17 + y * 31 + 11) & 0xFF) as u8;
+                    let g = ((x * 23 + y * 13 + 7) & 0xFF) as u8;
+                    let b = ((x * 41 + y * 7 + 3) & 0xFF) as u8;
+                    let a = ((x * 19 + y * 29 + 5) & 0xFF) as u8;
+                    let dirty_x = ((x ^ y).wrapping_mul(37) & 0xFE) as u8; // deliberately != 0xFF
+
+                    let o3 = y * stride3 + x * 3;
+                    rgb[o3..o3 + 3].copy_from_slice(&[r, g, b]);
+
+                    let o4 = y * stride4 + x * 4;
+                    rgba[o4..o4 + 4].copy_from_slice(&[r, g, b, a]);
+                    rgbx[o4..o4 + 4].copy_from_slice(&[r, g, b, dirty_x]);
+                    bgra[o4..o4 + 4].copy_from_slice(&[b, g, r, a]);
+                    bgrx[o4..o4 + 4].copy_from_slice(&[b, g, r, dirty_x ^ 0x42]);
+
+                    gray[y * stride1 + x] = r;
+                }
+            }
+
+            let encode_oneshot =
+                |cfg: &PngEncoderConfig, buf: &[u8], stride: usize, fmt: &PixelFormat| {
+                    let view = PixelView::new(buf, w, h, stride, fmt).unwrap();
+                    cfg.clone().job().encoder().unwrap().encode(view).unwrap()
+                };
+
+            let encode_rows =
+                |cfg: &PngEncoderConfig, buf: &[u8], stride: usize, fmt: &PixelFormat| {
+                    let decl = zencodec::encode::EncodeDeclaration::new(w, h, fmt.clone());
+                    let mut row_enc = cfg.clone().job().row_encoder(&decl).unwrap();
+                    // Push in 2-row strips to exercise multi-push + odd tail row.
+                    let mut y = 0u32;
+                    while y < h {
+                        let take = (h - y).min(2);
+                        let start = y as usize * stride;
+                        let strip_len =
+                            (take as usize - 1) * stride + wu * fmt.layout().bytes_per_pixel();
+                        let view =
+                            PixelView::new(&buf[start..start + strip_len], w, take, stride, fmt)
+                                .unwrap();
+                        row_enc.push_rows(view).unwrap();
+                        y += take;
+                    }
+                    row_enc.finish().unwrap()
+                };
+
+            // Exercise TrueStreaming (e0, no downcast), PreFiltered (e1, no downcast),
+            // Strips/direct (e4, no downcast), and Buffered (e4, default downcast).
+            for (effort, no_downcast) in [(0u32, true), (1, true), (4, true), (4, false)] {
+                let mut cfg =
+                    PngEncoderConfig::new().with_compression(crate::Compression::Effort(effort));
+                if no_downcast {
+                    cfg.downcast = DowncastFlags::none();
+                }
+
+                let rgb_os = encode_oneshot(&cfg, &rgb, stride3, &zenpixels::formats::RGB8_SRGB);
+                let rgbx_os = encode_oneshot(&cfg, &rgbx, stride4, &zenpixels::formats::RGBX8_SRGB);
+                let bgrx_os = encode_oneshot(&cfg, &bgrx, stride4, &zenpixels::formats::BGRX8_SRGB);
+                assert_eq!(
+                    rgbx_os.data(),
+                    rgb_os.data(),
+                    "one-shot strided RGBX8 must match RGB8 ({w}x{h} e{effort})"
+                );
+                assert_eq!(
+                    bgrx_os.data(),
+                    rgb_os.data(),
+                    "one-shot strided BGRX8 must match RGB8 ({w}x{h} e{effort})"
+                );
+
+                let rgba_os = encode_oneshot(&cfg, &rgba, stride4, &zenpixels::formats::RGBA8_SRGB);
+                let bgra_os = encode_oneshot(&cfg, &bgra, stride4, &zenpixels::formats::BGRA8_SRGB);
+                assert_eq!(
+                    bgra_os.data(),
+                    rgba_os.data(),
+                    "one-shot strided BGRA8 must match RGBA8 ({w}x{h} e{effort})"
+                );
+
+                let rgb_st = encode_rows(&cfg, &rgb, stride3, &zenpixels::formats::RGB8_SRGB);
+                let rgbx_st = encode_rows(&cfg, &rgbx, stride4, &zenpixels::formats::RGBX8_SRGB);
+                let bgrx_st = encode_rows(&cfg, &bgrx, stride4, &zenpixels::formats::BGRX8_SRGB);
+                assert_eq!(
+                    rgbx_st.data(),
+                    rgb_st.data(),
+                    "streaming strided RGBX8 must match RGB8 ({w}x{h} e{effort} nodc={no_downcast})"
+                );
+                assert_eq!(
+                    bgrx_st.data(),
+                    rgb_st.data(),
+                    "streaming strided BGRX8 must match RGB8 ({w}x{h} e{effort} nodc={no_downcast})"
+                );
+
+                let rgba_st = encode_rows(&cfg, &rgba, stride4, &zenpixels::formats::RGBA8_SRGB);
+                let bgra_st = encode_rows(&cfg, &bgra, stride4, &zenpixels::formats::BGRA8_SRGB);
+                assert_eq!(
+                    bgra_st.data(),
+                    rgba_st.data(),
+                    "streaming strided BGRA8 must match RGBA8 ({w}x{h} e{effort} nodc={no_downcast})"
+                );
+
+                let gray_os = encode_oneshot(&cfg, &gray, stride1, &zenpixels::formats::GRAY8_SRGB);
+                let gray_st = encode_rows(&cfg, &gray, stride1, &zenpixels::formats::GRAY8_SRGB);
+                // Decode round-trip check for Gray8, BGRX8 (opaque), and BGRA8 (exact alpha).
+                let dec_bgrx = PngDecoderConfig::new().decode(bgrx_st.data()).unwrap();
+                let dec_bgrx_rgba = to_rgba8(dec_bgrx.into_buffer());
+                let dec_bgra = PngDecoderConfig::new().decode(bgra_st.data()).unwrap();
+                let dec_bgra_rgba = to_rgba8(dec_bgra.into_buffer());
+                let dec_gray = PngDecoderConfig::new().decode(gray_st.data()).unwrap();
+                let dec_gray_os = PngDecoderConfig::new().decode(gray_os.data()).unwrap();
+                assert_eq!(
+                    dec_gray.pixels().to_contiguous_bytes().unwrap(),
+                    dec_gray_os.pixels().to_contiguous_bytes().unwrap(),
+                );
+                for y in 0..hu {
+                    for x in 0..wu {
+                        let o3 = y * stride3 + x * 3;
+                        let o4 = y * stride4 + x * 4;
+                        let p_bgrx = dec_bgrx_rgba.buf()[y * wu + x];
+                        assert_eq!(
+                            [p_bgrx.r, p_bgrx.g, p_bgrx.b, p_bgrx.a],
+                            [rgb[o3], rgb[o3 + 1], rgb[o3 + 2], 255]
+                        );
+                        let p_bgra = dec_bgra_rgba.buf()[y * wu + x];
+                        if rgba[o4 + 3] == 0 {
+                            assert_eq!(p_bgra.a, 0);
+                        } else {
+                            assert_eq!(
+                                [p_bgra.r, p_bgra.g, p_bgra.b, p_bgra.a],
+                                [rgba[o4], rgba[o4 + 1], rgba[o4 + 2], rgba[o4 + 3]]
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
