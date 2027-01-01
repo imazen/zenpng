@@ -1904,13 +1904,21 @@ impl PngEncoder {
             }
             SampleLayout::BGRA8 => {
                 self.check_encode_limits(w, h, 4)?;
-                let rgba = convert_4bpp_frame(&pixels, 4)?;
+                let cancel: &dyn enough::Stop = match self.stop {
+                    Some(ref s) => s as &dyn enough::Stop,
+                    None => &how_far::NoPulse,
+                };
+                let rgba = convert_4bpp_frame(&pixels, 4, cancel)?;
                 self.do_encode(&rgba, w, h, crate::encode::ColorType::Rgba)
             }
             SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
                 // Padding byte 3 is undefined — strip (and swap B↔R for BGRX8) to RGB in one pass.
                 self.check_encode_limits(w, h, 3)?;
-                let rgb = convert_4bpp_frame(&pixels, 3)?;
+                let cancel: &dyn enough::Stop = match self.stop {
+                    Some(ref s) => s as &dyn enough::Stop,
+                    None => &how_far::NoPulse,
+                };
+                let rgb = convert_4bpp_frame(&pixels, 3, cancel)?;
                 self.do_encode(&rgb, w, h, crate::encode::ColorType::Rgb)
             }
             _ => Err(at!(PngError::from(
@@ -2277,7 +2285,10 @@ impl PngEncoder {
             crate::encode::BitDepth::Eight => 1,
             crate::encode::BitDepth::Sixteen => 2,
         };
-        let row_bytes = self.canvas_width as usize * channels * depth_bytes;
+        let row_bytes = (self.canvas_width as usize)
+            .checked_mul(channels)
+            .and_then(|n| n.checked_mul(depth_bytes))
+            .ok_or_else(|| at!(PngError::OutOfMemory("row size overflow".into())))?;
         let effort = self.config.compression.effort();
 
         let bpp = channels * depth_bytes;
@@ -2317,13 +2328,22 @@ impl PngEncoder {
             )?));
         } else {
             // Buffered: accumulate pixel data, encode in finish().
-            let capacity = if self.canvas_height > 0 {
-                row_bytes * self.canvas_height as usize
+            let rows_est = if self.canvas_height > 0 {
+                self.canvas_height as usize
             } else {
-                row_bytes * h as usize
+                h as usize
             };
+            let capacity = row_bytes
+                .checked_mul(rows_est)
+                .ok_or_else(|| at!(PngError::OutOfMemory("buffered frame size overflow".into())))?;
+            let mut pixel_data = Vec::new();
+            pixel_data.try_reserve_exact(capacity).map_err(|_| {
+                at!(PngError::OutOfMemory(
+                    "buffered frame allocation failed".into()
+                ))
+            })?;
             self.streaming = Some(StreamingMode::Buffered(BufferedStreamingState {
-                pixel_data: Vec::with_capacity(capacity),
+                pixel_data,
                 color_type,
                 bit_depth,
                 row_bytes,
@@ -2388,22 +2408,22 @@ impl PngEncoder {
         }
         self.validate_strip(&rows)?;
         let format = rows.format().layout();
+        let alpha_mode = rows.format().color().alpha();
+        let cancel: &dyn enough::Stop = match self.stop {
+            Some(ref s) => s as &dyn enough::Stop,
+            None => &how_far::NoPulse,
+        };
+        cancel.check().map_err(|e| at!(PngError::from(e)))?;
         let mode = self.streaming.as_mut().unwrap();
 
         match mode {
             StreamingMode::Buffered(state) => {
-                // Reserve all needed capacity in one shot — no per-row reallocs.
-                state.pixel_data.reserve(state.row_bytes * h as usize);
-                append_png_rows(&rows, state.row_bytes, &mut state.pixel_data)?;
+                append_png_rows(&rows, state.row_bytes, &mut state.pixel_data, cancel)?;
                 state.rows_pushed += h;
             }
             StreamingMode::Strips(state) => {
-                let cancel: &dyn enough::Stop = match self.stop {
-                    Some(ref s) => s as &dyn enough::Stop,
-                    None => &how_far::NoPulse,
-                };
                 state.pending.clear();
-                append_png_rows(&rows, state.row_bytes, &mut state.pending)?;
+                append_png_rows(&rows, state.row_bytes, &mut state.pending, cancel)?;
                 for row in state.pending.chunks_exact(state.row_bytes) {
                     state.stream.push_row(row, &mut state.output, cancel)?;
                 }
@@ -2411,6 +2431,9 @@ impl PngEncoder {
             }
             StreamingMode::TrueStreaming(state) => {
                 for y in 0..h {
+                    if y % 64 == 0 {
+                        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+                    }
                     let src = rows.row(y);
                     // Convert source pixels into PNG byte order, then write
                     // as a stored DEFLATE row. convert_buf is reused per row.
@@ -2446,6 +2469,7 @@ impl PngEncoder {
                         SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
                             convert_4bpp_row(
                                 format,
+                                alpha_mode,
                                 src,
                                 &mut state.convert_buf,
                                 self.canvas_width as usize,
@@ -2462,6 +2486,9 @@ impl PngEncoder {
             }
             StreamingMode::PreFiltered(state) => {
                 for y in 0..h {
+                    if y % 64 == 0 {
+                        cancel.check().map_err(|e| at!(PngError::from(e)))?;
+                    }
                     let src = rows.row(y);
                     match format {
                         SampleLayout::RGB8
@@ -2495,6 +2522,7 @@ impl PngEncoder {
                         SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8 => {
                             convert_4bpp_row(
                                 format,
+                                alpha_mode,
                                 src,
                                 &mut state.convert_buf,
                                 self.canvas_width as usize,
@@ -2709,6 +2737,7 @@ struct ApngStreaming {
 fn apng_descriptor(desc: &PixelFormat) -> Option<bool> {
     use zenpixels::{AlphaMode, ChannelOrder, SampleType, SignalRange};
     if !matches!(desc.layout().sample(), SampleType::U8 | SampleType::U16)
+        || !desc.layout().packing().is_full()
         || matches!(
             desc.color().alpha(),
             AlphaMode::Premultiplied | AlphaMode::Undefined
@@ -5909,9 +5938,11 @@ pub(crate) fn pixel_format_to_png(
 }
 
 /// Convert a single 4bpp row (`BGRA8`, `RGBX8`, or `BGRX8`) into tight PNG
-/// byte order (`RGBA8` or `RGB8`) via `garb`.
+/// byte order (`RGBA8` or `RGB8`) via `garb`. For `BGRA8` tagged
+/// `AlphaMode::Opaque`, byte 3 is canonicalized to `255`.
 fn convert_4bpp_row(
     format: zenpixels::SampleLayout,
+    alpha: zenpixels::AlphaMode,
     src: &[u8],
     dst: &mut [u8],
     width: usize,
@@ -5923,7 +5954,11 @@ fn convert_4bpp_row(
     let map_err = |e: garb::SizeError| at!(PngError::InvalidBuffer(alloc::format!("{e:?}")));
     match format {
         SampleLayout::BGRA8 => {
-            garb::bytes::bgra_to_rgba(&src[..src_bytes], &mut dst[..src_bytes]).map_err(map_err)
+            garb::bytes::bgra_to_rgba(&src[..src_bytes], &mut dst[..src_bytes]).map_err(map_err)?;
+            if alpha == zenpixels::AlphaMode::Opaque {
+                garb::bytes::fill_alpha_rgba(&mut dst[..src_bytes]).map_err(map_err)?;
+            }
+            Ok(())
         }
         SampleLayout::RGBX8 => {
             let dst_bytes = width * 3;
@@ -5941,14 +5976,16 @@ fn convert_4bpp_row(
 
 /// Convert a 4bpp `PixelView` (`BGRA8`, `RGBX8`, or `BGRX8`) into a tightly
 /// packed destination slice (`RGBA8` for `BGRA8`, `RGB8` for `RGBX8`/`BGRX8`)
-/// using single-dispatch strided `garb` SIMD when contiguous/strided, with a
+/// using bounded-strip strided `garb` SIMD when contiguous/strided, with a
 /// row-by-row `garb` fallback for multi-band views.
 fn convert_4bpp_frame_into(
     format: zenpixels::SampleLayout,
     pixels: &PixelView<'_>,
     dst: &mut [u8],
+    stop: &dyn enough::Stop,
 ) -> Result<(), At<PngError>> {
     use zenpixels::SampleLayout;
+    const STRIP_ROWS: usize = 64;
     let w_usize = pixels.width() as usize;
     let h_usize = pixels.height() as usize;
     let dst_bpp = match format {
@@ -5964,26 +6001,49 @@ fn convert_4bpp_frame_into(
         .checked_mul(dst_bpp)
         .ok_or_else(|| at!(PngError::OutOfMemory("4bpp output row overflow".into())))?;
     let map_err = |e: garb::SizeError| at!(PngError::InvalidBuffer(alloc::format!("{e:?}")));
+    let alpha = pixels.format().color().alpha();
+    let opaque_bgra = format == SampleLayout::BGRA8 && alpha == zenpixels::AlphaMode::Opaque;
     if let Some((src, src_stride)) = pixels.as_strided() {
-        match format {
-            SampleLayout::BGRA8 => garb::bytes::bgra_to_rgba_strided(
-                src, dst, w_usize, h_usize, src_stride, dst_stride,
-            )
-            .map_err(map_err),
-            SampleLayout::RGBX8 => {
-                garb::bytes::rgba_to_rgb_strided(src, dst, w_usize, h_usize, src_stride, dst_stride)
-                    .map_err(map_err)
+        let mut y0 = 0usize;
+        while y0 < h_usize {
+            stop.check().map_err(|e| at!(PngError::from(e)))?;
+            let strip_h = (h_usize - y0).min(STRIP_ROWS);
+            let src_strip = &src[y0 * src_stride..];
+            let dst_strip = &mut dst[y0 * dst_stride..(y0 + strip_h) * dst_stride];
+            match format {
+                SampleLayout::BGRA8 => {
+                    garb::bytes::bgra_to_rgba_strided(
+                        src_strip, dst_strip, w_usize, strip_h, src_stride, dst_stride,
+                    )
+                    .map_err(map_err)?;
+                    if opaque_bgra {
+                        garb::bytes::fill_alpha_rgba(dst_strip).map_err(map_err)?;
+                    }
+                }
+                SampleLayout::RGBX8 => {
+                    garb::bytes::rgba_to_rgb_strided(
+                        src_strip, dst_strip, w_usize, strip_h, src_stride, dst_stride,
+                    )
+                    .map_err(map_err)?;
+                }
+                SampleLayout::BGRX8 => {
+                    garb::bytes::bgra_to_rgb_strided(
+                        src_strip, dst_strip, w_usize, strip_h, src_stride, dst_stride,
+                    )
+                    .map_err(map_err)?;
+                }
+                _ => unreachable!(),
             }
-            SampleLayout::BGRX8 => {
-                garb::bytes::bgra_to_rgb_strided(src, dst, w_usize, h_usize, src_stride, dst_stride)
-                    .map_err(map_err)
-            }
-            _ => unreachable!(),
+            y0 += strip_h;
         }
+        Ok(())
     } else {
         for y in 0..h_usize {
+            if y % STRIP_ROWS == 0 {
+                stop.check().map_err(|e| at!(PngError::from(e)))?;
+            }
             let dst_row = &mut dst[y * dst_stride..(y + 1) * dst_stride];
-            convert_4bpp_row(format, pixels.row(y as u32), dst_row, w_usize)?;
+            convert_4bpp_row(format, alpha, pixels.row(y as u32), dst_row, w_usize)?;
         }
         Ok(())
     }
@@ -5991,7 +6051,12 @@ fn convert_4bpp_frame_into(
 
 /// Fallibly allocate and convert a 4bpp `PixelView` (`BGRA8`, `RGBX8`, or
 /// `BGRX8`) into tight PNG byte order in a single SIMD pass.
-fn convert_4bpp_frame(pixels: &PixelView<'_>, dst_bpp: usize) -> Result<Vec<u8>, At<PngError>> {
+fn convert_4bpp_frame(
+    pixels: &PixelView<'_>,
+    dst_bpp: usize,
+    stop: &dyn enough::Stop,
+) -> Result<Vec<u8>, At<PngError>> {
+    stop.check().map_err(|e| at!(PngError::from(e)))?;
     let w_usize = pixels.width() as usize;
     let h_usize = pixels.height() as usize;
     let dst_stride = w_usize
@@ -6007,7 +6072,7 @@ fn convert_4bpp_frame(pixels: &PixelView<'_>, dst_bpp: usize) -> Result<Vec<u8>,
         ))
     })?;
     out.resize(total, 0);
-    convert_4bpp_frame_into(pixels.format().layout(), pixels, &mut out)?;
+    convert_4bpp_frame_into(pixels.format().layout(), pixels, &mut out, stop)?;
     Ok(out)
 }
 
@@ -6017,25 +6082,30 @@ fn append_png_rows(
     rows: &PixelView<'_>,
     row_bytes: usize,
     out: &mut Vec<u8>,
+    stop: &dyn enough::Stop,
 ) -> Result<(), At<PngError>> {
     use linear_srgb::default::{linear_to_srgb_u8_rgba_slice, linear_to_srgb_u8_slice};
     use zenpixels::SampleLayout;
+    stop.check().map_err(|e| at!(PngError::from(e)))?;
     let format = rows.format().layout();
     let h = rows.height();
+    let total = row_bytes
+        .checked_mul(h as usize)
+        .ok_or_else(|| at!(PngError::OutOfMemory("row buffer size overflow".into())))?;
+    out.try_reserve(total)
+        .map_err(|_| at!(PngError::OutOfMemory("row buffer allocation failed".into())))?;
     if matches!(
         format,
         SampleLayout::BGRA8 | SampleLayout::RGBX8 | SampleLayout::BGRX8
     ) {
-        let total = row_bytes
-            .checked_mul(h as usize)
-            .ok_or_else(|| at!(PngError::OutOfMemory("row buffer size overflow".into())))?;
         let start = out.len();
-        out.try_reserve(total)
-            .map_err(|_| at!(PngError::OutOfMemory("row buffer allocation failed".into())))?;
         out.resize(start + total, 0);
-        return convert_4bpp_frame_into(format, rows, &mut out[start..start + total]);
+        return convert_4bpp_frame_into(format, rows, &mut out[start..start + total], stop);
     }
     for y in 0..h {
+        if y % 64 == 0 {
+            stop.check().map_err(|e| at!(PngError::from(e)))?;
+        }
         let src = rows.row(y);
         match format {
             SampleLayout::RGB8
@@ -12411,5 +12481,125 @@ mod strip_stream_tests {
         let out = negotiate_and_convert(src, &[PixelFormat::RGB8_SRGB]);
         assert_eq!(out.format(), &PixelFormat::RGB8_SRGB);
         assert_eq!(out.row(0), &[128, 0, 255]);
+    }
+
+    #[test]
+    fn opaque_bgra8_apng_packing_buffered_overflow_and_precancel_regressions() {
+        use zencodec::encode::{
+            AnimationFrameEncoder as _, EncodeDeclaration, EncodeJob as _, Encoder as _,
+            EncoderConfig as _, RowEncoder as _,
+        };
+        use zenpixels::{AlphaMode, BitPacking, SampleLayout};
+
+        // 1. Opaque BGRA8 with dirty alpha byte 0 must decode as opaque [31, 11, 7, 255]
+        //    in one-shot, effort-0 streaming, effort-1 prefiltered, and buffered row encoding.
+        let opaque_bgra = PixelFormat::BGRA8_SRGB
+            .with_alpha(AlphaMode::Opaque)
+            .unwrap();
+        let (w, h) = (8u32, 8u32);
+        let mut dirty = vec![0u8; (w * h * 4) as usize];
+        for px in dirty.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&[7, 11, 31, 0]);
+        }
+        let view = PixelView::new(&dirty, w, h, (w * 4) as usize, &opaque_bgra).unwrap();
+        let oneshot = PngEncoderConfig::new()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(view)
+            .unwrap()
+            .into_vec();
+        let assert_opaque_rgb = |png: &[u8], label: &str| {
+            let dec = crate::decode(png).unwrap();
+            let bytes = dec.pixels.as_contiguous_bytes().unwrap();
+            match dec.pixels.format().layout() {
+                SampleLayout::RGB8 => {
+                    for px in bytes.as_chunks::<3>().0 {
+                        assert_eq!(px, &[31, 11, 7], "{label}: RGB mismatch");
+                    }
+                }
+                SampleLayout::RGBA8 => {
+                    for px in bytes.as_chunks::<4>().0 {
+                        assert_eq!(px, &[31, 11, 7, 255], "{label}: leaked alpha");
+                    }
+                }
+                other => panic!("{label}: unexpected decoded layout {other:?}"),
+            }
+        };
+        assert_opaque_rgb(&oneshot, "one-shot opaque BGRA8");
+        for effort in [0u32, 1, 7] {
+            let cfg = PngEncoderConfig::new().with_compression(crate::Compression::Effort(effort));
+            let decl = EncodeDeclaration::new(w, h, opaque_bgra.clone());
+            let mut row_enc = cfg.job().row_encoder(&decl).unwrap();
+            row_enc
+                .push_rows(PixelView::new(&dirty, w, h, (w * 4) as usize, &opaque_bgra).unwrap())
+                .unwrap();
+            let png = row_enc.finish().unwrap().into_vec();
+            assert_opaque_rgb(&png, &format!("row-encoded effort {effort} opaque BGRA8"));
+        }
+
+        // 2. Subsequent APNG Gray8 / GrayAlpha8 frames with reduced-bit packing must be rejected.
+        for (base_layout, base_fmt, bpp) in [
+            (SampleLayout::GRAY8, PixelFormat::GRAY8_SRGB, 1usize),
+            (SampleLayout::GRAYA8, PixelFormat::GRAYA8_SRGB, 2usize),
+        ] {
+            let reduced_layout = base_layout
+                .try_with_packing(BitPacking::lsb(4).unwrap())
+                .unwrap();
+            let reduced_fmt = PixelFormat::new(reduced_layout, base_fmt.color().clone()).unwrap();
+            let full_buf = vec![0u8; 4 * 4 * bpp];
+            let reduced_buf = vec![15u8; 4 * 4 * bpp];
+            let mut anim = PngEncoderConfig::new()
+                .job()
+                .animation_frame_encoder()
+                .unwrap();
+            anim.push_frame(
+                PixelView::new(&full_buf, 4, 4, 4 * bpp, &base_fmt).unwrap(),
+                zencodec::animation::FrameDuration::from_millis(50),
+                None,
+            )
+            .unwrap();
+            assert!(
+                anim.push_frame(
+                    PixelView::new(&reduced_buf, 4, 4, 4 * bpp, &reduced_fmt).unwrap(),
+                    zencodec::animation::FrameDuration::from_millis(50),
+                    None,
+                )
+                .is_err(),
+                "subsequent reduced-bit APNG frame must be rejected for {base_layout:?}"
+            );
+        }
+
+        // 3. Buffered row declaration with capacity overflow must fail fallibly without allocating.
+        let overflow_decl = EncodeDeclaration::new(u32::MAX, u32::MAX, PixelFormat::RGBA8_SRGB);
+        let res = PngEncoderConfig::new()
+            .with_compression(crate::Compression::Effort(7))
+            .job()
+            .with_limits(zencodec::ResourceLimits::none())
+            .row_encoder(&overflow_decl);
+        assert!(
+            res.is_err(),
+            "overflow buffered declaration must return Err"
+        );
+
+        // 4. Pre-cancelled 4bpp encode must stop before allocating/converting.
+        struct AlwaysCancelled;
+        impl enough::Stop for AlwaysCancelled {
+            fn check(&self) -> Result<(), enough::StopReason> {
+                Err(enough::StopReason::Cancelled)
+            }
+        }
+        let cancelled_res = PngEncoderConfig::new()
+            .job()
+            .with_pulse(zencodec::how_far::SharedPulse::new(
+                zencodec::how_far::StopOnly::new(AlwaysCancelled),
+            ))
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&dirty, w, h, (w * 4) as usize, &opaque_bgra).unwrap());
+        assert!(
+            cancelled_res.is_err(),
+            "pre-cancelled BGRA8 encode must return Stopped error"
+        );
     }
 }
